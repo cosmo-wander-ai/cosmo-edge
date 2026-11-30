@@ -94,10 +94,10 @@ namespace detail {
         return nlohmann::json(retData).dump();
     }
 
-    /// Generic JSON request dispatch: parse request -> call Handler -> build response
-    template <typename Ret, typename Par, typename Handler>
-    std::string DispatchJson(MessageFromType from, Handler& handler, const std::string& jsonStr,
-                             std::error_condition& errc) {
+    /// Parse the request, invoke the handler, and serialize the response.
+    template <typename Par, typename Invoke>
+    std::string DispatchJsonImpl(MessageFromType from, const std::string& jsonStr, std::error_condition& errc,
+                                 Invoke&& invoke) {
         Par p{};
         try {
             if (!jsonStr.empty()) {
@@ -106,7 +106,7 @@ namespace detail {
             }
             MsgRecvHead& request = p;
             request.messageFrom  = from;
-            auto ret             = handler.Handle(std::move(p), errc);
+            auto ret             = invoke(std::move(p), errc);
             if (errc == util::ErrorEnum::Success) {
                 ret.resCode = kServerRspSuccess;
                 MsgResBase resMsg;
@@ -135,47 +135,25 @@ namespace detail {
         }
     }
 
+    template <typename Ret, typename Par, typename Handler>
+    std::string DispatchJson(MessageFromType from, Handler& handler, const std::string& jsonStr,
+                             std::error_condition& errc) {
+        return DispatchJsonImpl<Par>(from, jsonStr, errc,
+                                     [&handler](Par&& request, std::error_condition& error) {
+                                         return handler.Handle(std::move(request), error);
+                                     });
+    }
+
     /// JSON dispatch variant for handlers whose authorization-sensitive work
     /// needs the non-forgeable transport context supplied by the router.
     template <typename Ret, typename Par, typename Handler>
     std::string DispatchJsonWithContext(MessageFromType from, Handler& handler,
                                         const RequestDispatchContext& context, const std::string& jsonStr,
                                         std::error_condition& errc) {
-        Par p{};
-        try {
-            if (!jsonStr.empty()) {
-                auto j = nlohmann::json::parse(jsonStr);
-                j.get_to(p);
-            }
-            MsgRecvHead& request = p;
-            request.messageFrom  = from;
-            auto ret             = handler.Handle(std::move(p), context, errc);
-            if (errc == util::ErrorEnum::Success) {
-                ret.resCode = kServerRspSuccess;
-                MsgResBase resMsg;
-                resMsg.msgCode    = std::to_string(errc.value());
-                resMsg.messageKey = "api.error.Success";
-                resMsg.msgText    = "操作成功";
-                ret.resMsg.push_back(resMsg);
-            } else {
-                ret.resCode = kServerRspFailed;
-                if (ret.resMsg.empty()) {
-                    MsgResBase resMsg;
-                    resMsg.msgCode = std::to_string(errc.value());
-                    resMsg.messageKey =
-                        "api.error." + util::ErrorEnumName(static_cast<util::ErrorEnum>(errc.value()));
-                    resMsg.msgText = errc.message();
-                    ret.resMsg.push_back(resMsg);
-                }
-            }
-            return nlohmann::json(ret).dump(-1, ' ', false, nlohmann::json::error_handler_t::ignore);
-        } catch (const nlohmann::json::exception& e) {
-            return ErroResult(e, errc);
-        } catch (const util::ErrorMessage& e) {
-            return ErroResult(e, errc);
-        } catch (const std::exception& e) {
-            return ErroResult(e.what(), errc);
-        }
+        return DispatchJsonImpl<Par>(from, jsonStr, errc,
+                                     [&handler, &context](Par&& request, std::error_condition& error) {
+                                         return handler.Handle(std::move(request), context, error);
+                                     });
     }
 
 }  // namespace detail

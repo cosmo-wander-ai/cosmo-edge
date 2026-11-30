@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -10,6 +11,7 @@
 #include "catch2/trompeloeil.hpp"
 // clang-format on
 
+#include "api/ApiRouter.h"
 #include "api/MessageAlgorithmHandler.h"
 #include "api/MessageCameraHandler.h"
 #include "api/MessageHandler.h"
@@ -32,6 +34,7 @@
 #include "service/media/IPicTaskDetect.h"
 #include "service/path/IUploadStagingService.h"
 #include "service/path/impl/UploadStagingServiceImpl.h"
+#include "support/ApiRouterTestDependencies.h"
 #include "support/ScopedServiceOverride.h"
 #include "util/CipherUtil.h"
 #include "util/UuidUtil.h"
@@ -627,6 +630,71 @@ TEST_CASE("Local video accepts the external channel alias and rejects conflicts"
         std::error_condition error;
         (void)handler.Handle(std::move(request), HttpContext("owner"), error);
         CHECK(error == util::ErrorEnum::InvalidParam);
+    }
+}
+
+TEST_CASE("ApiRouter returns matching JSON for camera routes with and without dispatch context",
+          "[ApiRouter][json-dispatch]") {
+    test::ApiRouterTestDependencies mocks;
+    ApiRouter router(MessageFromType::MessageFromHttp);
+    ALLOW_CALL(mocks.authSvc, IsValidToken("valid")).RETURN(true);
+    ALLOW_CALL(mocks.authSvc, IsValidToken("invalid")).RETURN(false);
+
+    auto context               = HttpContext("valid");
+    context.principal          = "caller-supplied";
+    const auto check_responses = [&](const std::string& payload, bool admitted, util::ErrorEnum result,
+                                     const std::string& message_text,
+                                     const std::optional<std::string>& id = std::nullopt) {
+        const std::error_condition error = result;
+        auto expected                    = nlohmann::json{
+                               {"resCode", error ? kServerRspFailed : kServerRspSuccess},
+                               {"resMsg", nlohmann::json::array({{{"msgCode", std::to_string(error.value())},
+                                                                  {"messageKey", "api.error." + util::ErrorEnumName(result)},
+                                                                  {"msgText", message_text}}})},
+        };
+        if (id) {
+            expected["resData"] = {{"id", *id}};
+        }
+        for (const auto* route : {"/gtw/cwai/Camera/Add", "/gtw/cwai/Camera/AddVideo"}) {
+            CAPTURE(route);
+            context.uri = route;
+            std::string response;
+            REQUIRE(router.DispatchRequest(context, payload, response) == admitted);
+            CHECK(nlohmann::json::parse(response) == expected);
+        }
+    };
+
+    SECTION("successful requests and business errors retain the same response fields") {
+        TempDirectory temp;
+        service::UploadStagingServiceImpl staging(MakeConfig(temp.Path() / "sessions"));
+        test::ScopedServiceOverride<service::IUploadStagingService> registration(staging);
+        const auto upload =
+            StageFile(staging, temp.Path(), "valid", service::UploadPurpose::kVideo, "clip.mp4", "video");
+        const auto payload = nlohmann::json{{"uploadId", upload.upload_id}, {"channelName", "camera"}}.dump();
+
+        std::string id;
+        util::ErrorEnum result = util::ErrorEnum::Success;
+        SECTION("success") {
+            id = "camera-id";
+        }
+        SECTION("business error") {
+            result = util::ErrorEnum::InvalidParam;
+        }
+        REQUIRE_CALL(mocks.cameraSvc, Add(_, _))
+            .WITH(_1.channelName == "camera")
+            .LR_SIDE_EFFECT(_2 = id)
+            .RETURN(result)
+            .TIMES(2);
+        const std::error_condition error = result;
+        check_responses(payload, true, result, error ? error.message() : "操作成功", id);
+    }
+    SECTION("malformed JSON returns a parameter error") {
+        const std::error_condition error = util::ErrorEnum::ParameterException;
+        check_responses("{", true, util::ErrorEnum::ParameterException, error.message());
+    }
+    SECTION("invalid credentials are rejected before parsing") {
+        context.credential = "invalid";
+        check_responses("{", false, util::ErrorEnum::AuthFailed, "Auth Failed");
     }
 }
 
