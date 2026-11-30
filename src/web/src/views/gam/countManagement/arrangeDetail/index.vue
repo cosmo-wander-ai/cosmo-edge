@@ -153,9 +153,6 @@ onMounted(() => {
   showArrangeFlow.value = true
   tabActiveName.value = showArrangeFlow.value ? 'flow' : 'detection'
 
-  // 自动收起侧边栏，增大画布可视范围
-  EventBus.$emit('sidebar:collapse')
-
   updateCanvasSize()
   window.addEventListener('resize', handleResize)
   getActionList(algorithmUsage.value)
@@ -181,8 +178,6 @@ onBeforeUnmount(() => {
     arrangeContentRef.value.__ro.disconnect()
     arrangeContentRef.value.__ro = null
   }
-  // 离开编排页面时恢复侧边栏
-  EventBus.$emit('sidebar:expand')
 })
 
 const updateCanvasSize = () => {
