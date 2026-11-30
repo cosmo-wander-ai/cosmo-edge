@@ -22,10 +22,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Install parser dependencies in supported Docker
-        run: |
-          docker run --rm -v "$GITHUB_WORKSPACE:/workspace" -w /workspace \
-            ghcr.io/cosmo-wander-ai/cosmo_edge-build-env_x86:v1 npm ci
       - name: Check effective configuration
         run: |
           docker compose version

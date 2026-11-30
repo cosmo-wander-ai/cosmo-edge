@@ -1,18 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { createMarkdownRenderer } from 'vitepress'
 
 export const root = resolve(import.meta.dirname, '..')
-const markdown = await createMarkdownRenderer(root)
-export function yaml(source) {
-  const env = {}
-  markdown.render(`---\n${source}\n---\n`, env)
-  assert.ok(env.frontmatter && typeof env.frontmatter === 'object', 'YAML frontmatter must parse')
-  return env.frontmatter
-}
 export function compose(file, env = {}) {
   const result = spawnSync('docker', ['compose', '-f', file, 'config', '--format', 'json'], {
     cwd: root, env: { ...process.env, ...env }, encoding: 'utf8'
@@ -65,9 +56,6 @@ export function checkPackage(config, kind, env = {}) {
     if (env.COSMO_BUILD_JOBS !== undefined) expected.COSMO_BUILD_JOBS = env.COSMO_BUILD_JOBS
   }
   for (const [key, fallback] of Object.entries(expected)) assert.equal(String(service.environment[key]), env[key] ?? fallback, key)
-}
-export function readWorkflow(kind) {
-  return yaml(readFileSync(join(root, '.github/workflows', kind === 'rockchip' ? 'ci-build-rockchip.yml' : 'nightly-build-test-sophon.yml'), 'utf8'))
 }
 export function checkComposeContracts() {
   const mac = join(root, 'docker-compose.x86.macos.yml')
