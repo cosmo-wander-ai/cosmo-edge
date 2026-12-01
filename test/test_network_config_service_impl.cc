@@ -9,6 +9,7 @@
  */
 #include <chrono>
 #include <filesystem>
+#include <future>
 
 #include "mock/MockDeviceInfoService.h"
 #include "service/network/impl/NetworkConfigServiceImpl.h"
@@ -78,6 +79,26 @@ TEST_CASE("Isolated network initialization stops before querying or applying har
     const cosmo::runtime::RuntimeIsolationScope isolated(true);
     NetworkConfigServiceImpl service;
     REQUIRE_NOTHROW(service.Init());
+}
+
+TEST_CASE("Concurrent network queries share one complete MAC cache", "[network-config][concurrency]") {
+    cosmo::test::MockDeviceInfoService hardware;
+    cosmo::test::ScopedServiceOverride<IDeviceHardware> registration(hardware);
+    const std::vector<std::pair<std::string, std::string>> addresses{
+        {cosmo::platform::kNetworkMainEthName, "02:00:00:00:00:01"},
+        {cosmo::platform::kNetworkSubEthName, "02:00:00:00:00:02"}};
+    REQUIRE_CALL(hardware, GetMacs()).RETURN(addresses);
+    NetworkConfigServiceImpl service;
+    std::promise<void> start;
+    auto ready = start.get_future();
+    auto main  = std::async(std::launch::async, [&] {
+        ready.wait();
+        return service.GetCardRealInfo(true).mac;
+    });
+    start.set_value();
+    const auto sub = service.GetCardRealInfo(false).mac;
+    CHECK(main.get() == addresses[0].second);
+    CHECK(sub == addresses[1].second);
 }
 
 #if !defined(COSMO_NN_USE_SOPHON_BACKEND) && !defined(COSMO_NN_USE_RKNN_BACKEND)
