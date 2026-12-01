@@ -45,18 +45,21 @@
               <svg class="empty-camera-icon" viewBox="0 0 72 72" fill="none" aria-hidden="true"><rect x="15" y="20" width="42" height="30" rx="5" stroke="currentColor" stroke-width="2"/><path d="M27 57h18M36 50v7M29 31l14 10M43 31 29 41" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
               <p>{{ t('basePic.noCamera') }}</p>
             </div>
-            <flv v-else :channelId="channelId" class="flv-body"></flv>
-            <m-v-canvas v-if="channelId" style="z-index:99; " ref="mvCanvasRef" :width="width" :height="height" v-model="allPoints" :active-index="activeIndex" :is-rect="isRect" :size-params="referenceAreaSizeParams" :is-show-min="isShowMin" :is-show-max="isShowMax" @update-reference="updateReferenceAreaParams"></m-v-canvas>
+            <flv v-else :channelId="channelId" class="flv-body">
+              <template v-if="isItemLibrary" #overlay>
+                <MVCanvas :width="width" :height="height" :value="allPoints" is-rect @input="allPoints = $event" />
+              </template>
+            </flv>
           </div>
         </div>
 
-        <div class="capture-btn">
+        <div class="capture-btn" :class="{ 'capture-btn-flow': !isItemLibrary }">
           <el-button @click="captureFn" type="primary" size="small" class="ui-secondary-button">{{ t('basePic.capture') }}</el-button>
         </div>
       </div>
 
       <div class="wrap-right">
-        <div class="right-title">{{ t('basePic.itemPhoto') }}</div>
+        <div class="right-title">{{ isItemLibrary ? t('basePic.itemPhoto') : t('basePic.workClothesPhoto') }}</div>
         <div class="right-content">
           <div v-for="(picture, index) in pictureUrlList" :key="index" class="picture">
             <img src="@/assets/auth_fail.png" class="close" @click="removePicture(index)">
@@ -75,139 +78,84 @@
 </template>
 
 <script setup>
-import { ref, reactive, watch, getCurrentInstance } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, ref, watch } from 'vue'
 import { DArrowRight, Search } from '@element-plus/icons-vue'
-import moment from 'moment'
 import flv from '@/components/flvjs.vue'
-import MVCanvas from './mVCanvas.vue'
+import MVCanvas from '../item/components/mVCanvas.vue'
 import { t } from '@/i18n'
 
 const { proxy } = getCurrentInstance()
-
-// Props
 const props = defineProps({
   visible: Boolean,
-  selectList: Array,
-  thingsLibId: [String, Number]
+  libraryType: {
+    type: String,
+    required: true,
+    validator: value => ['item', 'workClothes'].includes(value)
+  },
+  libraryId: [String, Number]
 })
-
-// Emits
 const emit = defineEmits(['update:visible', 'updateCapture'])
 
-// Refs
-const treeRef = ref(null)
-const mvCanvasRef = ref(null)
-
-// Reactive data
+const isItemLibrary = computed(() => props.libraryType === 'item')
 const dialogVisible = ref(false)
-const rules = {
-  personLibId: [
-    {
-      required: true,
-      message: t('basePic.selectWorkClothesLib'),
-      trigger: ['blur', 'change']
-    }
-  ]
-}
-const ruleForm = ref({})
-const data = ref([])
-const defaultProps = {
-  children: 'children',
-  label: 'label'
-}
+const treeRef = ref(null)
 const cameraFilterText = ref('')
 const channelId = ref('')
 const openImgtable = ref(true)
-const checkbutton = ref(1)
-const pictureUrlList = ref([])
-const success = ref(false)
 const cameraDrawerVisible = ref(false)
 const cameraList = ref([])
+const pictureUrlList = ref([])
 const allPoints = ref([])
-const activeIndex = ref(0)
-const isRect = ref(true)
-const referenceAreaSizeParams = reactive({
-  minWidth: 10,
-  minHeight: 10,
-  maxWidth: 256,
-  maxHeight: 256
-})
-const isShowMin = ref(false)
-const isShowMax = ref(false)
-const width = ref(684)
-const height = ref(389)
+const width = 684
+const height = 389
+const maxPhotos = 5
+let pendingCaptures = 0
+let previewTimer
 
-// Watchers
-watch(() => props.visible, (newValue) => {
-  dialogVisible.value = newValue
+const clearPreviewTimer = () => {
+  clearTimeout(previewTimer)
+  previewTimer = undefined
+}
+
+const resetCapture = () => {
+  clearPreviewTimer()
   pictureUrlList.value = []
-  if (newValue) {
-    channelId.value = ''
-    initCameraList()
-    width.value = 684
-    height.value = 389
-    setBlockListDefault()
-  }
-})
+  pendingCaptures = 0
+}
 
-watch(cameraFilterText, () => {
-  const tree = treeRef.value
-  console.log(tree, 'aaaaa')
-  tree.filter(cameraFilterText.value)
-})
-
-// Methods
 const handleClose = () => {
-  success.value = false
+  resetCapture()
   dialogVisible.value = false
   emit('update:visible', false)
 }
 
 const filterNode = (value, data) => {
-  if (!value) return true
-  return data.label.indexOf(value) !== -1
+  return !value || data.label.includes(value)
 }
 
-const initCameraList = () => {
-  const params = {
-    pageNum: 1,
-    pageSize: 1000
-  }
-  proxy.$API.getChannelList(params).then((res) => {
-    const { resData } = res
-    let childCameras = []
-    childCameras = resData.rows.map((item) => {
-      const { videoChannelId, channelName, channelStatus, channelType } = item
-      return {
-        id: videoChannelId,
-        label: channelName,
-        status: channelStatus,
-        channelType: channelType
-      }
-    })
-    cameraList.value = [
-      {
-        id: -1,
-        label: t('common.all'),
-        children: childCameras
-      }
-    ]
-    console.log(cameraList.value, '===========')
-  })
+const initCameraList = async () => {
+  const { resData } = await proxy.$API.getChannelList({ pageNum: 1, pageSize: 1000 })
+  const children = resData.rows.map(({ videoChannelId, channelName, channelStatus, channelType }) => ({
+    id: videoChannelId,
+    label: channelName,
+    status: channelStatus,
+    channelType
+  }))
+  cameraList.value = [{ id: -1, label: t('common.all'), children }]
 }
 
-const handleCameraNodeClick = (e) => {
-  if (e.channelType == 0 && e.status == 0)
+const handleCameraNodeClick = (camera) => {
+  if (camera.channelType == 0 && camera.status == 0)
     return proxy.$message.error(t('api.cameraOffline'))
   cameraDrawerVisible.value = false
+  clearPreviewTimer()
   openImgtable.value = true
-  if (e.status == 1 && e.id) {
-    channelId.value = e.id
-    setTimeout(() => {
+  if (camera.status == 1 && camera.id) {
+    channelId.value = camera.id
+    previewTimer = setTimeout(() => {
+      previewTimer = undefined
       openImgtable.value = false
     }, 100)
-  } else if (e.status != 1 || !e.id) {
-    openImgtable.value = true
   }
 }
 
@@ -215,97 +163,89 @@ const toggleCameraDrawer = () => {
   cameraDrawerVisible.value = !cameraDrawerVisible.value
 }
 
-const captureFn = () => {
-  let rect = {
-    xRatio: pointsToRadio(allPoints.value[0])[0].xRatio,
-    yRatio: pointsToRadio(allPoints.value[0])[0].yRatio,
-    wRatio: +(
-      pointsToRadio(allPoints.value[0])[1].xRatio -
-      pointsToRadio(allPoints.value[0])[0].xRatio
-    ).toFixed(6),
-    hRatio: +(
-      pointsToRadio(allPoints.value[0])[2].yRatio -
-      pointsToRadio(allPoints.value[0])[1].yRatio
-    ).toFixed(6)
+const getItemRect = () => {
+  const [topLeft, topRight, bottomRight] = allPoints.value[0].map(({ x, y }) => ({
+    xRatio: +(x / width).toFixed(6),
+    yRatio: +(y / height).toFixed(6)
+  }))
+  return {
+    xRatio: topLeft.xRatio,
+    yRatio: topLeft.yRatio,
+    wRatio: +(topRight.xRatio - topLeft.xRatio).toFixed(6),
+    hRatio: +(bottomRight.yRatio - topRight.yRatio).toFixed(6)
   }
-  if (pictureUrlList.value.length >= 5)
+}
+
+const captureFn = async () => {
+  const pictures = pictureUrlList.value
+  if (pictures.length + pendingCaptures >= maxPhotos)
     return proxy.$message.error(t('basePic.maxPhotosWarning'))
-  const params = {
-    cameraId: channelId.value,
-    rect: rect
+
+  pendingCaptures++
+  try {
+    const cameraId = channelId.value
+    const { resData } = isItemLibrary.value
+      ? await proxy.$API.getThingsPicture({ cameraId, rect: getItemRect() })
+      : await proxy.$API.getPersonPicture({ cameraId })
+    if (pictures === pictureUrlList.value)
+      pictures.push({ pictureUrl: resData.pictureUrl, pictureName: '' })
+  } finally {
+    if (pictures === pictureUrlList.value)
+      pendingCaptures--
   }
-  proxy.$API.getThingsPicture(params).then((res) => {
-    pictureUrlList.value.push({
-      pictureUrl: res.resData.pictureUrl,
-      pictureName: ''
-    })
-    console.log(pictureUrlList.value)
-  })
 }
 
 const removePicture = (index) => {
   pictureUrlList.value.splice(index, 1)
 }
 
-const save = () => {
-  if (pictureUrlList.value.length === 0)
+const save = async () => {
+  const pictures = pictureUrlList.value
+  if (pictures.length === 0)
     return proxy.$message.warning(t('basePic.addCaptureWarning'))
-  const params = {
-    thingsOperation: 1,
-    thingsLibId: props.thingsLibId,
-    thingsList: pictureUrlList.value
+
+  if (isItemLibrary.value) {
+    await proxy.$API.addLibThings({
+      thingsOperation: 1,
+      thingsLibId: props.libraryId,
+      thingsList: pictures
+    })
+  } else {
+    await proxy.$API.addLibPerson({
+      personOperation: 1,
+      personLibId: props.libraryId,
+      personList: pictures
+    })
   }
-  proxy.$API.addLibThings(params).then(() => {
-    success.value = true
-    dialogVisible.value = false
-    emit('updateCapture')
-    proxy.$message.success(t('common.operationSucceeded'))
-  })
+
+  if (pictures === pictureUrlList.value) handleClose()
+  emit('updateCapture')
+  proxy.$message.success(t('common.operationSucceeded'))
 }
 
-const updateReferenceAreaParams = (params) => {
-  Object.assign(referenceAreaSizeParams, params)
-}
+watch(() => props.visible, (visible) => {
+  resetCapture()
+  dialogVisible.value = visible
+  if (!visible) return
 
-const pointsToRadio = (blocks) => {
-  const points = blocks.reduce((p, t) => {
-    let obj = {
-      xRatio: 0,
-      yRatio: 0
-    }
-    obj.xRatio = +(t.x / width.value).toFixed(6)
-    obj.yRatio = +(t.y / height.value).toFixed(6)
-    return [...p, obj]
-  }, [])
-  return points
-}
-
-const setBlockListDefault = () => {
-  // 生成一个单例默认坐标数组
-  const radius = 100
-  let defaultPos = []
-  if (isRect.value) {
-    defaultPos = [
-      {
-        x: width.value / 2 - radius,
-        y: height.value / 2 - radius
-      },
-      {
-        x: width.value / 2 + radius,
-        y: height.value / 2 - radius
-      },
-      {
-        x: width.value / 2 + radius,
-        y: height.value / 2 + radius
-      },
-      {
-        x: width.value / 2 - radius,
-        y: height.value / 2 + radius
-      }
-    ]
+  channelId.value = ''
+  initCameraList()
+  if (isItemLibrary.value) {
+    const left = width / 2 - 100
+    const right = width / 2 + 100
+    const top = height / 2 - 100
+    const bottom = height / 2 + 100
+    allPoints.value = [[
+      { x: left, y: top },
+      { x: right, y: top },
+      { x: right, y: bottom },
+      { x: left, y: bottom }
+    ]]
   }
-  allPoints.value = [defaultPos]
-}
+}, { immediate: true })
+
+watch(cameraFilterText, value => treeRef.value?.filter(value))
+onBeforeUnmount(resetCapture)
 </script>
 
 <style lang="scss" scoped>
@@ -403,6 +343,12 @@ const setBlockListDefault = () => {
   position: absolute;
   bottom: 0;
   right: 0;
+}
+
+.capture-btn-flow {
+  position: static;
+  float: right;
+  margin-top: 15px;
 }
 
 .select-area {
@@ -509,5 +455,3 @@ const setBlockListDefault = () => {
   height: 0px;
 }
 </style>
-
-

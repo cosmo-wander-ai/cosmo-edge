@@ -93,7 +93,7 @@
     </el-dialog>
 
     <InfoCreate :title="infoCreateTitle" v-model:visible="infoCreateVisible" :data="addPeopleDialogInfomation" :thingsLibId="currenPersonLib.id" @updateLib="updateLib"></InfoCreate>
-    <Capture v-model:visible="captureVisible" :thingsLibId="currenPersonLib.id" @updateCapture="updateCapture"></Capture>
+    <Capture v-model:visible="captureVisible" library-type="item" :library-id="currenPersonLib.id" @updateCapture="updateCapture"></Capture>
   </div>
 </template>
 
@@ -102,7 +102,7 @@ import { ref, reactive, onMounted, watch, getCurrentInstance } from 'vue'
 import { Plus, EditPen, Delete, QuestionFilled } from '@element-plus/icons-vue'
 import TopBar from '@/components/TopBar.vue'
 import InfoCreate from './components/infoCreate.vue'
-import Capture from './components/Capture.vue'
+import Capture from '../components/Capture.vue'
 import { t, currentLocale } from '@/i18n'
 
 const { proxy } = getCurrentInstance()

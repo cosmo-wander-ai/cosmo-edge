@@ -4,6 +4,8 @@
       Sorry, your browser doesn't support embedded videos.
     </video>
 
+    <slot v-if="isShowVideo && !isShowStopPreview" name="overlay" />
+
     <div v-if="isShowLoading" class="loading-spinner"></div>
 
     <transition v-if="isShowVideo" name="fade">
