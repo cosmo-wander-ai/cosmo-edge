@@ -141,14 +141,13 @@ Block* FixedBlockPool::AcquireIdleBlock() {
         return nullptr;
     }
 
-    auto block = std::move(idle_blocks_.front());
-    idle_blocks_.pop_front();
+    auto* block = idle_blocks_.front();
 
     block->status.malloc_timepoint = util::GetMilliseconds();
     block->status.thread_id        = static_cast<pid_t>(syscall(__NR_gettid));
     block->status.duration         = 0;
 
-    used_blocks_.push_back(block);
+    used_blocks_.splice(used_blocks_.end(), idle_blocks_, idle_blocks_.begin());
     return block;
 }
 
@@ -160,9 +159,7 @@ void FixedBlockPool::RecycleBlock(Block* b) {
     auto iter = std::find_if(used_blocks_.begin(), used_blocks_.end(),
                              [&](const Block* node) { return node->data == b->data; });
     if (iter != used_blocks_.end()) {
-        auto node = (*iter);
-        used_blocks_.erase(iter);
-        idle_blocks_.push_back(node);
+        idle_blocks_.splice(idle_blocks_.end(), used_blocks_, iter);
     } else {
         LOG_WARN("[POOL:{}] Recycle Failed. Using/Free:{}/{}", block_size_, used_blocks_.size(),
                  idle_blocks_.size());
@@ -207,9 +204,11 @@ std::vector<BlockStatus> FixedBlockPool::Status() const {
     auto timepoint = util::GetMilliseconds();
     std::shared_lock<std::shared_mutex> lock(mtx_);
     LOG_INFO("=== Size {} Pool  Using:{} Idle:{}===", block_size_, used_blocks_.size(), idle_blocks_.size());
-    for (auto& b : used_blocks_) {
-        b->status.duration = timepoint - b->status.malloc_timepoint;
-        nodes.push_back(b->status);
+    nodes.reserve(used_blocks_.size());
+    for (const auto* block : used_blocks_) {
+        auto status     = block->status;
+        status.duration = timepoint - status.malloc_timepoint;
+        nodes.push_back(status);
     }
 
     return nodes;

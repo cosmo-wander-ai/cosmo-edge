@@ -113,8 +113,13 @@ void MemoryPoolMng::RealMalloc(BlockOp&& op) {
     for (int i = 0; i < step; i++) {
         auto block_ = allocator_->Allocate(size);
         if (block_) {
+            try {
+                pool->AddBlock(block_);
+            } catch (...) {
+                allocator_->Free(block_);
+                throw;
+            }
             successBlocks += 1;
-            pool->AddBlock(block_);
         } else {
             LOG_WARN("bm_malloc_device_byte {} failed, FREE:{} TOTAL:{}", size, pool->IdleCount(),
                      pool->TotalBlockCount());

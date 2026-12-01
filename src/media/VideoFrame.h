@@ -8,6 +8,7 @@
 #include "media/PixelFormat.h"
 #include "mem/Block.h"
 #include "mem/FixedBlockPool.h"
+#include "util/UuidUtil.h"
 
 namespace cosmo {
 namespace media {
@@ -75,7 +76,7 @@ namespace media {
         size_t height_  = 0;
         size_t channel_ = 3;
 
-        std::string uuid_;
+        util::UuidText uuid_{};
 
         PixelFormat pixel_fmt_{PixelFormat::PIXEL_I420};
 
