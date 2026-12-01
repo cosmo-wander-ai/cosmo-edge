@@ -62,6 +62,19 @@ TEST_CASE("InstancePool: Basic Lifecycle", "[instance-pool]") {
         REQUIRE(inst == nullptr);
     }
 
+    SECTION("An exception during a borrow returns the instance") {
+        pool.CreateTask("code", "cfg", "model");
+        auto operation = [&] {
+            auto lease = pool.Borrow("code", "cfg", "model");
+            REQUIRE(lease);
+            throw std::runtime_error("operation failed");
+        };
+        REQUIRE_THROWS_AS(operation(), std::runtime_error);
+        auto next = pool.GetInst("code", "cfg", "model", 0);
+        REQUIRE(next != nullptr);
+        pool.ReturnInst(next);
+    }
+
     SECTION("Pool respects max instance limit") {
         // We configure 2 max_inst_count and 2 inst_per_tasks
         // Let's create enough tasks to allow 2 instances
