@@ -224,9 +224,11 @@ std::vector<cosmo::LinkageStrategyOutputUnit> LinkageServiceImpl::Query(int page
     std::vector<MatchInfo> matches;
     {
         std::shared_lock<std::shared_mutex> lock(mtx_);
-        size_t index       = 0;
-        size_t index_start = (page_num - 1) * page_size;
-        size_t index_end   = page_num * page_size;
+        size_t index             = 0;
+        const size_t index_end   = page_num > 0 && page_size > 0
+                                       ? static_cast<size_t>(page_num) * static_cast<size_t>(page_size)
+                                       : 0;
+        const size_t index_start = index_end ? index_end - static_cast<size_t>(page_size) : 0;
 
         for (const auto& info : config_.strategies) {
             if (!name.empty()) {

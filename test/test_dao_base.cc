@@ -195,6 +195,12 @@ TEST_CASE("DaoBase: SetLimit appends LIMIT/OFFSET clause", "[dao-base]") {
         REQUIRE(sql == "SELECT * FROM t LIMIT 5 OFFSET 10");
     }
 
+    SECTION("offset above the 32-bit range stays exact") {
+        std::string sql = "SELECT * FROM t";
+        dao.SetLimit(sql, 65537, 65536);
+        REQUIRE(sql == "SELECT * FROM t LIMIT 65536 OFFSET 4294967296");
+    }
+
     SECTION("page_size 0 does not append") {
         std::string sql = "SELECT * FROM t";
         dao.SetLimit(sql, 1, 0);

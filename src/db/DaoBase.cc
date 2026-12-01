@@ -77,7 +77,7 @@ const SQLite::Database& DaoBase::Db() const {
 void DaoBase::SetLimit(std::string& query_sql, int page_num, int page_size) const {
     if (page_size > 0 && page_num > 0) {
         query_sql.append(" LIMIT " + std::to_string(page_size) + " OFFSET " +
-                         std::to_string((page_num - 1) * page_size));
+                         std::to_string(static_cast<int64_t>(page_num - 1) * page_size));
     }
 }
 
