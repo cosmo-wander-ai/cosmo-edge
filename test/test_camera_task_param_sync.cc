@@ -295,37 +295,38 @@ TEST_CASE("CameraTaskUnit serializes a burst of concurrent parameter applies",
     std::mutex start_mtx;
     std::condition_variable start_cv;
     size_t ready_count = 0;
-    bool start         = false;
     std::atomic<size_t> success_count{0};
     std::atomic<size_t> rejected_count{0};
-    std::vector<std::thread> threads;
+    std::vector<std::future<void>> threads;
     threads.reserve(kThreadCount);
+    std::promise<void> start;
+    const auto start_signal = start.get_future().share();
     for (size_t index = 0; index < kThreadCount; ++index) {
-        threads.emplace_back([&]() {
+        threads.push_back(std::async(std::launch::async, [&, start_signal]() {
             {
                 std::unique_lock<std::mutex> lock(start_mtx);
                 ++ready_count;
                 start_cv.notify_all();
-                start_cv.wait(lock, [&]() { return start; });
             }
+            start_signal.wait();
             if (unit.ApplyLatestTaskConfig()) {
                 success_count.fetch_add(1, std::memory_order_relaxed);
             } else {
                 rejected_count.fetch_add(1, std::memory_order_relaxed);
             }
-        });
+        }));
     }
 
+    bool all_ready = false;
     {
         std::unique_lock<std::mutex> lock(start_mtx);
-        REQUIRE(
-            start_cv.wait_for(lock, std::chrono::seconds(5), [&]() { return ready_count == kThreadCount; }));
-        start = true;
+        all_ready =
+            start_cv.wait_for(lock, std::chrono::seconds(5), [&]() { return ready_count == kThreadCount; });
     }
-    start_cv.notify_all();
-    for (auto& thread : threads) {
-        thread.join();
-    }
+    start.set_value();
+    for (auto& thread : threads)
+        thread.get();
+    REQUIRE(all_ready);
 
     CHECK(success_count.load(std::memory_order_relaxed) >= 1);
     CHECK(rejected_count.load(std::memory_order_relaxed) >= 1);

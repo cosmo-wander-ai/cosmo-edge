@@ -71,6 +71,7 @@ TEST_CASE("SystemServiceImpl: concurrent Get/Set PictureQuality is safe",
     std::atomic<int> readCount{0};
     std::atomic<int> writeCount{0};
 
+    std::atomic<bool> invalid_quality{false};
     // Reader threads
     std::vector<std::thread> readers;
     for (int i = 0; i < 4; i++) {
@@ -78,8 +79,8 @@ TEST_CASE("SystemServiceImpl: concurrent Get/Set PictureQuality is safe",
             while (!stop.load(std::memory_order_relaxed)) {
                 auto q = sut.GetPictureQuality();
                 // picQuality should always be in [1, 100] or the default 75
-                CHECK(q.picQuality >= 1);
-                CHECK(q.picQuality <= 100);
+                if (q.picQuality < 1 || q.picQuality > 100)
+                    invalid_quality.store(true, std::memory_order_relaxed);
                 readCount.fetch_add(1, std::memory_order_relaxed);
             }
         });
@@ -104,6 +105,7 @@ TEST_CASE("SystemServiceImpl: concurrent Get/Set PictureQuality is safe",
     for (auto& t : readers)
         t.join();
 
+    CHECK_FALSE(invalid_quality.load());
     REQUIRE(readCount.load() > 0);
     REQUIRE(writeCount.load() == 100);
 

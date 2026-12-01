@@ -102,10 +102,10 @@ TEST_CASE("EventNotifierImpl: WebSocket and Events", "[EventNotifier]") {
     EventNotifierImpl notifier;
 
     SECTION("Event queues concurrent push") {
+        std::atomic<int> processCount{0};
         cosmo::AsyncQueue<cosmo::CMsgOnEventsReq> eventQue("test_que", 1000);
         notifier.SetEventPostQue(eventQue);
 
-        std::atomic<int> processCount{0};
         eventQue.SetProcessor([&processCount](cosmo::CMsgOnEventsReq&& req) {
             processCount.fetch_add(1, std::memory_order_relaxed);
         });

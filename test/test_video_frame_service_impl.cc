@@ -1,4 +1,5 @@
 #include "catch_amalgamated.hpp"
+#include "support/BoundedTestProcess.h"
 /*
  * test_video_frame_service_impl.cc — VideoFrameServiceImpl unit tests (DEBT-T01)
  *
@@ -221,6 +222,8 @@ TEST_CASE("VideoFrameServiceImpl serializes complete concurrent OSD sessions",
 #if !defined(COSMO_MEDIA_USE_CPU_BACKEND)
     SKIP("host-backed frame processor required");
 #else
+    if (cosmo::test::RunInBoundedChild(std::chrono::seconds(8)))
+        return;
     using namespace std::chrono_literals;
 
     class TestDeviceContext final : public cosmo::mem::IDeviceContext {
@@ -292,6 +295,8 @@ TEST_CASE("VideoFrameServiceImpl releases the session after a renderer throws",
 #if !defined(COSMO_MEDIA_USE_CPU_BACKEND)
     SKIP("host-backed frame processor required");
 #else
+    if (cosmo::test::RunInBoundedChild(std::chrono::seconds(8)))
+        return;
     using namespace std::chrono_literals;
     class ThrowingRenderer final : public cosmo::media::IOsdTextRenderer {
     public:
