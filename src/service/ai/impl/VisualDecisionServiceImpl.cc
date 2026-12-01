@@ -178,8 +178,13 @@ VisualDecisionResult VisualDecisionServiceImpl::Decide(const VisualDecisionReque
                 admissionFailure = "task_queue_full";
             else {
                 queue_.push_back(job);
+                try {
+                    ++perTask_[job->run->taskId];
+                } catch (...) {
+                    queue_.pop_back();
+                    throw;
+                }
                 ++outstanding_;
-                ++perTask_[job->run->taskId];
                 ++accepted_;
             }
         }

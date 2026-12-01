@@ -351,6 +351,7 @@ TEST_CASE("Wi-Fi failure and confirmation timeout restore previous configuration
 }
 TEST_CASE("Wi-Fi restart recovers an unconfirmed transaction", "[wifi]") {
     Fixture fixture;
+    fixture.options.confirm_timeout = 5s;
     {
         WifiConfigServiceImpl service(fixture.platform, fixture.options);
         service.Init();
@@ -359,7 +360,9 @@ TEST_CASE("Wi-Fi restart recovers an unconfirmed transaction", "[wifi]") {
         next["ssid"]  = "unconfirmed AP";
         const auto id = service.Connect(next).at("operationId").get<std::string>();
         WaitFor(service, id, "awaitingConfirmation");
+        const auto stopping = std::chrono::steady_clock::now();
         service.Stop();
+        CHECK(std::chrono::steady_clock::now() - stopping < 2s);
         REQUIRE(std::filesystem::exists(fixture.options.private_directory + "/pending.json"));
     }
     WifiConfigServiceImpl restarted(fixture.platform, fixture.options);

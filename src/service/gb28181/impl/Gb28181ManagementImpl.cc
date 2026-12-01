@@ -1094,26 +1094,34 @@ void Gb28181ManagementImpl::Init() {
         }
     }
     state.PublishSnapshot();
+    std::lock_guard<std::mutex> lock(state.mailbox_mtx_);
     state.running_ = true;
-    state.worker_  = std::thread([&state] { state.Run(); });
+    try {
+        state.worker_ = std::thread([&state] { state.Run(); });
+    } catch (...) {
+        state.running_ = false;
+        if (state.listener_ >= 0)
+            close(state.listener_);
+        if (state.udpListener_ >= 0)
+            close(state.udpListener_);
+        state.listener_ = state.udpListener_ = -1;
+        throw;
+    }
 }
 Json Gb28181ManagementImpl::Execute(const Json& request) {
     auto& state = *impl_;
+    std::unique_lock<std::mutex> lock(state.mailbox_mtx_);
     if (!state.running_)
         throw std::runtime_error("service_unavailable");
-    if (request.value("action", "list") == "list") {
-        std::lock_guard<std::mutex> lock(state.mailbox_mtx_);
+    if (request.value("action", "list") == "list")
         return state.snapshot_;
-    }
+    if (state.commands_.size() >= 8)
+        throw std::runtime_error("busy");
     auto command   = std::make_shared<Impl::Command>();
     command->input = request;
     auto result    = command->result.get_future();
-    {
-        std::lock_guard<std::mutex> lock(state.mailbox_mtx_);
-        if (state.commands_.size() >= 8)
-            throw std::runtime_error("busy");
-        state.commands_.push_back(command);
-    }
+    state.commands_.push_back(command);
+    lock.unlock();
     // Do not return an ambiguous timeout while a configuration mutation can still execute.
     return result.get();
 }
