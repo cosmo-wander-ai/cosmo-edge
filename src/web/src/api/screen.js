@@ -14,11 +14,12 @@ export default {
     })
   },
   // 视频心跳
-  boxStreamKeepAlive(data) {
+  boxStreamKeepAlive(data, url = '/gtw/cwai/LiveStream/StreamKeepAlive') {
     return request({
-      url: '/gtw/cwai/LiveStream/StreamKeepAlive',
+      url,
       method: 'post',
-      data
+      data,
+      silentError: true
     })
   },
   // 预览任务停止

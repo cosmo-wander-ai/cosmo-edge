@@ -12,7 +12,7 @@
       <LiveDiagnosticsPanel v-if="showDiagnostics" :channel-id="channelId" :algorithm-id="runAlgorithmId" @close="showDiagnostics = false" />
     </div>
 
-    <div class="video-top-control">
+    <div v-if="!chromeless" class="video-top-control">
       <div class="camera-name" :title="cameraName">{{ cameraName }}</div>
       <div class="algorithm-control">
         <span class="algorithm-label">{{ t('event.algorithmOverlay') }}{{ localeColon }}</span>
@@ -55,6 +55,7 @@ const props = defineProps({
   index: Number,
   isFullScreen: [Number, null],
   taskList: Array,
+  chromeless: { type: Boolean, default: false },
   fitMode: { type: String, default: 'contain', validator: value => ['cover', 'contain'].includes(value) }
 })
 
@@ -207,12 +208,18 @@ const getstreamkeepalive = async () => {
     await $API.boxStreamKeepAlive({
       channelId: session.channelId,
       algorithmId: session.algorithmId
-    })
+    }, session.keepAliveUrl)
   } catch (error) {
     // A reconnect can create a new viewer with the same channel/algorithm
     // while an earlier heartbeat is still in flight. Object identity keeps a
     // late failure from tearing down that replacement viewer.
     if (activeStreamSession !== session) return
+
+    // A missing keepalive route must not tear down a healthy playback session.
+    if (error?.response?.status === 404) {
+      console.warn('[Video] Stream keepalive route not found:', error.config?.url)
+      return
+    }
 
     console.warn('[Video] Stream keepalive failed:', error)
     clearHeartbeat()
@@ -272,8 +279,12 @@ const startProvisionalHeartbeat = (session) => {
       await $API.boxStreamKeepAlive({
         channelId: session.channelId,
         algorithmId: session.algorithmId
-      })
+      }, session.keepAliveUrl)
     } catch (error) {
+      if (error?.response?.status === 404) {
+        console.warn('[Video] Stream keepalive route not found during startup:', error.config?.url)
+        return
+      }
       if (!stopped) {
         stop()
         if (playbackAttempt) playbackAttempt.cancel(error)
@@ -309,6 +320,9 @@ const buildStreamSession = (session, stream) => {
     playbackProtocol: protocol,
     sourceUrl: primaryUrl,
     fallbackFlvUrl: fallbackUrl,
+    // The media response may contain a legacy lowercase /streamkeepalive URL
+    // that is not routed by the gateway; use the live-stream API route here.
+    keepAliveUrl: '/gtw/cwai/LiveStream/StreamKeepAlive',
     keepAliveInterval: Number(stream.keepAliveInterval) * 1000
   }
 }
