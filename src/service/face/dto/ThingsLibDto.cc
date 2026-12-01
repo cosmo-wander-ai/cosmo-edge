@@ -95,14 +95,17 @@ void to_json(nlohmann::json& j, const MsgGetThingsPictureRecv& v) {
     to_json(j, static_cast<const MsgRecvHead&>(v));
     j["cameraId"] = v.cameraId;
     j["taskType"] = v.taskType;
-    j["rect"]     = v.rect;
+    if (v.rect) {
+        j["rect"] = *v.rect;
+    }
 }
 
 void from_json(const nlohmann::json& j, MsgGetThingsPictureRecv& v) {
     from_json(j, static_cast<MsgRecvHead&>(v));
     j.at("cameraId").get_to(v.cameraId);
     JSON_OPT(j, v, taskType);
-    JSON_OPT(j, v, rect);
+    const auto rect = j.find("rect");
+    v.rect = rect != j.end() && !rect->is_null() ? std::optional{rect->get<MsgTaskAreaRect>()} : std::nullopt;
 }
 
 void to_json(nlohmann::json& j, const MsgGetThingsPictureSend& v) {
@@ -235,10 +238,10 @@ void to_json(nlohmann::json& j, const MsgTaskAreaRect& v) {
 }
 
 void from_json(const nlohmann::json& j, MsgTaskAreaRect& v) {
-    JSON_OPT(j, v, x);
-    JSON_OPT(j, v, y);
-    JSON_OPT(j, v, w);
-    JSON_OPT(j, v, h);
+    j.at(j.contains("xRatio") ? "xRatio" : "x").get_to(v.x);
+    j.at(j.contains("yRatio") ? "yRatio" : "y").get_to(v.y);
+    j.at(j.contains("wRatio") ? "wRatio" : "w").get_to(v.w);
+    j.at(j.contains("hRatio") ? "hRatio" : "h").get_to(v.h);
 }
 
 void to_json(nlohmann::json& j, const MsgAddLibThingsRecv::ArticlesReid& v) {

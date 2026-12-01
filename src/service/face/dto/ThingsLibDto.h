@@ -1,6 +1,7 @@
 // ThingsLib DTO definitions (extracted from MessageThingsLibHandler.h)
 
 #pragma once
+#include <optional>
 #include <system_error>
 
 #include "service/face/dto/ThingsLibMsgTypes.h"
@@ -59,10 +60,10 @@ namespace ThingsLib {
     void from_json(const nlohmann::json& j, MsgQueryThingsPicturesRecv& v);
 
     struct MsgTaskAreaRect {
-        util::RangeValue<double> x{0.0, 1.0, -1.0};
-        util::RangeValue<double> y{0.0, 1.0, -1.0};
-        util::RangeValue<double> w{0.0, 1.0, -1.0};
-        util::RangeValue<double> h{0.0, 1.0, -1.0};
+        util::RangeValue<double> x{0.0, 1.0, 0.0};
+        util::RangeValue<double> y{0.0, 1.0, 0.0};
+        util::RangeValue<double> w{0.0, 1.0, 0.0};
+        util::RangeValue<double> h{0.0, 1.0, 0.0};
         friend void to_json(nlohmann::json& j, const MsgTaskAreaRect& v);
         friend void from_json(const nlohmann::json& j, MsgTaskAreaRect& v);
     };
@@ -72,7 +73,7 @@ namespace ThingsLib {
     void from_json(const nlohmann::json& j, MsgQueryThingsPicturesSend& v);
     struct MsgGetThingsPictureRecv : public MsgRecvHead {
         util::String<0, 36> cameraId;
-        MsgTaskAreaRect rect;
+        std::optional<MsgTaskAreaRect> rect;
         util::RangeInt<1, 207> taskType{148};
     };
 

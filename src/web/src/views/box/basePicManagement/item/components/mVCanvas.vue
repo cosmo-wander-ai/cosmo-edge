@@ -3,7 +3,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 
 // Canvas drawing classes and logic
 const colors = [
@@ -405,7 +405,7 @@ const props = defineProps({
 const emit = defineEmits(['input', 'update-reference'])
 
 // Reactive data
-const canvasContext = ref(null)
+const canvasContext = shallowRef(null)
 const selectPoints = ref([]) // 当前选中的多边形的6个点
 const referenceAreaPoints = ref([])
 
