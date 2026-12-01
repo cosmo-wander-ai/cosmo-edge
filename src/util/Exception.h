@@ -14,7 +14,7 @@ namespace cosmo::util {
 
 class Exception : public std::exception {
 public:
-    explicit Exception(const std::string& msg) noexcept;
+    explicit Exception(const std::string& msg);
 
     [[nodiscard]] const char* what() const noexcept override;
 
@@ -28,8 +28,8 @@ private:
 
 class ErrorMessage : public Exception {
 public:
-    explicit ErrorMessage(std::error_condition errc) noexcept;
-    ErrorMessage(std::error_condition errc, const char* msg) noexcept;
+    explicit ErrorMessage(std::error_condition errc);
+    ErrorMessage(std::error_condition errc, const char* msg);
 
     [[nodiscard]] std::error_condition GetValue() const noexcept;
 
@@ -43,7 +43,7 @@ class ResourceLimitError : public ErrorMessage {
 public:
     ResourceLimitError(const char* message, std::string resource, std::string purpose,
                        std::uint64_t required_bytes, std::uint64_t available_bytes,
-                       std::uint64_t reserve_bytes) noexcept
+                       std::uint64_t reserve_bytes)
         : ErrorMessage(ErrorEnum::ResourceLimit, message),
           resource_(std::move(resource)),
           purpose_(std::move(purpose)),
@@ -79,7 +79,7 @@ private:
 /// This is a media capability boundary, not a product upload quota.
 class ImageInputLimitError : public ErrorMessage {
 public:
-    ImageInputLimitError(std::uint64_t actual_bytes, std::uint64_t limit_bytes) noexcept
+    ImageInputLimitError(std::uint64_t actual_bytes, std::uint64_t limit_bytes)
         : ErrorMessage(ErrorEnum::ImageContentSizeInvalid,
                        "Encoded image exceeds the device decoding input limit"),
           actual_bytes_(actual_bytes),
@@ -101,7 +101,7 @@ private:
 /// exceed the largest frame supported by the media pipeline.
 class ImageResolutionLimitError : public ErrorMessage {
 public:
-    ImageResolutionLimitError(std::uint64_t actual_pixels, std::uint64_t limit_pixels) noexcept
+    ImageResolutionLimitError(std::uint64_t actual_pixels, std::uint64_t limit_pixels)
         : ErrorMessage(ErrorEnum::ImageContentSizeInvalid,
                        "Image resolution exceeds the device processing capability"),
           actual_pixels_(actual_pixels),
