@@ -54,30 +54,6 @@ struct AlgChannelDataDetect {
     DataDetTrackClassifyPtr detRet{nullptr};
 };
 
-struct AlgTaskDataTrack {
-    DataDetTrackClassifyPtr trackRst{nullptr};
-};
-
-struct AlgTaskDataClassify {
-    DataDetTrackClassifyPtr classifyRst{nullptr};
-};
-
-struct AlgTaskDataFaceLogic {
-    DataDetTrackClassifyPtr faceLogicRst{nullptr};
-};
-
-struct AlgTaskDataLandmark {
-    DataDetTrackClassifyPtr landmarkRst{nullptr};
-};
-
-struct AlgTaskDataFriendDistance {
-    DataDetTrackClassifyPtr friendsRst{nullptr};
-};
-
-struct AlgTaskDataAssoTarget {
-    DataDetTrackClassifyPtr assoRst{nullptr};
-};
-
 struct AlgTaskDataClassifyMultPic {
     VideoFramePtr baseFrame;
     DataDetTrackClassifyPtr classifyRst{nullptr};
@@ -100,12 +76,6 @@ struct AlgTaskDataAiFilter {
     std::vector<AlgTaskDataRecogThings> areas;   // Effective only when bInputArea is true
     DataDetTrackClassifyPtr targetRst{nullptr};  // Effective when bInputArea is false
 };
-
-struct AlgTaskDataAiVideoQuality {
-    DataDetTrackClassifyPtr targetRst{nullptr};  // Effective when bInputArea is false
-};
-
-struct AlgTaskDataFilter {};
 
 struct AlgTaskDataAlarm {
     DataAlarmPtr alarmData{nullptr};
