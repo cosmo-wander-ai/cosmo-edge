@@ -26,18 +26,20 @@ bool Thread::start() {
         LOG_ERRO("Thread {} Start rejected: previous thread still joinable", thread_name_);
         return false;
     }
-    RegisterThread(registry_uuid_, thread_name_);
     LOG_INFO("Thread {} Start", thread_name_);
-    // Capture copies so lambda stays safe if Thread object is destroyed
-    // before run() returns (guarded by stop() in dtor).
-    auto name = thread_name_;
-    auto uuid = registry_uuid_;
-    thread_   = std::thread([this, name, uuid] {
+    auto worker = [this, name = thread_name_, uuid = registry_uuid_] {
         LOG_INFO("Thread {} Run", name);
         run();
         LOG_INFO("Thread {} Stopped", name);
         UnregisterThread(uuid);
-    });
+    };
+    try {
+        RegisterThread(registry_uuid_, thread_name_);
+        thread_ = std::thread(std::move(worker));
+    } catch (...) {
+        UnregisterThread(registry_uuid_);
+        throw;
+    }
     return true;
 }
 

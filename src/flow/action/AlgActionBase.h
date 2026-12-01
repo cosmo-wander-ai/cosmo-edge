@@ -173,7 +173,7 @@ protected:
     std::string task_id;
     ActionNode action_node;
 
-    util::ErrorEnum action_status = util::ErrorEnum::Success;
+    std::atomic<util::ErrorEnum> action_status{util::ErrorEnum::Success};
 
     std::atomic<bool> running{false};
 
