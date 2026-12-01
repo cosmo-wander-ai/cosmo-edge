@@ -12,12 +12,14 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <regex>
 #include <sstream>
 
 #include "nlohmann/json.hpp"
 #include "service/algorithm/IAlgorithmQuery.h"
 #include "service/camera/ICameraTaskConfig.h"
+#include "service/detail/JsonInteger.h"
 #include "service/model/impl/ModelConfigParser.h"
 #include "util/ErrorCode.h"
 #include "util/Exception.h"
@@ -85,8 +87,13 @@ void ModelServiceImpl::ValidateModelOutputFormat(const nlohmann::json& doc) {
         std::vector<int> s;
         if (!out.contains("shape") || !out["shape"].is_array())
             return s;
-        for (const auto& v : out["shape"])
-            s.push_back(v.get<int>());
+        for (const auto& v : out["shape"]) {
+            const auto dimension = detail::ReadJsonInt(v);
+            if (!dimension)
+                throw cosmo::util::ErrorMessage(util::ErrorEnum::ParameterException,
+                                                "Invalid model output dimension");
+            s.push_back(*dimension);
+        }
         return s;
     };
     auto getYoloV5RawBoxCount = [&firstModel]() -> int {
@@ -96,21 +103,26 @@ void ModelServiceImpl::ValidateModelOutputFormat(const nlohmann::json& doc) {
         if (!params.contains("input_size") || !params["input_size"].is_array() ||
             params["input_size"].size() < 2)
             return 0;
-        if (!params["input_size"][0].is_number_integer() || !params["input_size"][1].is_number_integer())
-            return 0;
-
-        const int height = params["input_size"][0].get<int>();
-        const int width  = params["input_size"][1].get<int>();
+        const auto height_value = detail::ReadJsonInt(params["input_size"][0]);
+        const auto width_value  = detail::ReadJsonInt(params["input_size"][1]);
+        if (!height_value || !width_value)
+            throw cosmo::util::ErrorMessage(util::ErrorEnum::ParameterException,
+                                            "Invalid model input dimension");
+        const int height = *height_value;
+        const int width  = *width_value;
         if (height <= 0 || width <= 0)
             return 0;
 
-        int count = 0;
+        int64_t count = 0;
         for (int stride : {8, 16, 32}) {
             if (height % stride != 0 || width % stride != 0)
                 return 0;
-            count += 3 * (height / stride) * (width / stride);
+            count += int64_t{3} * (height / stride) * (width / stride);
         }
-        return count;
+        if (count > std::numeric_limits<int>::max())
+            throw cosmo::util::ErrorMessage(util::ErrorEnum::ParameterException,
+                                            "Model output box count exceeds int range");
+        return static_cast<int>(count);
     };
     if (model_type == "yolov5_det") {
         if (outputs.size() == 1) {

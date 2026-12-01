@@ -2,6 +2,7 @@
 // Split from Qwen3VLWorker.cc to reduce file size (DEBT-007).
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <set>
 #include <sstream>
@@ -63,7 +64,8 @@ void Qwen3VLWorker::ApplyGenerationStyle(Qwen3VLWorkerParamEl& param) {
 namespace {
 
     bool IsTrueValue(std::string value) {
-        std::transform(value.begin(), value.end(), value.begin(), ::tolower);
+        std::transform(value.begin(), value.end(), value.begin(),
+                       [](unsigned char byte) { return static_cast<char>(std::tolower(byte)); });
         return value == "true" || value == "1" || value == "yes" || value == "on";
     }
 
