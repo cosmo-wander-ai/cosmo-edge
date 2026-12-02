@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <map>
 
 #include "catch_amalgamated.hpp"
 #include "platform/NetworkManagerConfig.h"
@@ -10,6 +11,11 @@ struct NmFixture {
     std::string active = "test-uuid";
     std::string fail;
     bool profile_exists = false;
+    std::string inventory;
+    std::map<std::string, std::string> interfaces;
+    std::string current_settings;
+    std::string runtime_address;
+    int inventory_failures = 0;
     int Run(const Args& argv, std::string& out) {
         commands.push_back(argv);
         auto has = [&](const std::string& value) {
@@ -21,7 +27,20 @@ struct NmFixture {
         }
         if (has("GENERAL.CON-UUID"))
             out = active + "\n";
-        if (has("connection.uuid")) {
+        if (has("UUID,TYPE,NAME,FILENAME")) {
+            if (inventory_failures > 0) {
+                --inventory_failures;
+                return 1;
+            }
+            out = inventory;
+        }
+        if (has("show") && has("connection.interface-name"))
+            out = interfaces.at(argv.back());
+        if (has("IP4.ADDRESS"))
+            out = runtime_address;
+        if (has("show") && has("--escape"))
+            out = current_settings;
+        if (has("connection.uuid") && !has("add")) {
             if (!profile_exists)
                 return 1;
             out = "new-uuid\n";
@@ -106,7 +125,11 @@ TEST_CASE("NetworkManager creates a profile only for a disconnected interface", 
     REQUIRE(f.Has("add"));
     REQUIRE(f.Has("up"));
     REQUIRE(Property(f.Modification(), "ipv4.never-default") == "yes");
-    REQUIRE(Property(f.Modification(), "uuid") == "new-uuid");
+    const auto add = std::find_if(f.commands.begin(), f.commands.end(), [](const Args& cmd) {
+        return std::find(cmd.begin(), cmd.end(), "add") != cmd.end();
+    });
+    REQUIRE(add != f.commands.end());
+    REQUIRE(Property(f.Modification(), "uuid") == Property(*add, "connection.uuid"));
 }
 TEST_CASE("NetworkManager DNS updates the persistent profile", "[network-manager]") {
     NmFixture f;
@@ -115,4 +138,91 @@ TEST_CASE("NetworkManager DNS updates the persistent profile", "[network-manager
     REQUIRE(nm.SetDns("eth0", "1.1.1.1,8.8.8.8"));
     REQUIRE(Property(f.Modification(), "ipv4.dns") == "1.1.1.1,8.8.8.8");
     REQUIRE(f.Has("reapply"));
+}
+
+TEST_CASE("RK LAN reuses the same persistent UUID across boots and saves", "[network-manager]") {
+    NmFixture f;
+    cosmo::platform::internal::NetworkManagerConfig nm(
+        [&](const Args& a, std::string& o) { return f.Run(a, o); });
+    const std::string dir       = "/etc/NetworkManager/system-connections/";
+    const std::string legacy    = "old:802-3-ethernet:eth1:" + dir + "old.nmconnection\n";
+    const std::string generated = "volatile:802-3-ethernet:eth1:\n";
+    const std::string wan       = "wan:802-3-ethernet:cosmo-eth1:" + dir + "wan.nmconnection\n";
+    f.interfaces                = {{"old", "eth1"}, {"older", "eth1"}, {"wan", "eth0"}};
+    f.active                    = "old";
+    f.inventory                 = wan + legacy + "older:802-3-ethernet:eth1:" + dir + "older.nmconnection\n";
+    auto apply                  = [&] { return nm.Apply("eth1", false, "192.168.1.18/24", "", "", false); };
+    REQUIRE(apply());
+    REQUIRE(Property(f.Modification(), "uuid") == "old");
+    REQUIRE(Property(f.Modification(), "connection.id") == "cosmo-eth1");
+    REQUIRE_FALSE(f.Has("add"));
+
+    f.inventory = wan + generated + "older:802-3-ethernet:eth1:" + dir + "older.nmconnection\n" +
+                  "old:802-3-ethernet:cosmo-eth1:" + dir + "old.nmconnection\n";
+    f.current_settings = "yes\nmanual\n192.168.1.18/24\n\n\nno\nyes";
+    for (int boot = 0; boot < 3; ++boot) {
+        f.active = boot == 1 ? "--" : "volatile";
+        f.commands.clear();
+        REQUIRE(apply());
+        REQUIRE_FALSE(f.Has("add"));
+        REQUIRE_FALSE(f.Has("modify"));
+        REQUIRE(f.Has("up"));
+        REQUIRE(Property(f.commands.back(), "uuid") == "old");
+    }
+    f.active          = "old";
+    f.runtime_address = "192.168.1.18/24";
+    f.commands.clear();
+    REQUIRE(apply());
+    REQUIRE_FALSE(f.Has("add"));
+    REQUIRE_FALSE(f.Has("modify"));
+    REQUIRE_FALSE(f.Has("up"));
+
+    REQUIRE_FALSE(f.Has("reapply"));
+    f.runtime_address.clear();
+    f.commands.clear();
+    REQUIRE(apply());
+    REQUIRE(f.Has("reapply"));
+    REQUIRE_FALSE(f.Has("modify"));
+
+    f.commands.clear();
+    REQUIRE(nm.Apply("eth1", false, "192.168.1.19/24", "", "", false));
+    REQUIRE(Property(f.Modification(), "uuid") == "old");
+    REQUIRE(Property(f.Modification(), "ipv4.addresses") == "192.168.1.19/24");
+    REQUIRE_FALSE(f.Has("add"));
+}
+
+TEST_CASE("RK LAN never persists a transient profile or creates after a failed lookup", "[network-manager]") {
+    NmFixture f;
+    f.active = "transient";
+    f.inventory =
+        "transient:802-3-ethernet:eth1:/run/NetworkManager/system-connections/transient.nmconnection\n";
+    cosmo::platform::internal::NetworkManagerConfig nm(
+        [&](const Args& a, std::string& o) { return f.Run(a, o); });
+    SECTION("temporary failure retries then adopts a saved legacy connection") {
+        f.inventory_failures = 1;
+        f.inventory += "saved:802-3-ethernet:eth1:/etc/NetworkManager/system-connections/eth1.nmconnection\n";
+        f.interfaces["saved"] = "eth1";
+        REQUIRE(nm.Apply("eth1", false, "192.168.1.18/24", "", "", false));
+        REQUIRE(Property(f.Modification(), "uuid") == "saved");
+        REQUIRE_FALSE(f.Has("add"));
+    }
+    SECTION("manager unavailable") {
+        f.fail = "UUID,TYPE,NAME,FILENAME";
+        REQUIRE_FALSE(nm.Apply("eth1", false, "192.168.1.18/24", "", "", false));
+        REQUIRE_FALSE(f.Has("add"));
+        REQUIRE_FALSE(f.Has("modify"));
+    }
+    SECTION("a generic profile used by either port stays untouched") {
+        f.inventory =
+            "transient:802-3-ethernet:shared:/etc/NetworkManager/system-connections/shared.nmconnection";
+        f.interfaces["transient"] = "";
+        REQUIRE(nm.Apply("eth1", false, "192.168.1.18/24", "", "", false));
+        REQUIRE(f.Has("add"));
+        REQUIRE(Property(f.Modification(), "uuid") != f.active);
+    }
+    SECTION("only a runtime profile exists") {
+        REQUIRE(nm.Apply("eth1", false, "192.168.1.18/24", "", "", false));
+        REQUIRE(f.Has("add"));
+        REQUIRE(Property(f.Modification(), "uuid") != f.active);
+    }
 }
