@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <sstream>
+#include <string_view>
 
 #include "platform/NetCardOp.h"
 #include "platform/NetCardOpInternal.h"
@@ -31,6 +32,10 @@ namespace {
     constexpr const char* kWiredDnsFile = "/etc/systemd/network/10-netplan-eth0.network.d/90-cosmo-dns.conf";
 
     bool ConfigureWiredDns(const std::vector<std::string>& dns) {
+#ifdef COSMO_NN_USE_RKNN_BACKEND
+        if (std::string_view(COSMO_RKNN_TARGET_CHIP) == "rk3588")
+            return platform::ApplyActiveNetworkManagerDns(dns);
+#endif
         std::string config = "[Network]\nDNS=\n";
         for (const auto& address : dns) {
             if (!platform::internal::IsValidIpAddress(address)) {
@@ -418,6 +423,17 @@ bool NetworkConfigServiceImpl::SetDnss(std::vector<std::string> dnss) {
         throw util::ErrorMessage(util::ErrorEnum::Failed, "Network configuration is in progress");
     }
     const auto previous = GetCfgDns();
+#ifdef COSMO_NN_USE_RKNN_BACKEND
+    if (std::string_view(COSMO_RKNN_TARGET_CHIP) == "rk3588") {
+        if (!UpdateNetDnsCfg(dnss))
+            return false;
+        if (platform::ApplyActiveNetworkManagerDns(dnss))
+            return true;
+        if (!UpdateNetDnsCfg(previous))
+            LOG_ERRO("{}", "Failed to restore the saved wired DNS configuration");
+        return false;
+    }
+#endif
     if (platform::HasWirelessInterface()) {
         if (!ConfigureWiredDns(dnss)) {
             return false;
@@ -445,10 +461,10 @@ void NetworkConfigServiceImpl::Init() {
 #endif
     LoadCfg();
     if (platform::HasWirelessInterface()) {
-        // Reapplying Netplan here would interrupt a connection managed by networkd.
+        // Keep the live wired connection while Wi-Fi is managed separately.
         const auto dns = GetCfgDns();
         if (!dns.empty() && !ConfigureWiredDns(dns)) {
-            LOG_ERRO("{}", "Failed to apply wired DNS through systemd-resolved");
+            LOG_ERRO("{}", "Failed to apply wired DNS");
         }
         return;
     }
