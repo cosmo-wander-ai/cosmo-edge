@@ -116,3 +116,32 @@ TEST_CASE("NetworkManager DNS updates the persistent profile", "[network-manager
     REQUIRE(Property(f.Modification(), "ipv4.dns") == "1.1.1.1,8.8.8.8");
     REQUIRE(f.Has("reapply"));
 }
+
+TEST_CASE("NetworkManager wired DNS rolls back both settings without bouncing the link",
+          "[network-manager]") {
+    NmFixture f;
+    int reapplies = 0;
+    std::vector<Args> modifications;
+    cosmo::platform::internal::NetworkManagerConfig nm([&](const Args& args, std::string& output) {
+        if (std::find(args.begin(), args.end(), "reapply") != args.end()) {
+            f.commands.push_back(args);
+            return reapplies++ == 0 ? 1 : 0;
+        }
+        if (std::find(args.begin(), args.end(), "modify") != args.end())
+            modifications.push_back(args);
+        else if (std::find(args.begin(), args.end(), "ipv4.dns") != args.end())
+            output = "192.0.2.53\n";
+        else if (std::find(args.begin(), args.end(), "ipv4.ignore-auto-dns") != args.end())
+            output = "no\n";
+        return f.Run(args, output);
+    });
+    REQUIRE_FALSE(nm.SetActiveDns("eth0", "198.51.100.53"));
+    REQUIRE(modifications.size() == 2);
+    REQUIRE(Property(modifications[0], "ipv4.dns") == "198.51.100.53");
+    REQUIRE(Property(modifications[0], "ipv4.ignore-auto-dns") == "yes");
+    REQUIRE(Property(modifications[1], "ipv4.dns") == "192.0.2.53");
+    REQUIRE(Property(modifications[1], "ipv4.ignore-auto-dns") == "no");
+    REQUIRE(reapplies == 2);
+    REQUIRE_FALSE(f.Has("up"));
+    REQUIRE_FALSE(f.Has("down"));
+}

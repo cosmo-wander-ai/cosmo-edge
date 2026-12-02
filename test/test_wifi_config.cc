@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <deque>
 #include <filesystem>
 #include <mutex>
 #include <thread>
@@ -20,6 +19,10 @@ namespace {
 using Json = nlohmann::json;
 using namespace std::chrono_literals;
 using cosmo::platform::NetworkInterfaceState;
+using cosmo::platform::WifiChange;
+using cosmo::platform::WifiLinkState;
+using cosmo::platform::WifiLinkStatus;
+using cosmo::platform::WifiOperationWait;
 using cosmo::service::WifiConfigServiceImpl;
 struct FakeWifi final : cosmo::platform::IWifiPlatform {
     std::mutex mutex;
@@ -40,7 +43,6 @@ struct FakeWifi final : cosmo::platform::IWifiPlatform {
     std::string actual_mask{"255.255.255.0"};
     std::string ssid;
     std::string reported_ssid;
-    std::deque<std::string> events;
     std::vector<NetworkInterfaceState> Interfaces() override {
         std::lock_guard<std::mutex> lock(mutex);
         std::vector<NetworkInterfaceState> result{
@@ -53,39 +55,38 @@ struct FakeWifi final : cosmo::platform::IWifiPlatform {
     bool IsSupported() const override {
         return true;
     }
-    Json Snapshot(const std::string&) override {
+    Json Snapshot(const std::string&, const Json&, WifiChange) override {
         std::lock_guard<std::mutex> lock(mutex);
         return {{"connected", connected}, {"ip", actual_ip}, {"ssid", ssid}};
     }
     void Prepare(const std::string&) override {
         ++prepare_count;
     }
-    std::string Request(const std::string&, const std::string& command) override {
+    WifiLinkStatus LinkStatus(const std::string&) override {
         std::lock_guard<std::mutex> lock(mutex);
-        if (command == "STATUS")
-            return "wpa_state=" + std::string(connected ? "COMPLETED" : "DISCONNECTED") +
-                   "\nssid=" + (reported_ssid.empty() ? ssid : reported_ssid) + "\n";
-        if (command == "SCAN") {
-            if (emit_scan)
-                events.push_back("<3>CTRL-EVENT-SCAN-RESULTS");
-            return "OK\n";
-        }
-        if (command == "SCAN_RESULTS")
-            return "bssid / frequency / signal level / flags / ssid\n"
-                   "00:11:22:33:44:55\t2412\t-42\t[WPA2-PSK-CCMP][ESS]\ttest AP\n";
-        return "OK\n";
+        return {connected ? WifiLinkState::kAssociated : WifiLinkState::kDisconnected,
+                cosmo::platform::DecodeWifiSsid(reported_ssid.empty() ? ssid : reported_ssid),
+                {}};
     }
-    std::string WaitEvent(const std::string&, std::chrono::milliseconds timeout) override {
-        if (timeout.count())
-            std::this_thread::sleep_for(1ms);
-        std::lock_guard<std::mutex> lock(mutex);
-        if (events.empty())
-            return {};
-        auto event = events.front();
-        events.pop_front();
-        return event;
+    WifiLinkStatus ConnectionStatus(const std::string& name, const Json&,
+                                    const WifiOperationWait& wait) override {
+        wait.Pause();
+        if (fail_auth)
+            throw std::runtime_error("authenticationFailed");
+        return LinkStatus(name);
     }
-    void Apply(const std::string&, const Json& settings) override {
+    Json Scan(const std::string&, const WifiOperationWait& wait) override {
+        if (emit_scan)
+            return Json::array({{{"bssid", "00:11:22:33:44:55"},
+                                 {"frequency", 2412},
+                                 {"signal", -42},
+                                 {"security", "wpa2"},
+                                 {"ssid", "test AP"}}});
+        while (wait.Active())
+            wait.Pause();
+        throw std::runtime_error(wait.stopped ? "interrupted" : "scanTimeout");
+    }
+    void Apply(const std::string&, Json& settings, const Json&, const WifiOperationWait&) override {
         std::lock_guard<std::mutex> lock(mutex);
         ++apply_count;
         if (fail_apply)
@@ -96,8 +97,6 @@ struct FakeWifi final : cosmo::platform::IWifiPlatform {
         actual_mask =
             settings.at("dhcp").get<bool>() ? "255.255.255.0" : settings.at("netMask").get<std::string>();
         ssid = settings.at("ssid");
-        if (fail_auth)
-            events.push_back("<3>CTRL-EVENT-SSID-TEMP-DISABLED reason=WRONG_KEY");
     }
     void Restore(const std::string&, const Json& snapshot) override {
         std::lock_guard<std::mutex> lock(mutex);
@@ -111,7 +110,7 @@ struct FakeWifi final : cosmo::platform::IWifiPlatform {
     void Commit(const std::string&, const Json&, bool) override {
         ++commit_count;
     }
-    void Clear(const std::string&, bool) override {
+    void Clear(const std::string&, const Json&, bool) override {
         std::lock_guard<std::mutex> lock(mutex);
         ++clear_count;
         connected = false;
