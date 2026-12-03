@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
@@ -326,22 +327,46 @@ namespace {
             return false;
         }
 
-        std::ifstream src(source, std::ios::binary);
+        FilePtr src(fopen(source.c_str(), "rb"), &fclose);
         if (!src) {
             LOG_WARN("Cannot open source file: {}", source.string());
             return false;
         }
-        std::ofstream dst(target, std::ios::binary);
-        if (!dst) {
+        // Check the opened files before truncation: different pathnames can refer to the same inode.
+        const int target_fd = open(target.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+        if (target_fd < 0) {
             LOG_WARN("Cannot open target file: {}", target.string());
             return false;
         }
-        dst << src.rdbuf();
-        if (!dst.good()) {
-            LOG_ERRO("Failed to write target file: {}", target.string());
+        FilePtr dst(fdopen(target_fd, "wb"), &fclose);
+        if (!dst) {
+            close(target_fd);
             return false;
         }
-        dst.close();
+        struct stat source_stat {
+        }, target_stat{};
+        if (fstat(fileno(src.get()), &source_stat) != 0 || fstat(target_fd, &target_stat) != 0)
+            return false;
+        if (source_stat.st_dev == target_stat.st_dev && source_stat.st_ino == target_stat.st_ino)
+            return true;
+        if (S_ISREG(target_stat.st_mode) && ftruncate(target_fd, 0) != 0)
+            return false;
+
+        std::array<char, 64 * 1024> buffer;
+        while (const size_t count = fread(buffer.data(), 1, buffer.size(), src.get())) {
+            if (fwrite(buffer.data(), 1, count, dst.get()) != count) {
+                LOG_ERRO("Failed to write target file: {}", target.string());
+                return false;
+            }
+        }
+        if (ferror(src.get())) {
+            LOG_ERRO("Failed to read source file: {}", source.string());
+            return false;
+        }
+        if (fclose(dst.release()) != 0) {
+            LOG_ERRO("Failed to close target file: {}", target.string());
+            return false;
+        }
 
         fs::remove(source, ec);
         if (ec) {
