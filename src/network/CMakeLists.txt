@@ -31,5 +31,5 @@ target_include_directories(cosmo_network PRIVATE
 target_link_libraries(cosmo_network PRIVATE cosmo_common
     event_core event_extra event
     openssl_ssl openssl_crypto curl
-    mqtt_c mqtt_cs
+    mqtt_as
 )
