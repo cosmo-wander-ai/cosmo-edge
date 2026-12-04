@@ -3,6 +3,7 @@ set(MQTT_INSTALL_DIR ${THIRDPARTY_INSTALL_PREFIX}/mqtt)
 set(MQTT_HEADERS ${MQTT_INSTALL_DIR}/include)
 set(MQTT_C_LIB ${MQTT_INSTALL_DIR}/lib/libpaho-mqtt3c.so)
 set(MQTT_CS_LIB ${MQTT_INSTALL_DIR}/lib/libpaho-mqtt3cs.so)
+set(MQTT_AS_LIB ${MQTT_INSTALL_DIR}/lib/libpaho-mqtt3as.so)
 set(MQTT_EXTERNAL_DEPENDS openssl_external)
 
 set(MQTT_CONFIGURE_ARGS
@@ -63,9 +64,17 @@ set_target_properties(mqtt_cs PROPERTIES
 )
 add_dependencies(mqtt_cs mqtt_external)
 
+add_library(mqtt_as SHARED IMPORTED)
+set_target_properties(mqtt_as PROPERTIES
+    IMPORTED_LOCATION ${MQTT_AS_LIB}
+    INTERFACE_INCLUDE_DIRECTORIES "${MQTT_HEADERS}"
+)
+add_dependencies(mqtt_as mqtt_external)
+
 install(DIRECTORY ${MQTT_INSTALL_DIR}/lib/
     DESTINATION lib
     FILES_MATCHING
         PATTERN "*c.so*"
         PATTERN "*cs.so*"
+        PATTERN "*as.so*"
 )

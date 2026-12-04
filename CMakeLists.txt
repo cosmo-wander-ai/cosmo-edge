@@ -607,7 +607,7 @@ set(COMMON_LIBS
     stdc++fs fmt glog cryptopp SQLiteCpp sqlite3 uSockets uuid z pcap
     openssl_ssl openssl_crypto curl cosmo_xml
     event_core event_extra event
-    mqtt_c mqtt_cs
+    mqtt_as
     ffmpeg_avcodec ffmpeg_avdevice ffmpeg_avfilter
     ffmpeg_avformat ffmpeg_avutil ffmpeg_swresample ffmpeg_swscale
     mp4v2
