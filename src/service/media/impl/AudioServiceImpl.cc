@@ -249,7 +249,7 @@ bool AudioServiceImpl::AudioIdExist(const std::string& id) {
                        [&id](const auto& audio) { return audio.id == id; });
 }
 
-cosmo::AlarmAudioInfo AudioServiceImpl::AddDefaultAudio() {
+void AudioServiceImpl::AddDefaultAudio() {
     cosmo::AlarmAudioInfo info;
     LOG_INFO("{}", "Add Default Audio");
     fs::path filePath{default_audio_file_name_};
@@ -261,17 +261,24 @@ cosmo::AlarmAudioInfo AudioServiceImpl::AddDefaultAudio() {
 
     std::string audio_file_path = GetAudioPath(info);
     std::error_code err;
-    fs::copy_file(default_audio_file_name_, audio_file_path, err);
+    const bool copied = fs::copy_file(default_audio_file_name_, audio_file_path, err);
     if (err) {
         LOG_ERRO("Copy default audio failed: {}", err.message());
     }
 
     std::lock_guard<std::shared_mutex> lock(audio_mtx_);
-    audio_info_list_.push_back(info);
-    if (!util::SaveStructToJsonFile(audio_db_file_, audio_info_list_))
+    auto next = audio_info_list_;
+    next.push_back(info);
+    if (!util::SaveStructToJsonFile(audio_db_file_, next)) {
         LOG_WARN("Failed to persist built-in audio entry to {}", audio_db_file_);
-
-    return info;
+        if (copied) {
+            fs::remove(audio_file_path, err);
+            if (err)
+                LOG_WARN("Cannot remove unlisted audio file {}: {}", audio_file_path, err.message());
+        }
+        return;
+    }
+    audio_info_list_.swap(next);
 }
 
 void AudioServiceImpl::GetAudioFileName(const std::string& file_name, cosmo::AlarmAudioInfo& info) {
