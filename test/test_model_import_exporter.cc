@@ -392,6 +392,8 @@ TEST_CASE("ModelImportExporter Tests", "[model]") {
         const auto destination =
             fs::path(testModelDir) / (std::string(cosmo::util::kNewDirPrefix) + "0000000_imported_V1.0.0");
         fs::create_directories(destination);
+        std::ofstream(destination / "config.json")
+            << R"({"algorithm_code":"0000000","models":[{"name":"previous"}]})";
         std::ofstream(destination / "old-only") << "previous";
         std::ofstream(destination / modelFile) << "old model";
         const auto sibling = fs::path(testModelDir) / "sibling";

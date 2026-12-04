@@ -131,9 +131,11 @@ namespace {
 
     bool ResolveModelDestination(const std::string& models_dir, const std::string& component,
                                  std::string& destination) {
-        return cosmo::path::IsSafePathComponent(component, 200) &&
-               cosmo::path::ResolvePathWithinRoot(
-                   models_dir, (std::filesystem::path(models_dir) / component).string(), destination);
+        if (!cosmo::path::IsSafePathComponent(component, 200))
+            return false;
+        // Keep the last component intact so installation can check the entry itself.
+        destination = (std::filesystem::path(models_dir) / component).string();
+        return true;
     }
 
     bool ResolveManagedModelUpload(const std::string& path, std::string& resolved) {
