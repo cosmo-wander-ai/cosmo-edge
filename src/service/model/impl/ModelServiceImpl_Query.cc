@@ -112,17 +112,13 @@ void ModelServiceImpl::QueryModels(const std::string& modelName, const std::stri
                   return a.updateTime > b.updateTime;
               });
 
-    total           = static_cast<int>(all_models.size());
-    int p_num       = page_num > 0 ? page_num : 1;
-    int p_sz        = page_size > 0 ? page_size : 10;
-    int start_index = (p_num - 1) * p_sz;
-    int end_index   = start_index + p_sz;
-
-    if (start_index < static_cast<int>(all_models.size())) {
-        if (end_index > static_cast<int>(all_models.size()))
-            end_index = static_cast<int>(all_models.size());
-        for (int i = start_index; i < end_index; i++)
-            rows.push_back(all_models[i]);
+    total                    = static_cast<int>(all_models.size());
+    int p_num                = page_num > 0 ? page_num : 1;
+    int p_sz                 = page_size > 0 ? page_size : 10;
+    const size_t start_index = static_cast<size_t>(p_num - 1) * static_cast<size_t>(p_sz);
+    if (start_index < all_models.size()) {
+        const size_t count = std::min(static_cast<size_t>(p_sz), all_models.size() - start_index);
+        rows.insert(rows.end(), all_models.begin() + start_index, all_models.begin() + start_index + count);
     }
 }
 

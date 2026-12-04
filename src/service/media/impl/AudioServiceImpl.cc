@@ -87,7 +87,7 @@ std::vector<cosmo::AlarmAudioInfo> AudioServiceImpl::QueryAudioFiles(
         return {};
     }
 
-    size_t index = (page_num - 1) * page_size;
+    size_t index = static_cast<size_t>(page_num - 1) * static_cast<size_t>(page_size);
     std::shared_lock<std::shared_mutex> lock(audio_mtx_);
     total_size = static_cast<int>(audio_info_list_.size());
     if (index >= audio_info_list_.size()) {

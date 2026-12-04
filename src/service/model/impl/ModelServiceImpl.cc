@@ -412,7 +412,7 @@ std::vector<cosmo::ModelInfo> ModelServiceImpl::QueryModelInfo(const std::string
     if (page_num <= 0 || page_size <= 0)
         return {};
 
-    size_t start_idx = static_cast<size_t>((page_num - 1) * page_size);
+    size_t start_idx = static_cast<size_t>(page_num - 1) * static_cast<size_t>(page_size);
     if (start_idx >= all_models.size())
         return {};
 

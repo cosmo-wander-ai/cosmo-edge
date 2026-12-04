@@ -167,7 +167,7 @@ std::vector<cosmo::AudioDeviceInfo> AudioServiceImpl::QueryAudioDevices(int& tot
         return {};
     }
 
-    size_t index = (page_num - 1) * page_size;
+    size_t index = static_cast<size_t>(page_num - 1) * static_cast<size_t>(page_size);
 
     std::shared_lock<std::shared_mutex> lock(device_mtx_);
     total_size = static_cast<int>(device_info_list_.size());
