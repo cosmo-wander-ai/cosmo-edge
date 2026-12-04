@@ -131,10 +131,12 @@ namespace {
 
     bool ResolveModelDestination(const std::string& models_dir, const std::string& component,
                                  std::string& destination) {
-        if (!cosmo::path::IsSafePathComponent(component, 200))
+        std::string root;
+        if (!cosmo::path::IsSafePathComponent(component, 200) ||
+            !cosmo::path::ResolvePathWithinRoot(models_dir, models_dir, root))
             return false;
         // Keep the last component intact so installation can check the entry itself.
-        destination = (std::filesystem::path(models_dir) / component).string();
+        destination = (std::filesystem::path(root) / component).string();
         return true;
     }
 
