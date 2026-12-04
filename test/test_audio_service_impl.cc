@@ -18,6 +18,7 @@
 #include "support/ScopedPathOverride.h"
 #include "support/ScopedServiceOverride.h"
 #include "util/FileUtil.h"
+#include "util/PathUtil.h"
 
 using namespace cosmo::service;
 namespace fs = std::filesystem;
@@ -184,6 +185,22 @@ TEST_CASE("AudioServiceImpl: GetAudioFileWebPath with non-existent id returns em
 
     auto path = sut.GetAudioFileWebPath("nonexistent-id");
     REQUIRE(path.empty());
+}
+
+TEST_CASE("Audio device updates preserve the published list on a failed write", "[AudioService]") {
+    AudioTestFixture fixture;
+    AudioServiceImpl audio;
+    std::string id;
+    REQUIRE(audio.AddAudioDevice("first", "192.0.2.1", "eth0", id));
+    const auto database = fs::path(cosmo::path::GetCfgPath()) / "AudioDeviceMng.json";
+    REQUIRE(fs::remove(database));
+    REQUIRE(fs::create_directory(database));
+    CHECK_FALSE(audio.ModifyAudioDevice(id, "192.0.2.2", "second", "eth1"));
+    int total          = 0;
+    const auto devices = audio.QueryAudioDevices(total, {}, 1, 10);
+    REQUIRE(devices.size() == 1);
+    CHECK(devices.front().name == "first");
+    CHECK(devices.front().ip == "192.0.2.1");
 }
 
 TEST_CASE("Local Audio Out persists the selected library file and protects it across restarts",

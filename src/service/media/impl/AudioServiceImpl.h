@@ -64,7 +64,6 @@ private:
     bool AudioFileInList(const std::string& fileName, const std::vector<std::string>& keepFileTypes);
 
     /// Write pre-serialized JSON to a file (called outside lock scope).
-    static void SaveJsonToFile(const std::string& path, const std::string& json_str);
 
     bool LoadAudioDevice();
     std::vector<cosmo::AudioDeviceInfo> FilterAudioDevice(const std::string& devName, size_t index,

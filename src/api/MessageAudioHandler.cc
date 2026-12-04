@@ -128,7 +128,7 @@ Audio::MsgQueryAudioDeviceSend MessageAudioHandler::Handle(Audio::MsgQueryAudioD
     }
     auto audioDevs =
         audio_svc_.QueryAudioDevices(retData.resData.totalCount, data.name, data.pageNum, data.pageSize);
-    std::map<std::string, std::future<bool>> ftrVec;
+    std::map<std::string, std::shared_future<bool>> ftrVec;
     for (auto& dev : audioDevs) {
         Audio::MsgQueryAudioDeviceSend::AudioDevice audioDev;
         audioDev.devId     = dev.id;
