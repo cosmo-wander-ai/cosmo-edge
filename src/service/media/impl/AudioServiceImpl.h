@@ -52,7 +52,7 @@ private:
     bool AudioNameExist(const std::string& name);
     bool AudioIdExist(const std::string& id);
 
-    cosmo::AlarmAudioInfo AddDefaultAudio();
+    void AddDefaultAudio();
 
     std::string GetAudioPath(const cosmo::AlarmAudioInfo& info);
     std::string GetAudioFileType(const std::string& fileName);
@@ -62,9 +62,6 @@ private:
                                                    const std::vector<std::string>& keepFileTypes,
                                                    size_t index, size_t indexMax, int& totalSize);
     bool AudioFileInList(const std::string& fileName, const std::vector<std::string>& keepFileTypes);
-
-    /// Write pre-serialized JSON to a file (called outside lock scope).
-    static void SaveJsonToFile(const std::string& path, const std::string& json_str);
 
     bool LoadAudioDevice();
     std::vector<cosmo::AudioDeviceInfo> FilterAudioDevice(const std::string& devName, size_t index,

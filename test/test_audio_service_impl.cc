@@ -1,5 +1,4 @@
 #include "catch_amalgamated.hpp"
-#include "util/PathUtil.h"
 /*
  * test_audio_service_impl.cc — AudioServiceImpl unit tests (DEBT-T01)
  *
@@ -12,12 +11,15 @@
 #include <fstream>
 #include <iterator>
 
+#include "api/MessageAudioHandler.h"
+#include "mock/MockLinkageService.h"
 #include "service/media/impl/AudioServiceImpl.h"
 #include "service/media/impl/LocalAudioPlayer.h"
 #include "service/network/IHttpClient.h"
 #include "support/ScopedPathOverride.h"
 #include "support/ScopedServiceOverride.h"
 #include "util/FileUtil.h"
+#include "util/PathUtil.h"
 
 using namespace cosmo::service;
 namespace fs = std::filesystem;
@@ -124,6 +126,49 @@ TEST_CASE("AudioServiceImpl: speaker health check uses GET", "[AudioService][Htt
     REQUIRE(http_client.lastUrl == "http://192.0.2.10/v1/check_alive");
 }
 
+TEST_CASE("Audio device query shares one probe across records with the same IP", "[AudioService]") {
+    AudioTestFixture fixture;
+    RecordingHttpClient client;
+    cosmo::test::ScopedServiceOverride<IHttpClient> http(client);
+    cosmo::test::MockLinkageService linkage;
+    AudioServiceImpl audio;
+    cosmo::MessageAudioHandler handler(audio, linkage);
+    const std::string ip = "192.0.2.10";
+    std::string first;
+    std::string second;
+    REQUIRE(audio.AddAudioDevice("first", ip, "eth0", first));
+    REQUIRE(audio.AddAudioDevice("second", "192.0.2.11", "eth0", second));
+    REQUIRE(audio.ModifyAudioDevice(second, ip, {}, {}));
+
+    std::error_condition error;
+    const auto response = handler.Handle(cosmo::Audio::MsgQueryAudioDeviceRecv{}, error);
+    REQUIRE_FALSE(error);
+    REQUIRE(response.resData.totalCount == 2);
+    REQUIRE(response.resData.audioDevList.size() == 2);
+    CHECK(response.resData.audioDevList[0].devId == first);
+    CHECK(response.resData.audioDevList[1].devId == second);
+    CHECK(response.resData.audioDevList[0].online);
+    CHECK(response.resData.audioDevList[1].online);
+    CHECK(client.getCount == 1);
+}
+
+TEST_CASE("Default audio is published only after its manifest is saved", "[AudioService]") {
+    AudioTestFixture fixture;
+    const auto manifest = fs::path(cosmo::path::GetCfgPath()) / "audioMng.json";
+    const auto media    = fs::path(fixture.testDir) / "audioMng" / "beep.ogg";
+    REQUIRE(fs::create_directory(manifest));
+    {
+        AudioServiceImpl audio;
+        CHECK(audio.AudioFileCount() == 0);
+        CHECK_FALSE(fs::exists(media));
+    }
+    REQUIRE(fs::remove(manifest));
+    AudioServiceImpl restored;
+    CHECK(restored.AudioFileCount() == 1);
+    CHECK(fs::is_regular_file(media));
+    CHECK(fs::is_regular_file(manifest));
+}
+
 TEST_CASE("AudioServiceImpl: QueryAudioFiles with invalid pagination returns empty", "[AudioService]") {
     AudioTestFixture fix;
     AudioServiceImpl sut;
@@ -184,6 +229,22 @@ TEST_CASE("AudioServiceImpl: GetAudioFileWebPath with non-existent id returns em
 
     auto path = sut.GetAudioFileWebPath("nonexistent-id");
     REQUIRE(path.empty());
+}
+
+TEST_CASE("Audio device updates preserve the published list on a failed write", "[AudioService]") {
+    AudioTestFixture fixture;
+    AudioServiceImpl audio;
+    std::string id;
+    REQUIRE(audio.AddAudioDevice("first", "192.0.2.1", "eth0", id));
+    const auto database = fs::path(cosmo::path::GetCfgPath()) / "AudioDeviceMng.json";
+    REQUIRE(fs::remove(database));
+    REQUIRE(fs::create_directory(database));
+    CHECK_FALSE(audio.ModifyAudioDevice(id, "192.0.2.2", "second", "eth1"));
+    int total          = 0;
+    const auto devices = audio.QueryAudioDevices(total, {}, 1, 10);
+    REQUIRE(devices.size() == 1);
+    CHECK(devices.front().name == "first");
+    CHECK(devices.front().ip == "192.0.2.1");
 }
 
 TEST_CASE("Local Audio Out persists the selected library file and protects it across restarts",
