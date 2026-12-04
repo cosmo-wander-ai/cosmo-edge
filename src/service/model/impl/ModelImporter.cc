@@ -6,11 +6,18 @@
 #include "service/model/impl/ModelImportExporter.h"
 // clang-format on
 
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <numeric>
 #include <regex>
 #include <sstream>
@@ -124,9 +131,13 @@ namespace {
 
     bool ResolveModelDestination(const std::string& models_dir, const std::string& component,
                                  std::string& destination) {
-        return cosmo::path::IsSafePathComponent(component, 200) &&
-               cosmo::path::ResolvePathWithinRoot(
-                   models_dir, (std::filesystem::path(models_dir) / component).string(), destination);
+        std::string root;
+        if (!cosmo::path::IsSafePathComponent(component, 200) ||
+            !cosmo::path::ResolvePathWithinRoot(models_dir, models_dir, root))
+            return false;
+        // Keep the last component intact so installation can check the entry itself.
+        destination = (std::filesystem::path(root) / component).string();
+        return true;
     }
 
     bool ResolveManagedModelUpload(const std::string& path, std::string& resolved) {
@@ -137,29 +148,55 @@ namespace {
                                                           cosmo::path::PathEntryType::kRegularFile, resolved);
     }
 
-    bool RemoveExistingModelDirectory(const std::string& models_dir, const std::string& destination) {
-        namespace fs = std::filesystem;
+    struct ImportStagingDirectory {
+        std::filesystem::path path;
+
+        ~ImportStagingDirectory() {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    };
+
+    util::ErrorEnum InstallModelDirectory(const std::filesystem::path& source, const std::string& models_dir,
+                                          const std::string& destination) {
+        namespace fs       = std::filesystem;
+        const auto staging = fs::path(models_dir) / (".model-import-" + util::GenerateUUID());
         std::error_code ec;
-        const auto link_status = fs::symlink_status(destination, ec);
-        if (ec) {
-            if (ec == std::errc::no_such_file_or_directory) {
-                return true;
+        if (!fs::create_directory(staging, ec))
+            return util::ErrorEnum::SysErr;
+        ImportStagingDirectory cleanup{staging};
+        const auto candidate = staging / "new";
+        fs::rename(source, candidate, ec);
+        if (ec == std::errc::cross_device_link)
+            fs::copy(source, candidate, fs::copy_options::recursive, ec);
+        if (ec)
+            return util::ErrorEnum::SysErr;
+
+        // Serialize only the swap. Copying a candidate across filesystems does not block other imports.
+        static std::mutex install_mutex;
+        std::lock_guard<std::mutex> lock(install_mutex);
+        const auto status = fs::symlink_status(destination, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory)
+            return util::ErrorEnum::SysErr;
+        if (fs::exists(status)) {
+            std::string resolved;
+            if (!fs::is_directory(status) ||
+                !cosmo::path::ResolveExistingPathWithinRoot(models_dir, destination,
+                                                            cosmo::path::PathEntryType::kDirectory, resolved))
+                return util::ErrorEnum::InvalidParam;
+            // Keep the installed path live even if the importer exits during replacement.
+            if (syscall(SYS_renameat2, AT_FDCWD, candidate.c_str(), AT_FDCWD, destination.c_str(),
+                        RENAME_EXCHANGE) != 0) {
+                LOG_ERRO("Failed to exchange model directory {}: {}", destination,
+                         std::error_code(errno, std::generic_category()).message());
+                return util::ErrorEnum::SysErr;
             }
-            return false;
+        } else {
+            fs::rename(candidate, destination, ec);
+            if (ec)
+                return util::ErrorEnum::SysErr;
         }
-        if (!fs::exists(link_status)) {
-            return true;
-        }
-        if (fs::is_symlink(link_status)) {
-            return false;
-        }
-        std::string resolved;
-        if (!cosmo::path::ResolveExistingPathWithinRoot(models_dir, destination,
-                                                        cosmo::path::PathEntryType::kDirectory, resolved)) {
-            return false;
-        }
-        fs::remove_all(resolved, ec);
-        return !ec;
+        return util::ErrorEnum::Success;
     }
 
     bool HasInvalidPersonAttributeOutput(const nlohmann::json& config) {
@@ -243,34 +280,10 @@ util::ErrorEnum ModelImportExporter::ImportFlatArchive(const std::string& temp_d
         return util::ErrorEnum::InvalidParam;
     }
 
-    // Remove existing if present
-    if (!RemoveExistingModelDirectory(models_dir, dest_dir)) {
-        fs::remove_all(temp_dir, ec);
-        return util::ErrorEnum::InvalidParam;
-    }
-
-    fs::rename(temp_dir, dest_dir, ec);
-    if (ec) {
-        // rename may fail across filesystems, fall back to copy
-        ec.clear();
-        fs::create_directories(dest_dir, ec);
-        if (ec) {
-            fs::remove_all(temp_dir, ec);
-            return util::ErrorEnum::SysErr;
-        }
-        for (const auto& entry : fs::directory_iterator(temp_dir)) {
-            ec.clear();
-            fs::copy(entry.path(), fs::path(dest_dir) / entry.path().filename(),
-                     fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-            if (ec) {
-                std::error_code cleanup_ec;
-                fs::remove_all(dest_dir, cleanup_ec);
-                fs::remove_all(temp_dir, cleanup_ec);
-                return util::ErrorEnum::SysErr;
-            }
-        }
-        fs::remove_all(temp_dir, ec);
-    }
+    const auto installed = InstallModelDirectory(temp_dir, models_dir, dest_dir);
+    fs::remove_all(temp_dir, ec);
+    if (installed != util::ErrorEnum::Success)
+        return installed;
 
     if (set_model_path_mapping_) {
         set_model_path_mapping_(alg_code, dest_dir);
@@ -284,7 +297,6 @@ util::ErrorEnum ModelImportExporter::ImportDirectoryArchive(const std::string& t
                                                             const std::string& models_dir,
                                                             int& imported_count) {
     namespace fs = std::filesystem;
-    std::error_code ec;
 
     for (const auto& dirEntry : fs::directory_iterator(temp_dir)) {
         std::error_code status_ec;
@@ -345,22 +357,9 @@ util::ErrorEnum ModelImportExporter::ImportDirectoryArchive(const std::string& t
             continue;
         }
 
-        // Remove existing if present
-        if (!RemoveExistingModelDirectory(models_dir, dest_dir)) {
-            LOG_WARN("[ImportModel] Refusing to replace unsafe model destination: {}", dest_dir);
+        if (InstallModelDirectory(sub_dir, models_dir, dest_dir) != util::ErrorEnum::Success) {
+            LOG_WARN("[ImportModel] Failed to install model directory {}", sub_dir_name);
             continue;
-        }
-
-        fs::rename(sub_dir, dest_dir, ec);
-        if (ec) {
-            // Fall back to recursive copy
-            fs::create_directories(dest_dir, ec);
-            fs::copy(sub_dir, dest_dir, fs::copy_options::recursive | fs::copy_options::overwrite_existing,
-                     ec);
-            if (ec) {
-                LOG_WARN("[ImportModel] Failed to copy model dir {}: {}", sub_dir_name, ec.message());
-                continue;
-            }
         }
 
         // Extract alg_code from sub_dir_name (format: prod_BM1688_{alg_code}_...)

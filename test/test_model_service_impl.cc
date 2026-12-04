@@ -154,6 +154,14 @@ TEST_CASE("ModelServiceImpl: 模型服务核心逻辑", "[model-service]") {
         REQUIRE(sut.DeleteModel("preset_cfg_001") == cosmo::util::ErrorEnum::DefaultCantBeDelete);
     }
 
+    SECTION("An absent short model code cannot resolve or delete its longer sibling") {
+        const auto longer = CreateTestModelOnDisk(testModelsDir, "cam_face", "Recognition");
+        CHECK_FALSE(sut.ModelValid("cam"));
+        CHECK(sut.DeleteModel("cam") == cosmo::util::ErrorEnum::FileNotExist);
+        CHECK(std::filesystem::is_regular_file(std::filesystem::path(longer) / "config.json"));
+        CHECK(sut.ModelValid("cam_face"));
+    }
+
     SECTION("磁盘模型查询测试") {
         // 在磁盘上创建测试模型目录
         const std::string userModelDir = CreateTestModelOnDisk(testModelsDir, "test_model_001", "TestModel");
