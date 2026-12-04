@@ -1736,12 +1736,13 @@ std::shared_ptr<UploadStagingServiceImpl::Session> UploadStagingServiceImpl::Loa
     session_device = static_cast<std::uint64_t>(session_status.st_dev);
     session_inode  = static_cast<std::uint64_t>(session_status.st_ino);
 
-    if (unlinkat(session_fd, kManifestTempName, 0) != 0 && errno != ENOENT) {
-        return nullptr;
-    }
+    if (unlinkat(session_fd, kManifestTempName, 0) != 0 && errno != ENOENT)
+        throw std::system_error(errno, std::generic_category(), "remove pending upload manifest");
     const int manifest_fd = openat(session_fd, kManifestName, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (manifest_fd < 0) {
-        return nullptr;
+        if (errno == ENOENT || errno == ELOOP)
+            return nullptr;
+        throw std::system_error(errno, std::generic_category(), "open upload manifest");
     }
     ScopedFd scoped_manifest_fd(manifest_fd);
     struct stat manifest_status {};
@@ -1749,9 +1750,11 @@ std::shared_ptr<UploadStagingServiceImpl::Session> UploadStagingServiceImpl::Loa
     const auto manifest_limit = config_.max_session_metadata_bytes > (max_value - 64 * 1024) / 4
                                     ? max_value
                                     : config_.max_session_metadata_bytes * 4 + 64 * 1024;
-    if (fstat(manifest_fd, &manifest_status) != 0 || !S_ISREG(manifest_status.st_mode) ||
-        manifest_status.st_uid != geteuid() || manifest_status.st_nlink != 1 ||
-        (manifest_status.st_mode & 0077) != 0 || manifest_status.st_size <= 0 ||
+    if (fstat(manifest_fd, &manifest_status) != 0)
+        throw std::system_error(errno, std::generic_category(), "inspect upload manifest");
+    if (!S_ISREG(manifest_status.st_mode) || manifest_status.st_uid != geteuid() ||
+        manifest_status.st_nlink != 1 || (manifest_status.st_mode & 0077) != 0 ||
+        manifest_status.st_size <= 0 ||
         static_cast<std::uint64_t>(manifest_status.st_size) > manifest_limit ||
         static_cast<std::uint64_t>(manifest_status.st_size) > std::numeric_limits<std::size_t>::max()) {
         return nullptr;
@@ -1765,9 +1768,10 @@ std::shared_ptr<UploadStagingServiceImpl::Session> UploadStagingServiceImpl::Loa
         if (count < 0 && errno == EINTR) {
             continue;
         }
-        if (count <= 0) {
+        if (count < 0)
+            throw std::system_error(errno, std::generic_category(), "read upload manifest");
+        if (count == 0)
             return nullptr;
-        }
         offset += static_cast<std::size_t>(count);
     }
 
@@ -1904,48 +1908,52 @@ std::shared_ptr<UploadStagingServiceImpl::Session> UploadStagingServiceImpl::Loa
     const int payload_fd =
         openat(session_fd, session->original_name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (payload_fd < 0) {
-        return nullptr;
+        if (errno == ENOENT || errno == ELOOP)
+            return nullptr;
+        throw std::system_error(errno, std::generic_category(), "open upload payload");
     }
     ScopedFd scoped_payload_fd(payload_fd);
     struct stat payload_status {};
-    if (fstat(payload_fd, &payload_status) != 0 || !S_ISREG(payload_status.st_mode) ||
-        payload_status.st_uid != geteuid() || payload_status.st_nlink != 1 ||
-        (payload_status.st_mode & 0077) != 0 || payload_status.st_size < 0 ||
+    if (fstat(payload_fd, &payload_status) != 0)
+        throw std::system_error(errno, std::generic_category(), "inspect upload payload");
+    if (!S_ISREG(payload_status.st_mode) || payload_status.st_uid != geteuid() ||
+        payload_status.st_nlink != 1 || (payload_status.st_mode & 0077) != 0 || payload_status.st_size < 0 ||
         static_cast<std::uint64_t>(payload_status.st_size) != session->received_size) {
         return nullptr;
     }
 
     const int iterator_fd = fcntl(session_fd, F_DUPFD_CLOEXEC, 0);
-    if (iterator_fd < 0) {
-        return nullptr;
-    }
+    if (iterator_fd < 0)
+        throw std::system_error(errno, std::generic_category(), "duplicate upload session descriptor");
     DIR* directory = fdopendir(iterator_fd);
     if (directory == nullptr) {
+        const int error = errno;
         CloseChecked(iterator_fd);
-        return nullptr;
+        throw std::system_error(error, std::generic_category(), "open upload session listing");
     }
     bool contents_valid = true;
     errno               = 0;
     while (auto* entry = readdir(directory)) {
-        const std::string name(entry->d_name);
+        const std::string_view name(entry->d_name);
         if (name == "." || name == ".." || name == kManifestName || name == session->original_name) {
             continue;
         }
         contents_valid = false;
         break;
     }
-    if (errno != 0 || closedir(directory) != 0) {
-        contents_valid = false;
-    }
+    const int read_error = errno;
+    if (closedir(directory) != 0)
+        throw std::system_error(errno, std::generic_category(), "close upload session listing");
+    if (read_error != 0)
+        throw std::system_error(read_error, std::generic_category(), "read upload session listing");
     if (!contents_valid) {
         return nullptr;
     }
 
     const auto desired_mode =
         session->state == SessionState::kComplete ? kCompletedFileMode : kPrivateFileMode;
-    if (fchmod(payload_fd, desired_mode) != 0) {
-        return nullptr;
-    }
+    if (fchmod(payload_fd, desired_mode) != 0)
+        throw std::system_error(errno, std::generic_category(), "restore upload payload mode");
     session->session_device = session_device;
     session->session_inode  = session_inode;
     session->payload_device = static_cast<std::uint64_t>(payload_status.st_dev);
@@ -1979,7 +1987,9 @@ void UploadStagingServiceImpl::RecoverSessions() {
         try {
             session = LoadPersistedSession(upload_id, session_device, session_inode);
         } catch (const std::exception& error) {
-            LOG_WARN("Cannot recover upload session {}: {}", upload_id, error.what());
+            LOG_WARN("Deferring recovery of upload session {}: {}", upload_id, error.what());
+            errno = 0;
+            continue;
         }
         if (!session) {
             if (session_device != 0 && session_inode != 0 &&

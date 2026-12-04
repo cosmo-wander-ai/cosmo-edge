@@ -8,6 +8,7 @@
 #include <fstream>
 #include <future>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 
@@ -480,6 +481,29 @@ TEST_CASE("Upload staging resumes authenticated aliases and chunks after restart
     StagedFileLease lease;
     REQUIRE(restarted.Consume("owner", first_id, request.purpose, lease) == util::ErrorEnum::Success);
     CHECK(ReadFile(lease.Path()) == "abcdef");
+}
+
+TEST_CASE("Transient recovery failure retains a valid upload for the following restart",
+          "[upload-staging][restart]") {
+    TempDirectory temp;
+    const auto root   = temp.Path() / "sessions";
+    const auto config = MakeConfig(root);
+    UploadBeginRequest request{"owner", UploadPurpose::kAudio, "alarm.wav", 3, 1, {}};
+    request.client_request_id = "recover_after_resource_failure";
+    UploadSessionInfo created;
+    {
+        UploadStagingServiceImpl service(config);
+        REQUIRE(service.Begin(request, created) == util::ErrorEnum::Success);
+    }
+    {
+        UploadStagingServiceImpl interrupted(
+            config, []() -> UploadStagingServiceImpl::Clock::time_point { throw std::bad_alloc{}; });
+        CHECK(fs::is_directory(root / created.upload_id));
+    }
+    UploadStagingServiceImpl restored(config);
+    UploadSessionInfo resumed;
+    REQUIRE(restored.Begin(request, resumed) == util::ErrorEnum::Success);
+    CHECK(resumed.upload_id == created.upload_id);
 }
 
 TEST_CASE("Upload staging rejects corrupt restart manifests without following links",
