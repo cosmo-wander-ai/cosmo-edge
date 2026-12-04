@@ -253,6 +253,25 @@ TEST_CASE("ModelServiceImpl: 模型服务核心逻辑", "[model-service]") {
             REQUIRE(updatedJson.find("SavedModel") != std::string::npos);
             REQUIRE(isExportable);
             REQUIRE(defaultCfgJson.empty());
+
+            SECTION("output dimensions must fit int before the configuration is saved") {
+                auto doc               = nlohmann::json::parse(updatedJson);
+                auto& shape            = doc["models"][0]["outputs"][0]["shape"];
+                shape                  = {1, 84, 8400};
+                const auto validConfig = doc.dump();
+                REQUIRE(sut.SaveModelConfig("test_model_001", validConfig) ==
+                        cosmo::util::ErrorEnum::Success);
+
+                for (const auto& dimension : {nlohmann::json((1ULL << 32) + 8400),
+                                              nlohmann::json(8400 - (1LL << 32)), nlohmann::json(8400.5)}) {
+                    shape[2] = dimension;
+                    REQUIRE_THROWS_AS(sut.SaveModelConfig("test_model_001", doc.dump()),
+                                      cosmo::util::ErrorMessage);
+                }
+                REQUIRE(sut.GetModelConfig("test_model_001", cfgJson, isExportable, defaultCfgJson) ==
+                        cosmo::util::ErrorEnum::Success);
+                CHECK(cfgJson == validConfig);
+            }
         }
 
         SECTION("QueryModels 流程") {

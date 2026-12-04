@@ -14,6 +14,7 @@
 
 #include "nlohmann/json.hpp"
 #include "nn/utils/person_attribute_layout.h"
+#include "service/detail/JsonInteger.h"
 #include "util/ErrorCode.h"
 #include "util/JsonFileUtil.h"
 #include "util/Log.h"
@@ -218,8 +219,8 @@ ParsedIoShape ModelConfigParser::ParseIoShape(const nlohmann::json& doc, const s
         if (first_io.contains("shape") && first_io["shape"].is_array()) {
             std::vector<int> shape;
             for (const auto& s : first_io["shape"]) {
-                if (s.is_number()) {
-                    shape.push_back(s.get<int>());
+                if (const auto dimension = ReadJsonInt(s)) {
+                    shape.push_back(*dimension);
                 }
             }
             if (!shape.empty()) {
