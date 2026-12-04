@@ -106,9 +106,9 @@ CosmoEdge 在构建时选择推理后端：
 
 - x86：ONNX Runtime CPU，直接加载 ONNX 模型。
 - Sophon BM1688/CV186X：BMRT，使用与目标芯片匹配的模型产物。
-- Rockchip RK3576/RV1126B：RKNN Runtime，使用目标平台的 RKNN 模型。
+- Rockchip RK3576、RK3588 和 RV1126B 共用 RKNN Runtime 推理后端。RK3588 的 aarch64 构建使用 RK3588 专用模型和 Rockchip MPP/RGA 媒体后端。
 
-RK3576 的 VLM 使用独立的 RKLLM 路径，并需要匹配的运行时和模型。后端支持、随包模型和 VLM 能力应分别确认。
+RK3576 的 VLM 使用独立的 RKLLM 运行时和匹配模型。RK3588 的 Open 包默认用于计算机视觉，Protected 构建可显式提供 RKLLM 运行时。所需 SDK 和验证范围见[RK3588 构建说明](./build.md#rk3588)。
 
 资源目录：
 

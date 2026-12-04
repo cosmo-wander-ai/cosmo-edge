@@ -64,12 +64,13 @@ evidence for its recorded candidates and workloads; it does not measure v1.2.0.
 
 ## Choose a Platform
 
-CosmoEdge provides one engine architecture and orchestration experience, but each build selects one inference backend and uses models generated for that target platform. The table distinguishes the v1.2.0 package scope from device validation in this release run.
+Each build selects one inference backend and uses models generated for the target chip. The table lists public v1.2.0 packages, build paths in the current source, and the available device measurements.
 
 | Platform | Status | Runtime / model artifact | Current scope and evidence |
 | --- | --- | --- | --- |
 | Sophon BM1688 | v1.2 Open package; device installation, upgrade, and rollback checked | BMRT / `.nn` | The package-bound device result is recorded in the 1.2 release manifest; prior VLM and workload measurements remain in the [v1.1 report](docs/benchmarks/scenario-bench/v1.1/README.md) |
 | Rockchip RK3576 / RV1126B | Separate v1.2 Open packages built and audited | RKNN / target-specific `.rknn`; RKLLM on RK3576 | No device validation in this release run; RV1126B does not claim VLM support |
+| Rockchip RK3588 | [Build an Open or Protected package](docs/en/guide/build.md#rk3588) from the current source | aarch64, RKNN inference, MPP/RGA media backend, RK3588-specific models | [Video analytics measurements on an RK3588 device](docs/benchmarks/scenario-bench/rk3588/README.md) |
 | Sophon CV186X | v1.2 Open package built and audited | BMRT / target-specific `.nn` | No CV186X device validation in this release run |
 | x86 Linux / Windows; Apple Silicon macOS | x86 Docker development path; macOS Preview | ONNX Runtime / `.onnx` | Host-specific results are recorded in the 1.2 release manifest; macOS uses amd64 emulation, not native arm64 performance |
 | Sophon BM1684X | Planned | — | Not part of the current release scope |
@@ -171,7 +172,9 @@ packages use plaintext models without device authorization. Verify through the
 
 ### Build for Rockchip
 
-On a **Linux x86_64 host in Bash**, first pull the shared builder:
+RK3588 uses a dedicated glibc 2.31 builder and the target device's ABI sysroot. For an application update or a first installation with models, start with the [RK3588 source build](docs/en/guide/build.md#rk3588).
+
+For RK3576 and RV1126B, first pull the shared builder in **Bash on a Linux x86_64 host**.
 
 ```bash
 ./scripts/docker-compose.sh -f docker-compose.rockchip.yml pull cosmo-rockchip-package
@@ -199,12 +202,12 @@ Output: `build_output/rv1126b/`. Default `include` automatically generates and v
 model overlay from the platform manifest; no manual preparation is needed. See the
 [Build Guide](docs/en/guide/build.md#rv1126b) for default community-model licenses and usage restrictions.
 
-The shared image selects isolated MPP/RGA configurations by chip; only RK3576 packages include
-RKLLM v1.3.0. Both targets export chip markers, media-runtime markers, and checksums.
+These two Open packages use chip-specific MPP/RGA configurations. The RK3576 package also includes
+RKLLM v1.3.0. Both export chip markers, media-runtime markers, and checksums.
 Verify through the [Build Guide](docs/en/guide/build.md#rockchip-artifacts), then use the
 [shared installation entry](docs/en/guide/deployment.md#ssh-installation-path).
 
-Controlled Protected builds support BM1688, CV186X, and RK3576; RV1126B is currently unsupported.
+Controlled Protected builds support BM1688, CV186X, RK3576, and RK3588.
 See [advanced build options](docs/en/guide/build.md#advanced-build-options) for commands and prerequisites.
 Use [CV186X Quick Start](docs/en/guide/cv186x-quick-start.md) for identity checks and first detection,
 and [RK3576 Integration](docs/en/guide/rk3576-rknn-development.md) for RKNN model and device boundaries.
@@ -295,6 +298,12 @@ The capacity values are exact short-run gate boundaries under the recorded condi
 
 </details>
 
+### Historical RK3588 device measurements
+
+Single-channel tests on an RK3588 device running Ubuntu 20.04.6 LTS covered person detection, region events and alarm images, raw and annotated previews, and event recording.
+
+A separate 48-hour observation used 15 local-loop 1080p24 H.264 channels. Each channel ran person detection and no-safety-helmet analysis, each targeting 5 FPS. Image processing used CPU fallback, alarms were infrequent, and recording and HTTP push were disabled. All 5,760 complete windows passed. **The observation is complete. Full acceptance is pending review.** [Historical RK3588 report](docs/benchmarks/scenario-bench/rk3588/README.md)
+
 ## Architecture
 
 ```text
@@ -311,7 +320,7 @@ The capacity values are exact short-run gate boundaries under the recorded condi
 | Inference and Media Backend Interfaces                            |
 +--------------------+----------------------+----------------------+
 | Sophon BMRT/VPU    | RKNN + MPP/RGA       | ONNX Runtime/FFmpeg  |
-| BM1688; CV186X          | RK3576          | x86 Linux / Windows  |
+| BM1688 / CV186X    | RK3576/RK3588/RV1126B| x86 Linux / Windows  |
 +--------------------+----------------------+----------------------+
 ```
 
@@ -329,7 +338,7 @@ One build selects one inference backend. Model artifacts are generated for the t
 | [Agent-Assisted Development](docs/en/development/agent-assisted-development.md) | Delegating an extension task with verifiable results |
 | [Companion Projects](docs/en/guide/companion-projects.md) | Training Skill and Connect / MCP prerequisites and independent versions |
 | [Changelog](CHANGELOG.md) | Release history and unreleased main-branch changes |
-| [Build Guide](https://www.cosmowander.ai/docs/guide/build) | x86, Sophon, and RK3576 build/package paths |
+| [Build Guide](https://www.cosmowander.ai/docs/guide/build) | Build and package paths for x86, Sophon, and Rockchip |
 | [API Overview](https://www.cosmowander.ai/docs/reference/api) | REST, WebSocket, MQTT, and webhook integration |
 
 Certified devices add preconfigured acceleration, validated commercial model packages, and dedicated deployment support; they do not unlock separate software features. Devices are available in mainland China from the [Taobao store](https://item.taobao.com/item.htm?id=1066672051450); contact <hello@cosmowander.ai> for other regions or project support.

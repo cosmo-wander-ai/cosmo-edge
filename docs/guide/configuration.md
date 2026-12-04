@@ -103,15 +103,17 @@ ${INSTALLPATH}/scripts/run_start.sh start /data/cwaiuserdata/log/logs/INTE_RUN_c
 | `COSMO_MODEL_GUARD_SDK_CHECKSUM_SHA256` | 源码固定的清单 SHA-256 | 显式使用另一份获准 SDK 时提供其清单的已核准 SHA-256 |
 | `COSMO_PACKAGE_MODELS` | `include` | `include` 携带模型；`preserve` 保留设备已有模型，不用于空白设备初始化 |
 | `COSMO_BUILD_JOBS` | `4` | 交叉构建并行度 |
-| `COSMO_ROCKCHIP_BUILDER_IMAGE` | 仓库固定 digest 的 GHCR 镜像 | 受控覆盖构建镜像 |
+| `COSMO_ROCKCHIP_BUILDER_IMAGE` | RK3576 / RV1126B 共享镜像的固定 digest | RK3588 需选择与当前源码锁文件匹配的 glibc 2.31 专用镜像 |
+| `COSMO_ABI_TARGET_SYSROOT` | 未设置 | RK3588 Open 和 Protected 均需指定目标固件 sysroot 在容器内的只读挂载路径 |
+| `COSMO_RK3588_RKLLM_ROOT` | 未设置 | RK3588 Protected 可选，指向容器内含头文件、运行库和许可证的 RKLLM SDK |
 | `COSMO_RKNN_ARTIFACT_MANIFEST` | 平台 profile 中的清单 | 选择带来源、哈希、用途和许可证的模型 bundle；商业/专有输入应指向 ignored 任务目录中的独立清单 |
 
 构建器还使用与 Sophon 相同的 npm 缓存/重试变量。RV1126B 的 `include` 构建会从
 选定 artifact manifest 生成并校验 `output/platform-artifacts/rv1126b/resource-overlay`；
-`preserve` 不携带模型，构建结果不能替代模型交付或设备验收。仓库默认清单是 AGPL-3.0
+`preserve` 不携带模型，构建结果不能替代模型交付或设备验收。RV1126B 的默认清单是 AGPL-3.0
 社区示例，不属于商业模型交付；商业/专有模型必须使用独立清单和许可记录。
 
-Protected 命令和各芯片支持范围见[高级构建选项](./build.md#高级构建选项)。
+RK3588 的平台配置没有默认示例模型清单。首次随包提供模型可设置 `COSMO_RKNN_ARTIFACT_MANIFEST`，也可使用带清单的已校验覆盖目录。参数和挂载示例见 [RK3588 构建说明](./build.md#rk3588)。Protected 命令和各芯片支持范围见[高级构建选项](./build.md#高级构建选项)。
 
 ## 资源目录
 
@@ -121,6 +123,7 @@ Protected 命令和各芯片支持范围见[高级构建选项](./build.md#高�
 | Sophon BM1688 | `data/resource/aiboxresource_bm1688` |
 | Sophon CV186X | `data/resource/aiboxresource_cv186x` |
 | Rockchip RK3576 | `data/resource/aiboxresource_rknn` |
+| Rockchip RK3588 | `data/resource/aiboxresource_rknn` 共享模板，目标资源默认位于 `output/platform-artifacts/rk3588/resource-overlay` |
 | Rockchip RV1126B | `data/resource/aiboxresource_rknn` 共享模板 + `model-artifacts/rv1126b` 社区示例清单；目标 overlay 自动生成 |
 
 构建脚本把选定目录作为 `RESOURCE_DIR` 交给安装规则。不同芯片的二进制产物仍必须
@@ -133,7 +136,7 @@ Protected 命令和各芯片支持范围见[高级构建选项](./build.md#高�
 | --- | --- |
 | `/appfs/cosmo_wander/cwai_data` | 默认应用安装目录 |
 | `/data/cwaiuserdata` | Sophon 和 x86 默认用户数据根；x86 挂载命名卷 |
-| `/userdata/cwaiuserdata` | RK3576 / RV1126B 默认用户数据根 |
+| `/userdata/cwaiuserdata` | RK3576、RK3588 和 RV1126B 默认用户数据根，`/userdata` 须为可写持久化挂载点 |
 | `<数据根>/log/logs` | 应用日志 |
 | `<数据根>/upgrade` | 升级暂存目录 |
 | `<数据根>/tmp/*` | nginx 临时目录 |
