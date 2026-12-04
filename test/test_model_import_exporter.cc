@@ -389,14 +389,25 @@ TEST_CASE("ModelImportExporter Tests", "[model]") {
         std::string cmd = "cd " + tempArchiveDir + " && tar -czf " + tarFile + " config.json " + modelFile;
         (void)!system(cmd.c_str());
 
+        const auto destination =
+            fs::path(testModelDir) / (std::string(cosmo::util::kNewDirPrefix) + "0000000_imported_V1.0.0");
+        fs::create_directories(destination);
+        std::ofstream(destination / "old-only") << "previous";
+        std::ofstream(destination / modelFile) << "old model";
+        const auto sibling = fs::path(testModelDir) / "sibling";
+        fs::create_directory(sibling);
+        std::ofstream(sibling / modelFile) << "sibling";
+
         auto res = importExporter.ImportModel(tarFile);
         REQUIRE(res == cosmo::util::ErrorEnum::Success);
 
-        // ImportFlatArchive uses kNewDirPrefix + alg_code + "_" + name + "_" + version
-        // alg_code defaults to "0000000" (no "algorithm_code" key in config.json),
-        // name defaults to "imported", version defaults to "V1.0.0"
-        REQUIRE(fs::exists(testModelDir + "/" + std::string(cosmo::util::kNewDirPrefix) +
-                           "0000000_imported_V1.0.0/config.json"));
+        REQUIRE(fs::is_regular_file(destination / "config.json"));
+        REQUIRE_FALSE(fs::exists(destination / "old-only"));
+        std::string payload;
+        REQUIRE(std::getline(std::ifstream(destination / modelFile), payload));
+        CHECK(payload == "fake");
+        REQUIRE(std::getline(std::ifstream(sibling / modelFile), payload));
+        CHECK(payload == "sibling");
 
         fs::remove_all(tempArchiveDir);
         fs::remove_all(testModelDir + "/" + std::string(cosmo::util::kNewDirPrefix) +

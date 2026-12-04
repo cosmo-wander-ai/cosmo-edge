@@ -6,9 +6,15 @@
 #include "service/model/impl/ModelImportExporter.h"
 // clang-format on
 
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -140,13 +146,10 @@ namespace {
 
     struct ImportStagingDirectory {
         std::filesystem::path path;
-        bool retain_backup{false};
 
         ~ImportStagingDirectory() {
-            if (!retain_backup) {
-                std::error_code ignored;
-                std::filesystem::remove_all(path, ignored);
-            }
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
         }
     };
 
@@ -159,7 +162,6 @@ namespace {
             return util::ErrorEnum::SysErr;
         ImportStagingDirectory cleanup{staging};
         const auto candidate = staging / "new";
-        const auto backup    = staging / "old";
         fs::rename(source, candidate, ec);
         if (ec == std::errc::cross_device_link)
             fs::copy(source, candidate, fs::copy_options::recursive, ec);
@@ -172,30 +174,24 @@ namespace {
         const auto status = fs::symlink_status(destination, ec);
         if (ec && ec != std::errc::no_such_file_or_directory)
             return util::ErrorEnum::SysErr;
-        const bool replacing = fs::exists(status);
-        if (replacing) {
+        if (fs::exists(status)) {
             std::string resolved;
             if (!fs::is_directory(status) ||
                 !cosmo::path::ResolveExistingPathWithinRoot(models_dir, destination,
                                                             cosmo::path::PathEntryType::kDirectory, resolved))
                 return util::ErrorEnum::InvalidParam;
-            fs::rename(destination, backup, ec);
+            // Keep the installed path live even if the importer exits during replacement.
+            if (syscall(SYS_renameat2, AT_FDCWD, candidate.c_str(), AT_FDCWD, destination.c_str(),
+                        RENAME_EXCHANGE) != 0) {
+                LOG_ERRO("Failed to exchange model directory {}: {}", destination,
+                         std::error_code(errno, std::generic_category()).message());
+                return util::ErrorEnum::SysErr;
+            }
+        } else {
+            fs::rename(candidate, destination, ec);
             if (ec)
                 return util::ErrorEnum::SysErr;
-            cleanup.retain_backup = true;
         }
-        fs::rename(candidate, destination, ec);
-        if (ec) {
-            if (replacing) {
-                fs::rename(backup, destination, ec);
-                cleanup.retain_backup = static_cast<bool>(ec);
-                if (ec)
-                    LOG_ERRO("Failed to restore model directory {}. Retained backup at {}", destination,
-                             backup);
-            }
-            return util::ErrorEnum::SysErr;
-        }
-        cleanup.retain_backup = false;
         return util::ErrorEnum::Success;
     }
 
