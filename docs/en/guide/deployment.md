@@ -28,9 +28,10 @@ First obtain the matching artifact through the [Build Guide](./build.md), then s
 | Sophon BM1688 | `build_output/public-runtime/bm1688/` | `/data/cwaiuserdata` | SSH installation below or device web upgrade |
 | Sophon CV186X | `build_output/public-runtime/cv186x/` | `/data/cwaiuserdata` | SSH installation below or device web upgrade |
 | Rockchip RK3576 | `build_output/rk3576/` | `/userdata/cwaiuserdata` | SSH installation below |
+| Rockchip RK3588 | `build_output/rk3588/` | `/userdata/cwaiuserdata` | [Build from source](./build.md#rk3588), then [install over SSH](#ssh-installation-path) |
 | Rockchip RV1126B | `build_output/rv1126b/` | `/userdata/cwaiuserdata` | SSH installation below |
 
-Protected is supported only for BM1688, CV186X, and RK3576, with output under
+BM1688, CV186X, RK3576, and RK3588 support Protected builds, with output under
 `build_output/production-release/<chip>/`. See [advanced build options](./build.md#advanced-build-options)
 for SDK, model, and authorization prerequisites. The default application directory is
 `/appfs/cosmo_wander/cwai_data`. Select by chip and profile, not by similar filenames.
@@ -408,6 +409,9 @@ Any failed step exits the block without proceeding to reboot.
 
 Reconnect after reboot, verify the version and service, and complete
 [post-upgrade acceptance](#installation-and-post-upgrade-acceptance).
+On RK3588, check that `systemctl is-active cosmo.service` returns `active`. Run a video
+detection task with a model matching the chip and its Open or Protected profile, and confirm
+that the expected detections appear in the preview.
 Installer success confirms the file transaction only. If service or business acceptance fails,
 follow this page's recovery procedure.
 
@@ -434,12 +438,9 @@ Do not apply broad recursive `chmod` or `chown` operations to the complete `<DAT
 
 ## Interface Documentation Static Links
 
-Packaged interface files:
+Packages use the frontend sources for the interface documentation. The x86 image and legacy migration installer link the web entry points to the legacy paths.
 
-- `data/Interface/ai-box-interface_v1.0.html`
-- `data/Interface/mqtt_v1.0.html`
-
-Linked at runtime to:
-
-- `web/staticfile/httpInterface.html`
-- `web/staticfile/mqttInterface.html`
+| Source | Legacy install path | Web entry point |
+| --- | --- | --- |
+| `src/web/public/staticfile/httpInterface.html` | `files/Interface/ai-box-interface_v1.0.html` | `/staticfile/httpInterface.html` |
+| `src/web/public/staticfile/mqttInterface.html` | `files/Interface/mqtt_v1.0.html` | `/staticfile/mqttInterface.html` |

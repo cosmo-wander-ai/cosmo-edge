@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { h, ref, reactive, provide, inject, getCurrentInstance } from 'vue'
+import dagre from 'dagre'
 import lodash from 'lodash'
+import { mergeTaskParamSchemasByKey } from '../src/utils/taskParamOwnership.js'
 import { mountComponent } from './helpers/mount_behavior_component.mjs'
-import { collectFlowData, collectMetaDataParams, createNodeState, updateAtomicList, updateNodeConfig } from '../src/views/gam/countManagement/arrangeDetail/flow/nodeState.js'
+import { collectFlowData, collectMetaDataParams, getAreaRuleSceneFallbacks, createNodeState, updateAtomicList, updateNodeConfig } from '../src/views/gam/countManagement/arrangeDetail/flow/nodeState.js'
+import { behaviorFilterOptions } from '../src/views/gam/countManagement/arrangeDetail/flow/behaviorFilter.js'
 
 const plain = value => JSON.parse(JSON.stringify(value))
 const empty = { default: { render: () => null } }
@@ -78,8 +82,8 @@ assert.deepEqual(collectMetaDataParams(libraryMetadataNodes), [
 ], 'saving excludes stale/irrelevant bindings, keeps the match-node values and preserves an explicitly cleared pair threshold')
 assert.deepEqual(libraryMetadataNodes, beforeCollection, 'metadata collection must not mutate editor state')
 
-// Render real node, edge, picker and detail-panel SFCs. Only the Vue Flow
-// renderer/geometry and Element Plus controls are substituted by the harness.
+// Render the real components and run Dagre layout. Vue Flow's DOM renderer
+// and Element Plus controls are substituted by the harness.
 for (const linkage of [false, true]) {
   const graphs = []
   const flowKey = Symbol('testFlow')
@@ -147,7 +151,7 @@ for (const linkage of [false, true]) {
     '@vue-flow/background': { Background: empty.default },
     '@vue-flow/controls': { Controls: empty.default },
     '@vue-flow/core/dist/style.css': {}, '@vue-flow/controls/dist/style.css': {},
-    dagre: { default: {} }, lodash: { default: lodash },
+    dagre: { default: dagre }, lodash: { default: lodash },
     uuid: { v4: () => `id-${++id}` },
     '@/components/eventBus.js': { default: {
       $on(name) { assert.ok(!/^(flow|edgeMenu):/.test(name), 'graph listeners must be canvas-scoped') },
@@ -171,7 +175,7 @@ for (const linkage of [false, true]) {
         ? h(component, { ...props, key: index, ref: value => { canvases[index] = value } }) : null))
     }),
     globals: {
-      requestAnimationFrame() {},
+      requestAnimationFrame(callback) { return Promise.resolve().then(callback) },
       document: {
         addEventListener(name, callback) { documentListeners.add(callback) },
         removeEventListener(name, callback) { documentListeners.delete(callback) }
@@ -215,6 +219,10 @@ for (const linkage of [false, true]) {
   }
   try {
     assert.equal(graphs.length, 2, 'each canvas owns a flow instance')
+    for (const graph of graphs) {
+      const actions = graph.nodes.filter(node => node.type === 'customForm')
+      assert.ok(actions[0].position.x < actions[1].position.x, 'successive actions occupy separate columns')
+    }
     assert.deepEqual(savedItems().map(item => item.configObject), [config, config], 'untouched node JSON round-trips')
     assert.equal(savedItems()[0].actionName, linkage ? 'Saved action' : 'Canonical action', 'page-specific action names are preserved')
     for (const node of graphs[0].nodes.filter(node => node.type === 'customForm')) {
@@ -571,6 +579,218 @@ for (const key of ['algs', 'strageAlgorithms']) {
     const saved = alarmForm.instance.submitForm().params.find(param => param.key === key)
     assert.deepEqual(JSON.parse(saved.value), savedSelection, 'saving preserves only channelId/algorithmId pairs')
   } finally { alarmForm.unmount() }
+}
+
+// Joint model scores must remain separate from the person class, and every
+// visible behavior selection must survive serialization and scenario overrides.
+const behaviorScores = [
+  { class_name: 'smoking', nameCN: '抽烟' },
+  { class_name: 'sleep', nameCN: '睡岗' },
+  { class_name: 'fall', nameCN: '跌倒' },
+  { class_name: 'normal', nameCN: '正常' }
+]
+const targetLabel = { atomicCode: 'joint-model', labelCode: 'person', labelName: 'person', sideMinIsEnable: '1' }
+const detector = { atomicCode: 'joint-model', atomicName: 'Joint Person Model', labelList: [{ label: '0', class_name: 'person', nameCN: 'person' }] }
+const mountBehaviorFilter = (atomicList, configObject, sceneParams = [], actionId = 'BA_00002') => mountComponent(
+  'views/gam/countManagement/arrangeDetail/flow/DynamicForm.vue', {
+    props: {
+      actionDetail: {
+        actionId, flowActionId: 'category-filter',
+        inputParamConfig: JSON.stringify([{ key: 'label', type: 'labelFilterList', name: 'Label', level: '1' }])
+      },
+      atomicList,
+      sceneParams,
+      configObject
+    },
+    mocks: {
+      './ConditionView.vue': empty, './TreeSelectMultiple.vue': empty,
+      uuid: { v4: () => 'fixture-id' }, lodash: { default: lodash },
+      '@element-plus/icons-vue': Object.fromEntries(['QuestionFilled', 'ArrowDown', 'ArrowRight', 'CirclePlus', 'CircleClose'].map(name => [name, empty.default])),
+      'tree-transfer-vue3': empty
+    }
+  }
+)
+const initialFilter = { params: [], webConfig: { labelFilterList: [targetLabel] } }
+const behaviorSelects = (form) => form.all(node => node.type === 'el-select' && Object.hasOwn(node.props, 'multiple'))
+const jointAtomicList = [{ ...detector, behaviorScores }]
+assert.deepEqual(behaviorFilterOptions(
+  [{ ...detector, position: 'detector', behaviorScores: behaviorScores.slice(0, 2) },
+    { ...detector, position: 'other-branch', behaviorScores: behaviorScores.slice(2) }],
+  [{ source: 'detector', target: 'tracker' }, { source: 'tracker', target: 'category-filter' }],
+  'category-filter'
+), behaviorScores.slice(0, 2), 'only upstream detectors provide behavior choices')
+const initialBehaviorForm = await mountBehaviorFilter(jointAtomicList, initialFilter)
+let savedBehaviorConfig
+try {
+  const [behaviorSelect] = behaviorSelects(initialBehaviorForm)
+  assert.deepEqual(initialBehaviorForm.all(node => node.type === 'el-option', behaviorSelect).map(node => node.props.value), ['smoking', 'sleep', 'fall', 'normal'])
+  behaviorSelect.props.activate(['smoking', 'fall'])
+  await initialBehaviorForm.settle()
+  savedBehaviorConfig = plain(initialBehaviorForm.instance.submitForm())
+  assert.deepEqual(savedBehaviorConfig.webConfig.labelFilterList.map(item => item.labelCode), ['person'])
+  assert.deepEqual(savedBehaviorConfig.params, [
+    { key: 'label', value: '' },
+    { key: 'filter.attr.smoking.confidence.min', value: '0.70' },
+    { key: 'filter.attr.fall.confidence.min', value: '0.70' }
+  ])
+  assert.deepEqual(savedBehaviorConfig.webConfig.metaDataParams.filter(param => param.key.startsWith('filter.attr.')).map(param => [param.key, param.defaultValue, param.level]), [
+    ['filter.attr.smoking.confidence.min', '0.70', '2'],
+    ['filter.attr.fall.confidence.min', '0.70', '2']
+  ])
+} finally { initialBehaviorForm.unmount() }
+
+const reopenedBehaviorForm = await mountBehaviorFilter(jointAtomicList, savedBehaviorConfig, [{ key: 'filter.attr.smoking.confidence.min', defaultValue: '0.83' }])
+try {
+  const [behaviorSelect] = behaviorSelects(reopenedBehaviorForm)
+  assert.deepEqual(plain(behaviorSelect.props.modelValue), ['smoking', 'fall'])
+  assert.equal(reopenedBehaviorForm.instance.submitForm().params.find(param => param.key === 'filter.attr.smoking.confidence.min').value, '0.83')
+  behaviorSelect.props.activate([])
+  await reopenedBehaviorForm.settle()
+  assert.equal(reopenedBehaviorForm.instance.submitForm().params.some(param => param.key.startsWith('filter.attr.')), false)
+} finally { reopenedBehaviorForm.unmount() }
+
+const sevenScores = [
+  ...behaviorScores.slice(0, 3),
+  { class_name: 'phone_call', nameCN: '打电话' },
+  { class_name: 'phone_use', nameCN: '玩手机' },
+  { class_name: 'climbing', nameCN: '攀爬' },
+  behaviorScores[3]
+]
+const sevenAtomicList = [{ ...detector, behaviorScores: sevenScores }]
+const sevenForm = await mountBehaviorFilter(sevenAtomicList, initialFilter)
+let sevenConfig
+try {
+  const [behaviorSelect] = behaviorSelects(sevenForm)
+  assert.deepEqual(sevenForm.all(node => node.type === 'el-option', behaviorSelect).map(node => node.props.value), sevenScores.map(score => score.class_name))
+  behaviorSelect.props.activate(['phone_call', 'phone_use', 'climbing'])
+  await sevenForm.settle()
+  sevenConfig = plain(sevenForm.instance.submitForm())
+  assert.deepEqual(sevenConfig.params.slice(1).map(({ key, value }) => [key, value]), [
+    ['filter.attr.phone_call.confidence.min', '0.70'],
+    ['filter.attr.phone_use.confidence.min', '0.70'],
+    ['filter.attr.climbing.confidence.min', '0.70']
+  ])
+} finally { sevenForm.unmount() }
+const sevenReopened = await mountBehaviorFilter(sevenAtomicList, sevenConfig, [{ key: 'filter.attr.phone_use.confidence.min', defaultValue: '0.80' }])
+try {
+  const [behaviorSelect] = behaviorSelects(sevenReopened)
+  assert.deepEqual(plain(behaviorSelect.props.modelValue), ['phone_call', 'phone_use', 'climbing'])
+  assert.equal(sevenReopened.instance.submitForm().params.find(param => param.key === 'filter.attr.phone_use.confidence.min').value, '0.80')
+} finally { sevenReopened.unmount() }
+
+const customScoreModel = [{ ...detector, behaviorScores: [
+  { class_name: 'visitor-badge', nameCN: '访客证' },
+  { class_name: 'Hands_Raised2', nameCN: '举手' },
+  { class_name: 'bad.key', nameCN: 'Invalid key' },
+  { class_name: 'person', nameCN: 'Detection label' }
+] }]
+const customFilter = {
+  ...initialFilter,
+  params: [
+    { key: 'filter.attr.visitor-badge.confidence.min', value: '0.82' },
+    { key: 'filter.attr.Hands_Raised2.confidence.min', value: '0.64' },
+    { key: 'filter.attr.bad.key.confidence.min', value: '0.99' },
+    { key: 'filter.attr.person.confidence.min', value: '0.99' }
+  ]
+}
+const customReopened = await mountBehaviorFilter(customScoreModel, customFilter)
+try {
+  const [behaviorSelect] = behaviorSelects(customReopened)
+  assert.deepEqual(customReopened.all(node => node.type === 'el-option', behaviorSelect).map(node => node.props.value), ['visitor-badge', 'Hands_Raised2'])
+  assert.deepEqual(plain(behaviorSelect.props.modelValue), ['visitor-badge', 'Hands_Raised2'])
+  const saved = plain(customReopened.instance.submitForm())
+  assert.deepEqual(saved.params.slice(1), customFilter.params.slice(0, 2))
+  assert.deepEqual(saved.webConfig.labelFilterList.map(item => item.labelCode), ['person'])
+} finally { customReopened.unmount() }
+
+const legacyFilterForm = await mountBehaviorFilter([detector], initialFilter)
+try {
+  assert.equal(behaviorSelects(legacyFilterForm).length, 0)
+  assert.equal(legacyFilterForm.instance.submitForm().params.some(param => param.key.startsWith('filter.attr.')), false)
+} finally { legacyFilterForm.unmount() }
+
+const pictureFilterForm = await mountBehaviorFilter(jointAtomicList, initialFilter, [], 'PB_00002')
+try {
+  assert.equal(behaviorSelects(pictureFilterForm).length, 0)
+} finally { pictureFilterForm.unmount() }
+
+// Switch a real crowd-count template through the same panel and save paths
+// used by the editor. Its scene threshold differs from the catalog default.
+const resource = name => readFile(new URL('../../../data/resource/aiboxresource_x86/' + name, import.meta.url), 'utf8').then(JSON.parse)
+const areaAction = (await resource('layout/actions.json')).find(action => action.id === 'BA_00005')
+const crowd = await resource('algorithm_template/5_人员聚集_1759134672.json')
+const areaNode = JSON.parse(crowd.algorithmProcessdata).find(node => node.actionId === areaAction.id)
+const sceneFields = JSON.parse(crowd.algorithmMetadata).params
+const vendorField = { key: 'vendor.extension', value: 'untouched', extra: ['preserved'] }
+areaNode.configObject.vendorOptions = { edition: 'legacy' }
+areaNode.configObject.params.push(vendorField)
+areaNode.configObject.webConfig.metaDataParams.push(vendorField)
+const fieldValue = (fields, key) => fields.find(field => field.key === key)?.value
+const editArea = async (configObject, sceneParams, previous, next, edit) => {
+  const panel = await mountComponent('views/gam/countManagement/arrangeDetail/flow/DynamicForm.vue', {
+    props: { configObject, sceneParams, actionDetail: { ...areaAction, flowActionId: areaNode.flowActionId } },
+    mocks: {
+      './ConditionView.vue': empty, './TreeSelectMultiple.vue': empty, 'tree-transfer-vue3': empty,
+      uuid: { v4: () => 'fixture-id' }, lodash: { default: lodash },
+      '@element-plus/icons-vue': Object.fromEntries(['QuestionFilled', 'ArrowDown', 'ArrowRight', 'CirclePlus', 'CircleClose'].map(name => [name, empty.default]))
+    }
+  })
+  try {
+    const choose = (from, to) => panel.all(node => node.type === 'el-select' && node.props.modelValue === from)[0].props.activate(to)
+    if (next) choose(previous, next)
+    await panel.settle()
+    if (edit) { edit(choose); await panel.settle() }
+    return plain(panel.instance.submitForm())
+  } finally { panel.unmount() }
+}
+const presence = await editArea(areaNode.configObject, sceneFields, 'target-limit', 'presence')
+assert.equal(fieldValue(presence.params, 'areaAlarmType'), '5')
+assert.deepEqual(presence.webConfig.metaDataParams, [vendorField], 'presence has no built-in channel fields')
+assert.ok(presence.params.some(field => field.key === vendorField.key))
+assert.deepEqual(presence.vendorOptions, areaNode.configObject.vendorOptions)
+const threshold = 'param.areaLimitTargetCount'
+const restored = await editArea(presence, [], 'presence', 'target-limit')
+const restoredNode = { data: { actionId: 'BA_00005', configObject: restored } }
+const restoredScene = mergeTaskParamSchemasByKey(getAreaRuleSceneFallbacks([restoredNode], []), collectMetaDataParams([restoredNode]))
+const restoredThreshold = restoredScene.params.find(field => field.key === threshold)
+assert.deepEqual(getAreaRuleSceneFallbacks([restoredNode], sceneFields), [], 'live scene settings take precedence')
+assert.equal(fieldValue(restored.webConfig.metaDataParams, threshold), fieldValue(areaNode.configObject.webConfig.metaDataParams, threshold),
+  'scene overrides must not change the original node descriptor')
+assert.equal(restoredThreshold.value, fieldValue(sceneFields, threshold))
+assert.equal(restoredThreshold.defaultValue, sceneFields.find(field => field.key === threshold).defaultValue)
+assert.equal(restoredThreshold.name, sceneFields.find(field => field.key === threshold).name)
+
+const switched = await editArea(areaNode.configObject, sceneFields, 'target-limit', 'tripwire',
+  choose => { choose('101', '102'); choose('tripwire', 'presence') })
+assert.ok(!switched.params.some(field => field.key === 'breakAreaType'), 'inactive direction cannot override the active break-area alias at runtime')
+assert.equal(fieldValue(switched.params, 'detectBreakAreaType'), '0')
+const wire = await editArea(switched, [], 'presence', 'tripwire')
+assert.equal(fieldValue(wire.params, 'breakAreaType'), '102', 'a branch edit survives saving and reopening another rule')
+assert.ok(!wire.params.some(field => field.key === 'detectBreakAreaType'))
+
+const contaminated = plain(areaNode)
+contaminated.configObject.params.find(field => field.key === 'areaAlarmType').value = '5'
+contaminated.configObject.params.push({ key: 'detectBreakAreaType', value: '0' }, { key: 'breakAreaType', value: '102' })
+const unopened = { id: 'saved', data: { actionId: areaAction.id, ...createNodeState(contaminated, areaAction, sceneFields) } }
+assert.deepEqual(collectMetaDataParams([unopened]), [vendorField], 'saving an unopened node removes stale channel fields')
+assert.ok(!collectFlowData([unopened], []).items[0].configObject.params.some(field => field.key === 'breakAreaType'))
+assert.equal(fieldValue(contaminated.configObject.params, 'breakAreaType'), '102', 'loading does not mutate source templates')
+const legacy = plain(areaNode.configObject)
+legacy.params = [{ key: 'areaAlarmType', value: '6' }, { key: 'areaLimitTargetCount', value: '17' }, vendorField]
+const savedLegacy = await editArea(legacy, [], null, null)
+assert.equal(fieldValue(savedLegacy.params, 'areaAlarmType'), '6')
+assert.equal(fieldValue(savedLegacy.params, 'areaLimitTargetCount'), '17')
+assert.deepEqual(savedLegacy.webConfig.metaDataParams, [vendorField])
+for (const rule of ['99', '1']) {
+  // Type 1 without a recognized subtype and newer types must remain lossless.
+  const unknown = plain(contaminated.configObject)
+  unknown.params.find(field => field.key === 'areaAlarmType').value = rule
+  assert.deepEqual(await editArea(unknown, [], null, null), unknown)
+  const edited = await editArea(unknown, [], null, null, choose => choose('1', '2'))
+  const expected = plain(unknown)
+  expected.params.find(field => field.key === 'inputAreaType').value = '2'
+  assert.deepEqual(edited, expected, 'updating the shared region preserves the entire protected configuration')
+  assert.deepEqual(createNodeState({ ...areaNode, configObject: unknown }, areaAction).configObject, unknown)
 }
 
 console.log('Flow node state checks passed')

@@ -24,6 +24,7 @@ next:
 | 构建安装包 | Linux x86_64 或 Windows x86_64 / PowerShell | BM1688 | [Sophon BM1688](#bm1688)；`build_output/public-runtime/bm1688/` |
 | 构建安装包 | Linux x86_64 或 Windows x86_64 / PowerShell | CV186X | [Sophon CV186X](#cv186x)；`build_output/public-runtime/cv186x/` |
 | 构建安装包 | Linux x86_64 / Bash | RK3576 | [Rockchip RK3576](#rk3576)；`build_output/rk3576/` |
+| 从源码构建安装包 | Linux x86_64 / Bash | RK3588 | [Rockchip RK3588](#rk3588)，Open 包位于 `build_output/rk3588/` |
 | 构建安装包 | Linux x86_64 / Bash | RV1126B | [Rockchip RV1126B](#rv1126b)；`build_output/rv1126b/` |
 | C++ 单元测试 | Linux x86_64 / 构建容器 | x86 CPU | [CPU 测试](#cpu-测试构建)；`build_cpu/cosmo-tests` |
 
@@ -52,9 +53,8 @@ git checkout v1.2.0
 
 Linux 的 Compose 命令统一通过 `./scripts/docker-compose.sh` 执行，它自动选择 V2/V1，
 并在账号无权访问 Docker daemon 时请求 sudo。Windows 命令使用 PowerShell；Sophon
-PowerShell 脚本和 Mac Preview 需要 Compose V2。各节普通构建均按默认
-Open（`public-runtime`）、`COSMO_PACKAGE_MODELS=include` 说明；若曾设置覆盖变量，
-先恢复这些默认值。高级配置见[文末](#高级构建选项)。
+PowerShell 脚本和 Mac Preview 需要 Compose V2。默认配置为 Open（`public-runtime`）并随包提供模型（`include`）。
+RK3588 另有保留已有模型的应用更新示例。按所选小节设置变量。高级配置见[文末](#高级构建选项)。
 
 ## x86 Docker 开发运行环境
 
@@ -188,16 +188,12 @@ Write-Output "Verified $chip package: $packageName"
 
 ## Rockchip 构建产物
 
-以下路径在 **Linux x86_64 宿主机的 Bash、仓库根目录**执行，为 RK3576 或 RV1126B
-生成 aarch64 Open 安装包。本节不提供 Windows 或 macOS 交叉编译入口。
-
-先拉取仓库固定 digest 的共享构建镜像，此步骤只需对本次使用的镜像执行一次：
+在 **Linux x86_64 宿主机的 Bash、仓库根目录**中交叉构建 aarch64 安装包。
+RK3588 直接从下方[专用构建步骤](#rk3588)开始。RK3576 和 RV1126B 先拉取仓库按 digest 固定的共享构建镜像。
 
 ```bash
 ./scripts/docker-compose.sh -f docker-compose.rockchip.yml pull cosmo-rockchip-package
 ```
-
-再选择以下一个芯片构建。
 
 ### RK3576
 
@@ -215,6 +211,68 @@ cat build_output/rk3576/TARGET_CHIP
 
 产物目录：`build_output/rk3576/`。需要 Protected 时见[RK3576 Protected 构建](#rk3576-protected-构建)。RKLLM Runtime v1.3.0 及许可证为此包的强制依赖；
 Qwen3.5 模型不随 Open 包分发，模型与运行时约定见 [RK3576 / RKNN 集成指南](./rk3576-rknn-development.md)。
+
+### RK3588
+
+v1.2.0 的公开 Open 包覆盖 BM1688、CV186X、RK3576 和 RV1126B。RK3588 使用含 `Dockerfile.rockchip-rk3588` 的源码版本。
+为 RK3588 打开一个单独的 Bash 会话，在仓库根目录执行以下步骤。先从 Compose 配置读取锁定的 SDK 镜像 digest，
+用它构建 glibc 2.31 专用镜像。打包脚本会核对镜像中的锁文件与当前源码。
+
+```bash
+sdk_image=$(COSMO_ROCKCHIP_BUILDER_IMAGE= ./scripts/docker-compose.sh \
+  -f docker-compose.rockchip.yml config | awk '$1 == "image:" {print $2}')
+export COSMO_ROCKCHIP_BUILDER_IMAGE=cosmo-rk3588:glibc231
+DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
+  --build-arg ROCKCHIP_SDK_IMAGE="$sdk_image" \
+  -f Dockerfile.rockchip-rk3588 -t "$COSMO_ROCKCHIP_BUILDER_IMAGE" .
+```
+
+将 `rk_sysroot` 换成目标设备固件对应的系统根目录副本在宿主机上的绝对路径。它需要保留 aarch64 动态加载器、系统共享库及其符号链接。两个构建配置都将它只读挂载，用于核对包内 ELF 的依赖和 glibc 符号版本上限 2.31。
+
+```bash
+export COSMO_TARGET_CHIP=rk3588
+export COSMO_ABI_TARGET_SYSROOT=/target-sysroot
+rk_sysroot=/absolute/path/to/rk3588-sysroot
+```
+
+**已有模型，仅更新应用。** 设备已有匹配的 RK3588 明文模型时，使用 Open 的 `preserve` 模式。
+
+```bash
+COSMO_MODEL_GUARD_BUILD_PROFILE=public-runtime COSMO_PACKAGE_MODELS=preserve \
+  ./scripts/docker-compose.sh -f docker-compose.rockchip.yml run --rm \
+  -v "$rk_sysroot:$COSMO_ABI_TARGET_SYSROOT:ro" cosmo-rockchip-package
+```
+
+**首次部署，随包提供模型。** RK3588 需要自行提供目标模型。将 `rk_bundle` 换成包含 `artifact-manifest.json` 和配套文件的宿主机目录。清单的 `chip` 为 `rk3588`，文件路径相对于容器内的仓库根目录 `/workspace`。本例中，挂载目录里的文件以 `output/rk3588-inputs/` 开头。
+
+```bash
+rk_bundle=/absolute/path/to/rk3588-model-bundle
+COSMO_MODEL_GUARD_BUILD_PROFILE=public-runtime COSMO_PACKAGE_MODELS=include \
+COSMO_RKNN_ARTIFACT_MANIFEST=/workspace/output/rk3588-inputs/artifact-manifest.json \
+  ./scripts/docker-compose.sh -f docker-compose.rockchip.yml run --rm \
+  -v "$rk_sysroot:$COSMO_ABI_TARGET_SYSROOT:ro" \
+  -v "$rk_bundle:/workspace/output/rk3588-inputs:ro" cosmo-rockchip-package
+```
+
+`include` 根据清单生成并校验 RK3588 资源覆盖目录。若已备好带模型清单的覆盖目录，按[模型与资源](../reference/models.md#rk3588)使用已有资源。受保护模型见本页的 [RK3588 Protected 构建](#rk3588-protected-构建)。
+
+#### 核验 RK3588 安装包
+
+Open 取包目录为 `build_output/rk3588/`。核验芯片标记、媒体运行时和归档校验和，并确认 `elf-abi-report.json` 中的 `status` 为 `PASS`。
+
+```bash
+package_dir=build_output/rk3588
+(
+  set -e
+  cd "$package_dir"
+  grep -Fx rk3588 TARGET_CHIP
+  grep -Fx rk3588-glibc231-v1 MEDIA_RUNTIME_PROFILE
+  sha256sum -c SHA256SUMS
+  python3 -c 'import json; print(json.load(open("elf-abi-report.json"))["status"])' | grep -Fx PASS
+)
+```
+
+用校验过的包按[部署指南的 SSH 步骤](./deployment.md#ssh-安装路径)安装。特定设备上的视频分析结果见 [RK3588 历史实测报告](../benchmarks/scenario-bench/rk3588/README.zh-CN.md)。
 
 ### RV1126B
 
@@ -295,13 +353,14 @@ docker run --rm --platform linux/amd64 \
 | --- | --- | --- |
 | BM1688 | 支持 | 支持，使用 Sophon Guard SDK |
 | CV186X | 支持 | 支持，使用 Sophon Guard SDK |
-| RK3576 | 支持 | 支持，使用 RKNN Guard SDK |
+| RK3576 | 支持 | 支持，默认使用 Model Guard v2.6.0 RKNN SDK |
+| RK3588 | 支持 | 支持，默认使用 Model Guard v2.6.0 RKNN SDK |
 | RV1126B | 支持 | 不支持，配置与包审计均拒绝 |
 | x86 / macOS Preview | CPU 开发模式 | 不支持 Model Guard |
 
 Open 使用明文模型，无需设备授权，也不包含授权工具。Protected 使用对应平台的
-Guard 运行时和 `cosmo-model-provision`，受保护模型需要设备授权。三个受支持目标的
-Protected 产物均位于 `build_output/production-release/<chip>/`；Open 目录见上方各平台小节。
+Guard 运行时和 `cosmo-model-provision`，受保护模型需要设备授权。各目标的
+Protected 产物位于 `build_output/production-release/<chip>/`；Open 目录见上方各平台小节。
 
 两种配置均使用 `cosmo-V<版本号>-<32位md5>.tar.gz` 和同一升级流程；应用包不签名。
 Protected 的 CPack 包可直接用于管理页面升级，不需要离线应用签名步骤。
@@ -333,10 +392,10 @@ Guard 设备证书和模型加密秘密仍是受控输入，不得写入公开�
 
 ### RK3576 Protected 构建
 
-宿主环境为 Linux x86_64 / Bash，使用同一 Rockchip Compose 入口。默认 SDK 为
-`prebuild/model-guard-v2-rknn-abi1/`（Model Guard v2.4 RKNN ABI 1），包含对应头文件、
-`libcosmo_model_guard_rknn.so.1.0.0`、授权工具和清单。构建前校验 SDK，打包后检查运行时、
-授权工具和模型策略；不能用 Sophon SDK 替代。
+RK3576 和 RK3588 的 Protected 构建默认使用仓库内
+`prebuild/model-guard-v2.6.0-rknn-abi1/` 中的 Model Guard v2.6.0 RKNN ABI 1 SDK。
+构建会核对 `sdk-files.sha256` 的固定 SHA-256，以及头文件、
+`libcosmo_model_guard_rknn.so.1.1.0`、授权工具等组件的哈希。
 
 下面是**保留设备已有模型、仅更新应用**的构建命令。该包部署后依赖设备已有的授权和模型；编译时无需连接设备：
 
@@ -359,9 +418,22 @@ cat build_output/production-release/rk3576/TARGET_CHIP
 `COSMO_RKNN_RESOURCE_OVERLAY_DIR` 提供匹配 RK3576 的加密模型及资源目录；这些路径必须
 在容器内可访问。仓库默认明文 `.rknn` 模型不能直接用于 Protected 包，包审计会拒绝。
 
-`COSMO_MODEL_GUARD_SDK_ROOT` 可覆盖 RKNN SDK 路径，但仍必须通过同样的配套校验。
-此 SDK 的 fork 授权和发布边界以其随附说明为准；构建支持不代表本次已完成设备验收。
-RV1126B 当前不能通过改芯片参数得到 Protected 包。
+`COSMO_MODEL_GUARD_SDK_ROOT` 可覆盖容器内 SDK 路径。RK3576 如需显式使用原 v2.4 SDK，
+可设为 `/workspace/prebuild/model-guard-v2-rknn-abi1`。SDK 的使用和分发以随附条款为准。
+
+### RK3588 Protected 构建
+
+先按 [RK3588](#rk3588) 准备专用镜像并设置芯片和 sysroot 变量。Protected 使用 Model Guard v2.6.0 RKNN ABI 1 SDK。以下命令更新应用，设备继续使用已有的 RK3588 加密模型和设备授权。
+
+```bash
+COSMO_MODEL_GUARD_BUILD_PROFILE=production-release COSMO_PACKAGE_MODELS=preserve \
+  ./scripts/docker-compose.sh -f docker-compose.rockchip.yml run --rm \
+  -v "$rk_sysroot:$COSMO_ABI_TARGET_SYSROOT:ro" cosmo-rockchip-package
+```
+
+首次部署需携带加密模型时，沿用上方 `include` 示例，选择 `production-release` 并提供匹配加密产物的清单。将 `package_dir` 设为 `build_output/production-release/rk3588`，执行[相同的取包核验](#核验-rk3588-安装包)。
+
+Open 默认用于计算机视觉（CV）。Protected 构建可通过 `COSMO_RK3588_RKLLM_ROOT` 显式指定容器内的 RKLLM SDK 根目录，其中需要 `include/rkllm.h`、`lib/librkllmrt.so` 和 `LICENSE`。VLM 任务还需匹配模型和单独的设备验证。
 
 ### 构建镜像、缓存与自定义模型
 

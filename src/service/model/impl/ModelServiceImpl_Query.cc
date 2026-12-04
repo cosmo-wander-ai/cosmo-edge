@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -48,6 +49,7 @@ void ModelServiceImpl::QueryModels(const std::string& modelName, const std::stri
             model.modelCode = cfg.algorithm_code;
             model.id        = cfg.algorithm_code;
             model.modelName = cfg.model_name;
+            model.modelType = cfg.model_type;
 
             // I/O shapes
             model.inputCount  = cfg.input.count;
@@ -110,17 +112,13 @@ void ModelServiceImpl::QueryModels(const std::string& modelName, const std::stri
                   return a.updateTime > b.updateTime;
               });
 
-    total           = static_cast<int>(all_models.size());
-    int p_num       = page_num > 0 ? page_num : 1;
-    int p_sz        = page_size > 0 ? page_size : 10;
-    int start_index = (p_num - 1) * p_sz;
-    int end_index   = start_index + p_sz;
-
-    if (start_index < static_cast<int>(all_models.size())) {
-        if (end_index > static_cast<int>(all_models.size()))
-            end_index = static_cast<int>(all_models.size());
-        for (int i = start_index; i < end_index; i++)
-            rows.push_back(all_models[i]);
+    total                    = static_cast<int>(all_models.size());
+    int p_num                = page_num > 0 ? page_num : 1;
+    int p_sz                 = page_size > 0 ? page_size : 10;
+    const size_t start_index = static_cast<size_t>(p_num - 1) * static_cast<size_t>(p_sz);
+    if (start_index < all_models.size()) {
+        const size_t count = std::min(static_cast<size_t>(p_sz), all_models.size() - start_index);
+        rows.insert(rows.end(), all_models.begin() + start_index, all_models.begin() + start_index + count);
     }
 }
 
@@ -177,8 +175,10 @@ std::vector<cosmo::Model::MsgAtomicModel> ModelServiceImpl::QueryAtomicModels(co
                       cfg.model_type);
 
             cosmo::Model::MsgAtomicModel model;
-            model.atomicCode = cfg.algorithm_code;
-            model.atomicName = cfg.model_name;
+            model.atomicCode       = cfg.algorithm_code;
+            model.atomicName       = cfg.model_name;
+            model.inputSizes       = cfg.input_sizes.sizes;
+            model.defaultInputSize = cfg.input_sizes.default_size;
 
             // Filter by modelName
             if (!modelName.empty() && model.atomicName.find(modelName) == std::string::npos) {
@@ -195,7 +195,8 @@ std::vector<cosmo::Model::MsgAtomicModel> ModelServiceImpl::QueryAtomicModels(co
                                [](unsigned char c) { return std::tolower(c); });
                 bool type_match = false;
                 if (dtLower == "detector")
-                    type_match = (mt_lower.find("_det") != std::string::npos || mt_lower == "detector");
+                    type_match = (mt_lower.find("_det") != std::string::npos || mt_lower == "detector" ||
+                                  mt_lower == "yolo26_person_attributes");
                 else if (dtLower == "classify")
                     type_match = (mt_lower.find("classify") != std::string::npos || mt_lower == "classify");
                 else
@@ -215,6 +216,17 @@ std::vector<cosmo::Model::MsgAtomicModel> ModelServiceImpl::QueryAtomicModels(co
                 label.used       = false;
                 label.nameCN     = pl.class_name;
                 model.labelList.push_back(std::move(label));
+            }
+
+            if (!cfg.person_attributes.empty()) {
+                static const std::map<std::string, std::string> names = {
+                    {"smoking", "抽烟"},      {"sleep", "睡岗"},       {"fall", "跌倒"},
+                    {"phone_call", "打电话"}, {"phone_use", "玩手机"}, {"climbing", "攀爬"},
+                    {"normal", "正常"}};
+                for (const auto& code : cfg.person_attributes) {
+                    const auto name = names.find(code);
+                    model.behaviorScores.push_back({code, name != names.end() ? name->second : code});
+                }
             }
 
             // Serialize labelList to JSON string for frontend

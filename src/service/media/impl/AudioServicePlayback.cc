@@ -6,10 +6,12 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 
+#include "platform/NetCardOp.h"
+#include "platform/WifiPlatform.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/media/impl/AudioServiceImpl.h"
 #include "service/network/IHttpClient.h"
-#include "service/network/INetworkConfig.h"
+#include "util/JsonStructUtil.h"
 #include "util/LimitedTypeJson.h"
 #include "util/Log.h"
 #include "util/TimeUtil.h"
@@ -87,73 +89,54 @@ bool AudioServiceImpl::AddAudioDevice(const std::string& devName, const std::str
     info.ethName   = ethName;
     info.timestamp = cosmo::util::GetMilliseconds();
 
-    std::string json_to_save;
-    {
-        std::lock_guard<std::shared_mutex> lock(device_mtx_);
-        // Fix TOCTOU: Check IP inside lock
-        auto it = std::find_if(device_info_list_.begin(), device_info_list_.end(),
-                               [&](const auto& dev) { return dev.ip == ip; });
-        if (it != device_info_list_.end()) {
-            LOG_WARN("Add {} But {} Is Exist.", devName, ip);
-            return false;
-        }
-
-        device_info_list_.push_back(info);
-        json_to_save = nlohmann::json(device_info_list_).dump(2);
+    std::lock_guard<std::shared_mutex> lock(device_mtx_);
+    if (std::any_of(device_info_list_.begin(), device_info_list_.end(),
+                    [&](const auto& dev) { return dev.ip == ip; })) {
+        LOG_WARN("Add {} But {} Is Exist.", devName, ip);
+        return false;
     }
-    SaveJsonToFile(device_db_file_, json_to_save);
-    LOG_INFO("Add {} Ok Id:{}", devName, info.id);
+    auto next = device_info_list_;
+    next.push_back(info);
+    if (!util::SaveStructToJsonFile(device_db_file_, next))
+        return false;
+    device_info_list_.swap(next);
     id = info.id;
     return true;
 }
 
 bool AudioServiceImpl::ModifyAudioDevice(const std::string& id, const std::string& ip,
                                          const std::string& name, const std::string& ethName) {
-    std::string json_to_save;
-    {
-        std::lock_guard<std::shared_mutex> lock(device_mtx_);
-        auto it = std::find_if(device_info_list_.begin(), device_info_list_.end(),
-                               [&id](const auto& audio) { return audio.id == id; });
-        if (it != device_info_list_.end()) {
-            if (!name.empty()) {
-                LOG_INFO("{} Modify Name From {} To {}", id, it->name, name);
-                it->name = name;
-            }
-            if (!ethName.empty()) {
-                LOG_INFO("{} Modify ethName From {} To {}", id, it->ethName, ethName);
-                it->ethName = ethName;
-            }
-            if (!ip.empty()) {
-                LOG_INFO("{} Modify ip From {} To {}", id, it->ip, ip);
-                it->ip = ip;
-            }
-            json_to_save = nlohmann::json(device_info_list_).dump(2);
-        } else {
-            return false;
-        }
-    }
-    SaveJsonToFile(device_db_file_, json_to_save);
+    std::lock_guard<std::shared_mutex> lock(device_mtx_);
+    auto next = device_info_list_;
+    auto it   = std::find_if(next.begin(), next.end(), [&](const auto& dev) { return dev.id == id; });
+    if (it == next.end())
+        return false;
+    if (!name.empty())
+        it->name = name;
+    if (!ethName.empty())
+        it->ethName = ethName;
+    if (!ip.empty())
+        it->ip = ip;
+    if (!util::SaveStructToJsonFile(device_db_file_, next))
+        return false;
+    device_info_list_.swap(next);
     return true;
 }
 
 bool AudioServiceImpl::RemoveAudioDevice(const std::string& id, std::string& msg) {
-    LOG_INFO("Remove Id:{}", id);
-    std::string json_to_save;
-    {
-        std::lock_guard<std::shared_mutex> lock(device_mtx_);
-        auto iter_find = std::find_if(device_info_list_.begin(), device_info_list_.end(),
-                                      [&](const cosmo::AudioDeviceInfo& info) { return info.id == id; });
-        if (iter_find != device_info_list_.end()) {
-            LOG_INFO("Remove {} Ok Id:{}", iter_find->name, iter_find->id);
-            device_info_list_.erase(iter_find);
-            json_to_save = nlohmann::json(device_info_list_).dump(2);
-        } else {
-            LOG_WARN("Remove Id:{} But It Not Exist", id);
-            msg = "Device Not Exist";
-            return false;
-        }
+    std::lock_guard<std::shared_mutex> lock(device_mtx_);
+    auto next     = device_info_list_;
+    const auto it = std::find_if(next.begin(), next.end(), [&](const auto& dev) { return dev.id == id; });
+    if (it == next.end()) {
+        msg = "Device Not Exist";
+        return false;
     }
-    SaveJsonToFile(device_db_file_, json_to_save);
+    next.erase(it);
+    if (!util::SaveStructToJsonFile(device_db_file_, next)) {
+        msg = "Failed to save audio device list";
+        return false;
+    }
+    device_info_list_.swap(next);
     return true;
 }
 
@@ -184,7 +167,7 @@ std::vector<cosmo::AudioDeviceInfo> AudioServiceImpl::QueryAudioDevices(int& tot
         return {};
     }
 
-    size_t index = (page_num - 1) * page_size;
+    size_t index = static_cast<size_t>(page_num - 1) * static_cast<size_t>(page_size);
 
     std::shared_lock<std::shared_mutex> lock(device_mtx_);
     total_size = static_cast<int>(device_info_list_.size());
@@ -293,17 +276,12 @@ bool AudioServiceImpl::PlayAudioDevice(cosmo::AudioDevicePlay& info) {
         LOG_WARN("Cant Get DevId:{}", info.devId);
         return false;
     }
-    bool b_main_card = false;
-    if ((devInfo.ethName == cosmo::service::kMainCardName) ||
-        (devInfo.ethName == cosmo::service::kMainEthName)) {
-        b_main_card = true;
-    }
-    auto net_cards = service::ServiceRegistry::Instance().Get<service::INetworkConfig>().GetNetCards();
     std::string ip;
-    auto it = std::find_if(net_cards.begin(), net_cards.end(),
-                           [b_main_card](const auto& netCard) { return netCard.isMain == b_main_card; });
-    if (it != net_cards.end()) {
-        ip = it->ipAddr;
+    if (devInfo.ethName == platform::kNetworkSubCardName || devInfo.ethName == platform::kNetworkSubEthName) {
+        // Explicit LAN remains a local callback contract, independent of WAN failover.
+        ip = platform::GetIpInfo(platform::kNetworkSubEthName).ip_addr;
+    } else {
+        ip = platform::AddressForPeer(devInfo.ip);
     }
     // 1.1.1.1  size = 7
     if (ip.size() < kMinIpLength) {

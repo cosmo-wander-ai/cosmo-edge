@@ -54,30 +54,6 @@ struct AlgChannelDataDetect {
     DataDetTrackClassifyPtr detRet{nullptr};
 };
 
-struct AlgTaskDataTrack {
-    DataDetTrackClassifyPtr trackRst{nullptr};
-};
-
-struct AlgTaskDataClassify {
-    DataDetTrackClassifyPtr classifyRst{nullptr};
-};
-
-struct AlgTaskDataFaceLogic {
-    DataDetTrackClassifyPtr faceLogicRst{nullptr};
-};
-
-struct AlgTaskDataLandmark {
-    DataDetTrackClassifyPtr landmarkRst{nullptr};
-};
-
-struct AlgTaskDataFriendDistance {
-    DataDetTrackClassifyPtr friendsRst{nullptr};
-};
-
-struct AlgTaskDataAssoTarget {
-    DataDetTrackClassifyPtr assoRst{nullptr};
-};
-
 struct AlgTaskDataClassifyMultPic {
     VideoFramePtr baseFrame;
     DataDetTrackClassifyPtr classifyRst{nullptr};
@@ -87,9 +63,7 @@ struct AlgTaskDataRecogThings {
     std::string areaId;
     std::string areaName;
     util::Box box;
-    bool bLogicResult{false};  // Reused by filtering module. true: moving, false: stationary
-    float average{-1.0};       // Filtering result
-    AIMotionState motionStatus{AIMotionState::UNCERTAIN};  // Filtering motion state
+    bool bLogicResult{false};              // Reused by filtering module. true: moving, false: stationary
     AiDetectMatchHighScoreInfo matchInfo;  // Highest score match info during Reid algorithm comparison
 };
 
@@ -101,14 +75,6 @@ struct AlgTaskDataAiFilter {
     bool bInputArea{false};
     std::vector<AlgTaskDataRecogThings> areas;   // Effective only when bInputArea is true
     DataDetTrackClassifyPtr targetRst{nullptr};  // Effective when bInputArea is false
-};
-
-struct AlgTaskDataAiVideoQuality {
-    DataDetTrackClassifyPtr targetRst{nullptr};  // Effective when bInputArea is false
-};
-
-struct AlgTaskDataFilter {
-    DataFilterPtr filterRst{nullptr};
 };
 
 struct AlgTaskDataAlarm {

@@ -10,12 +10,14 @@
 
 namespace cosmo {
 AiTrackerUnify::AiTrackerUnify(const std::string& atomic_code, std::vector<std::string> labels,
-                               std::vector<AiConfidence> confidence, int max_width, int max_height)
+                               std::vector<AiConfidence> confidence, int max_width, int max_height,
+                               nn::ClassMatchMode class_match_mode)
     : atomic_code_(atomic_code),
       max_width_(max_width),
       max_height_(max_height),
       tracker_(std::make_shared<cosmo::nn::TrackerWrap>()) {
     if (tracker_) {
+        track_config_.class_match_mode = class_match_mode;
         cosmo::nn::Rect2f region(0.0f, 0.0f, static_cast<float>(max_width), static_cast<float>(max_height));
         auto ret = tracker_->SetRegion(region);
         LOG_INFO("Track SetRegion {}x{} Get:{}", max_width_, max_height_, ret.description());
@@ -218,6 +220,11 @@ std::vector<AiDetectRstEl> AiTrackerUnify::TrackEl2DetEl(const std::vector<cosmo
                     det_box_el.confidence.confidence == detection.confidence.confidence)
                     det_box_el.confidence.source = detection.confidence.source;
                 det_box_el.oriented_corners = detection.oriented_corners;
+                if (detection.hasJointPersonAttributes) {
+                    det_box_el.hasJointPersonAttributes = true;
+                    det_box_el.classifyRst              = detection.classifyRst;
+                    det_box_el.attrRst                  = detection.attrRst;
+                }
             } else {
                 det_box_el.targetId = util::GenerateUUID();
             }

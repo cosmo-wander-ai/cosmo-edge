@@ -132,8 +132,10 @@ camera::MsgPageSend MessageCameraHandler::Handle(camera::MsgPageRecv&& data, std
     camera::MsgPageSend retData{};
     if (query_.IsIotNetworkMode()) {
         std::vector<MsgCameraInfo> cameraInfos = task_query_.CameraTaskInfo();
-        size_t indexStart                      = (data.pageNum - 1) * data.pageSize;
-        size_t indexEnd                        = data.pageNum * data.pageSize;
+        const size_t indexEnd                  = data.pageNum > 0 && data.pageSize > 0
+                                                     ? static_cast<size_t>(data.pageNum) * static_cast<size_t>(data.pageSize)
+                                                     : 0;
+        const size_t indexStart                = indexEnd ? indexEnd - static_cast<size_t>(data.pageSize) : 0;
         retData.resData.total                  = cameraInfos.size();
         for (size_t index = 0; index < cameraInfos.size(); index++) {
             if ((index >= indexStart) && (index < indexEnd)) {

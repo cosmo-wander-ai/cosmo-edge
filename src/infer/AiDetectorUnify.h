@@ -17,6 +17,7 @@ public:
     ~AiDetectorUnify();
 
     util::ErrorEnum Init();
+    util::ErrorEnum Init(std::optional<InferenceInputSize> input_size);
 
     util::ErrorEnum Detect(const std::vector<VideoFramePtr>& images, std::vector<AiConfidence> conf_thres,
                            std::vector<std::vector<AiDetectRstEl>>& results);
@@ -36,7 +37,8 @@ private:
                             const std::vector<media::NativeVideoBufferPtr>& native_buffers,
                             std::vector<std::vector<AiDetectRstEl>>& results);
 
-    size_t max_batch_size_ = 1;
+    size_t max_batch_size_        = 1;
+    bool joint_person_attributes_ = false;
     std::string atomic_code_;
     std::string cfg_path_;
     std::string model_path_;

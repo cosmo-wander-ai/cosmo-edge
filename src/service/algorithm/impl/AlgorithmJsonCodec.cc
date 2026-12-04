@@ -111,7 +111,8 @@ std::string UpdateAlgorithmJsonFile(const std::string& algorithmId, const std::s
     size_t last_underscore = old_stem.rfind('_');
     if (last_underscore != std::string::npos && last_underscore + 1 < old_stem.size()) {
         std::string tail = old_stem.substr(last_underscore + 1);
-        bool all_digits  = !tail.empty() && std::all_of(tail.begin(), tail.end(), ::isdigit);
+        bool all_digits  = !tail.empty() &&
+                          std::all_of(tail.begin(), tail.end(), [](char c) { return c >= '0' && c <= '9'; });
         if (all_digits)
             timestamp = tail;
     }

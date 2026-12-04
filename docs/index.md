@@ -22,7 +22,7 @@ features:
   - title: 社区案例
     details: 收录贡献者提交的操作案例和实践记录，并与官方教程分层维护。
   - title: 构建、部署与排障
-    details: 记录当前确认的 x86 Docker、Sophon 发布包、运行目录、端口、服务进程、运行配置和故障排查。
+    details: 记录 x86 Docker、Sophon 和 Rockchip 的构建与部署方式，以及运行目录、端口、服务配置和故障排查。
   - title: 参考与开发
     details: 覆盖 API 类别、模型资源、前端工程、C++ 后端开发和 CI 质量检查入口。
 ---
@@ -36,7 +36,7 @@ features:
 需要定制模型或让 AI 助手使用已有设备时，从[配套工程：训练 Skill 与 Connect](guide/companion-projects.md)选择入口。两个工程分别发布，文档页说明各自的版本、使用条件与验证范围。
 
 1. 第一次体验 CosmoEdge，请从[卷一：快速上手](tutorials/01-quickstart/quickstart.md)开始。
-2. 需要确认当前构建命令，请阅读[构建指南](guide/build.md)。
+2. 需要确认当前构建命令，请阅读[构建指南](guide/build.md)。RK3588 设备可直接查看[源码构建与取包步骤](guide/build.md#rk3588)。
 3. 需要了解运行目录、端口和服务进程，请阅读[部署指南](guide/deployment.md)。
 4. 需要理解项目结构，请阅读[架构概览](guide/architecture.md)。
 5. 需要排查运行问题，请阅读[故障排查](guide/troubleshooting.md)。

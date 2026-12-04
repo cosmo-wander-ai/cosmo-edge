@@ -2,6 +2,7 @@
 
 #ifdef COSMO_NN_USE_RKNN_BACKEND
 
+#include <array>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -67,15 +68,19 @@ public:
     Status Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
                    std::vector<std::shared_ptr<Blob>>& top_blobs) override;
     bool EnsureRgaBoundInput(int height, int width, std::string& reason) override;
+    bool FillRgaBoundInput(uint64_t generation, const std::array<uint8_t, 3>& color,
+                           std::string& reason) override;
 
 private:
     enum class BoundInputMode : uint8_t {
         None = 0,
         NativeInt8,
         RgaNativeInt8,
+        RgaNativeUint8,
     };
 
     Status QueryTensorAttributes();
+    Status PrepareInputSize();
     Status PrepareInput(const Blob& blob, std::vector<float>& nhwc, int& height, int& width) const;
     Status PrepareNativeCompatibilityInput(const Blob& blob, std::vector<float>& nhwc, int& height,
                                            int& width) const;
@@ -84,6 +89,7 @@ private:
     bool TryBindNativeInputMemory(const BlobDesc& desc, std::string& reason);
     bool TryBindRgaInputMemory(int height, int width, std::string& reason);
     bool AllocateAndBindInputMemory(rknn_tensor_attr attr, BoundInputMode mode, std::string& reason);
+    bool HasRgaBoundInput() const;
     void PublishRgaBoundInputTarget();
     void ClearRgaBoundInputTarget();
     void DestroyContext();

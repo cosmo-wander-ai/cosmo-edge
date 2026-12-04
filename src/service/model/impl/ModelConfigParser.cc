@@ -6,11 +6,15 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <limits>
 #include <regex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "nlohmann/json.hpp"
+#include "nn/utils/person_attribute_layout.h"
+#include "service/detail/JsonInteger.h"
 #include "util/ErrorCode.h"
 #include "util/JsonFileUtil.h"
 #include "util/Log.h"
@@ -37,7 +41,7 @@ ParsedModelConfig ModelConfigParser::Parse(const std::string& config_path) {
     if (doc.contains("algorithm_code") && doc["algorithm_code"].is_string()) {
         result.algorithm_code = doc["algorithm_code"].get<std::string>();
     } else if (doc.contains("algorithm_code") && doc["algorithm_code"].is_number_integer()) {
-        result.algorithm_code = std::to_string(doc["algorithm_code"].get<int>());
+        result.algorithm_code = doc["algorithm_code"].dump();
     } else {
         LOG_WARN("config.json missing algorithm_code: {}", config_path);
         return result;
@@ -71,14 +75,55 @@ ParsedModelConfig ModelConfigParser::Parse(const std::string& config_path) {
     }
 
     // Parse I/O shapes
+    std::string size_error;
+    try {
+        if (!ReadInferenceInputSizes(doc, result.input_sizes, size_error)) {
+            LOG_WARN("Invalid input sizes: {}", size_error);
+            return result;
+        }
+    } catch (const nlohmann::json::exception& error) {
+        LOG_WARN("Invalid input sizes: {}", error.what());
+        return result;
+    }
     result.input  = ParseIoShape(doc, "inputs", "1");
     result.output = ParseIoShape(doc, "outputs", "5");
 
     // Parse labels
     result.labels = ParseLabels(doc);
+    if (result.model_type == "yolo26_person_attributes") {
+        auto names = ParsePersonAttributes(doc);
+        if (names)
+            result.person_attributes = std::move(*names);
+    }
 
     result.valid = true;
     return result;
+}
+
+std::optional<std::vector<std::string>> ModelConfigParser::ParsePersonAttributes(const nlohmann::json& doc) {
+    const auto models = doc.find("models");
+    if (models == doc.end() || !models->is_array() || models->size() != 1)
+        return std::nullopt;
+    const auto& model  = models->front();
+    const auto outputs = model.find("outputs");
+    if (outputs == model.end() || !outputs->is_array() || outputs->size() != 1)
+        return std::nullopt;
+    const auto& output = outputs->front();
+    const auto shape   = output.find("shape");
+    if (shape == output.end() || !shape->is_array() || shape->size() != 3)
+        return std::nullopt;
+    for (size_t i = 0; i < shape->size(); ++i) {
+        const auto& dimension = (*shape)[i];
+        if (!dimension.is_number_integer())
+            return std::nullopt;
+        const auto value = dimension.get<double>();
+        if (i < 2 && value == -1)
+            continue;
+        if (value < 1 || value > std::numeric_limits<int>::max())
+            return std::nullopt;
+    }
+    const auto names = doc.find("attributes");
+    return nn::ResolvePersonAttributeNames((*shape)[2].get<int>(), names == doc.end() ? nullptr : &*names);
 }
 
 std::string ModelConfigParser::ParseVersionFromDirName(const std::string& dir_name,
@@ -174,8 +219,8 @@ ParsedIoShape ModelConfigParser::ParseIoShape(const nlohmann::json& doc, const s
         if (first_io.contains("shape") && first_io["shape"].is_array()) {
             std::vector<int> shape;
             for (const auto& s : first_io["shape"]) {
-                if (s.is_number()) {
-                    shape.push_back(s.get<int>());
+                if (const auto dimension = ReadJsonInt(s)) {
+                    shape.push_back(*dimension);
                 }
             }
             if (!shape.empty()) {

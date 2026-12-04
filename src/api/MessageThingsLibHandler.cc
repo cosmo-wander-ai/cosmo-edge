@@ -3,14 +3,18 @@
 #include "api/MessageThingsLibHandler.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 
 #include "api/StagedImageInput.h"
 #include "db/TransactionGuard.h"
+#include "media/VideoFrame.h"
 #include "service/camera/ICameraTaskConfig.h"
+#include "service/detail/ServiceRegistry.h"
 #include "service/face/IArticlesReidDaoService.h"
 #include "service/media/IVideoFrameCodec.h"
+#include "service/media/IVideoFrameTransform.h"
 #include "util/CipherUtil.h"
 #include "util/ErrorCode.h"
 #include "util/FileUtil.h"
@@ -48,13 +52,8 @@ ThingsLib::MsgModifyThingsLibSend MessageThingsLibHandler::Handle(ThingsLib::Msg
                 throw util::ErrorMessage(util::ErrorEnum::ParameterException);
             }
             data.thingsLib.id = util::GenerateUUID();
-            db::LibInfo info{data.thingsLib.id,
-                             data.thingsLib.name,
-                             data.thingsLib.type,
-                             data.thingsLib.threshold,
-                             data.thingsLib.maxThingsNumber,
-                             data.thingsLib.strangerAlarm,
-                             data.thingsLib.strangerThreshold};
+            db::LibInfo info{data.thingsLib.id, data.thingsLib.name, data.thingsLib.type,
+                             data.thingsLib.threshold, data.thingsLib.maxThingsNumber};
             db::TransactionGuard guard(dao_svc_);
             if (!dao_svc_.AddArticlesReidLib(info)) {
                 throw util::ErrorMessage(util::ErrorEnum::DatabaseFailed);
@@ -64,13 +63,8 @@ ThingsLib::MsgModifyThingsLibSend MessageThingsLibHandler::Handle(ThingsLib::Msg
             break;
         }
         case Operation::Update: {
-            db::LibInfo info{data.thingsLib.id,
-                             data.thingsLib.name,
-                             data.thingsLib.type,
-                             data.thingsLib.threshold,
-                             data.thingsLib.maxThingsNumber,
-                             data.thingsLib.strangerAlarm,
-                             data.thingsLib.strangerThreshold};
+            db::LibInfo info{data.thingsLib.id, data.thingsLib.name, data.thingsLib.type,
+                             data.thingsLib.threshold, data.thingsLib.maxThingsNumber};
             db::TransactionGuard guard(dao_svc_);
             if (!dao_svc_.UpdateArticlesReidLib(info)) {
                 throw util::ErrorMessage(util::ErrorEnum::DatabaseFailed);
@@ -174,10 +168,34 @@ ThingsLib::MsgQueryThingsPicturesSend MessageThingsLibHandler::Handle(
 ThingsLib::MsgGetThingsPictureSend MessageThingsLibHandler::Handle(ThingsLib::MsgGetThingsPictureRecv&& data,
                                                                    std::error_condition& errc) {
     ThingsLib::MsgGetThingsPictureSend ret{};
+    if (data.rect &&
+        (data.rect->w <= 0.0 || data.rect->h <= 0.0 || data.rect->x >= 1.0 || data.rect->y >= 1.0)) {
+        errc = util::ErrorEnum::InvalidParam;
+        return ret;
+    }
     auto picture = camera_task_config_.CaptureImage(data.cameraId);
     if (!picture) {
         errc = util::ErrorEnum::ImageCatchFailed;
         return ret;
+    }
+    if (data.rect) {
+        const auto& rect  = *data.rect;
+        const auto width  = picture->GetWidth();
+        const auto height = picture->GetHeight();
+        const auto left   = static_cast<int>(std::lround(rect.x * width));
+        const auto top    = static_cast<int>(std::lround(rect.y * height));
+        const auto right  = static_cast<int>(std::lround(std::min(1.0, rect.x + rect.w) * width));
+        const auto bottom = static_cast<int>(std::lround(std::min(1.0, rect.y + rect.h) * height));
+        if (right <= left || bottom <= top) {
+            errc = util::ErrorEnum::InvalidParam;
+            return ret;
+        }
+        auto& transform = service::ServiceRegistry::Instance().Get<service::IVideoFrameTransform>();
+        picture         = transform.Crop(picture, {left, top, right - left, bottom - top});
+        if (!picture) {
+            errc = util::ErrorEnum::ImageCatchFailed;
+            return ret;
+        }
     }
     auto jpeg = video_codec_.EncodeJpeg(picture);
     if (jpeg.empty()) {
@@ -217,8 +235,12 @@ ThingsLib::MsgAddLibThingsSend MessageThingsLibHandler::Handle(ThingsLib::MsgAdd
             // pictureUrl is joined under the base dir and must stay confined to it to block
             // path traversal (CWE-22).
             const auto base_dir = cosmo::path::GetBaseDir();
-            const std::string src_path =
-                (std::filesystem::path(base_dir) / thing.pictureUrl.ToString()).string();
+            auto picture_path   = std::filesystem::path(thing.pictureUrl.ToString());
+            if (picture_path.parent_path() ==
+                cosmo::path::GetWebDir(cosmo::path::GetArticlesReidLibPhotoDir())) {
+                picture_path = picture_path.relative_path();
+            }
+            const auto src_path = (std::filesystem::path(base_dir) / picture_path).string();
             if (!cosmo::path::IsWithinRoot(base_dir, src_path) || !util::FileExist(src_path)) {
                 LOG_WARN(
                     "AddLibThings skip: path outside base dir or not found, pictureUrl:{} "

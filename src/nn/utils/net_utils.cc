@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cfloat>
 #include <cstdio>
 #include <iterator>
 #include <limits>
@@ -16,6 +17,8 @@
 #include "nn/device/sophon/sophon_dino_encode_node.h"
 #endif
 #include "nn/utils/dims_vector_utils.h"
+#include "nn/utils/person_attribute_layout.h"
+#include "nn/utils/resize_geometry.h"
 #include "tokenizers_c.h"
 
 #ifdef COSMO_NN_USE_SOPHON_BACKEND
@@ -26,6 +29,8 @@
 #endif
 
 namespace cosmo::nn {
+
+Size::Size(int w) : Size(w, 0) {}
 
 Size::Size(int w, int h) : width(w), height(h) {}
 
@@ -128,7 +133,7 @@ float NetUtils::Sigmoid(float x) {
     return 1.0 / (1.0 + Exp(-x, 10));
 }
 
-void NetUtils::SwapYUV_I420toYUV_NV12(unsigned char* i420bytes, unsigned char* nv12bytes, int width,
+void NetUtils::SwapYUV_I420toYUV_NV12(const unsigned char* i420bytes, unsigned char* nv12bytes, int width,
                                       int height) {
     int nLenY = width * height;
     int nLenU = nLenY / 4;
@@ -195,11 +200,36 @@ void NetUtils::NMS(std::vector<ObjectInfo>& input, std::vector<ObjectInfo>& outp
     }
 }
 
-Status NetUtils::PickDetectionObjects(std::shared_ptr<Blob>& blob, std::vector<Size> input_sizes,
-                                      Size net_input_size, std::vector<int> selected_indcies,
-                                      std::vector<float> selected_thresholds,
-                                      std::vector<std::string> selected_label,
-                                      std::vector<std::vector<ObjectInfoV1>>& detects) {
+static Rect DetectorResizeRegion(Size source, const Resize& resize) {
+    if (resize.dsize.size() < 2)
+        return {};
+    return CalculateResizeRegion(source.width, source.height, resize.dsize[1], resize.dsize[0],
+                                 resize.gravity);
+}
+
+static ObjectInfoV1 UndoDetectorResize(ObjectInfoV1 obj, Size source, const Rect& region) {
+    const float scale_x = static_cast<float>(source.width) / region.width;
+    const float scale_y = static_cast<float>(source.height) / region.height;
+    const auto map_x    = [&](float value) {
+        return std::clamp((value - region.x) * scale_x, 0.f, static_cast<float>(source.width - 1));
+    };
+    const auto map_y = [&](float value) {
+        return std::clamp((value - region.y) * scale_y, 0.f, static_cast<float>(source.height - 1));
+    };
+    obj.x1 = map_x(obj.x1);
+    obj.x2 = map_x(obj.x2);
+    obj.y1 = map_y(obj.y1);
+    obj.y2 = map_y(obj.y2);
+    return obj;
+}
+
+static Status PickDetectionObjectsWithResize(std::shared_ptr<Blob>& blob,
+                                             const std::vector<Size>& input_sizes, Size net_input_size,
+                                             const std::vector<int>& selected_indcies,
+                                             const std::vector<float>& selected_thresholds,
+                                             const std::vector<std::string>& selected_label,
+                                             std::vector<std::vector<ObjectInfoV1>>& detects,
+                                             const Resize* resize) {
     auto desc   = blob->GetBlobDesc();
     auto dims   = desc.dims;
     auto handle = blob->GetHandle();
@@ -220,6 +250,10 @@ Status NetUtils::PickDetectionObjects(std::shared_ptr<Blob>& blob, std::vector<S
     bool use_fallback             = selected_indcies.empty();
 
     for (int b = 0; b < actual_batch; b++) {
+        const auto image  = input_sizes.at(b);
+        const auto region = resize ? DetectorResizeRegion(image, *resize) : Rect{};
+        if (resize && region.empty())
+            return Status(COSMO_NN_ERR_INVALID_INPUT, "Invalid detection resize region");
         float* b_data = data + b * row * col;
         std::vector<ObjectInfoV1> extracted_objs;
         for (int i = 0; i < row; i++) {
@@ -255,6 +289,9 @@ Status NetUtils::PickDetectionObjects(std::shared_ptr<Blob>& blob, std::vector<S
             float y1 = y - h / 2;
             float x2 = x + w / 2;
             float y2 = y + h / 2;
+            if (resize &&
+                (!std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) || !std::isfinite(y2)))
+                continue;
 
             ObjectInfoV1 obj_info;
             obj_info.x1 = x1;
@@ -278,17 +315,28 @@ Status NetUtils::PickDetectionObjects(std::shared_ptr<Blob>& blob, std::vector<S
             extracted_objs.emplace_back(obj_info);
         }
 
-        for (auto& obj : extracted_objs) {
-            obj = AdjustSize(obj, net_input_size, input_sizes.at(b), 2);
-        }
+        std::transform(extracted_objs.begin(), extracted_objs.end(), extracted_objs.begin(),
+                       [&](const ObjectInfoV1& obj) {
+                           return resize ? UndoDetectorResize(obj, image, region)
+                                         : NetUtils::AdjustSize(obj, net_input_size, image, 2);
+                       });
 
         detects.push_back(extracted_objs);
     }
 
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
-ObjectInfo NetUtils::AdjustSize(ObjectInfo& info, Size old_, Size new_, int gravity) {
+Status NetUtils::PickDetectionObjects(std::shared_ptr<Blob>& blob, const std::vector<Size>& input_sizes,
+                                      Size net_input_size, std::vector<int> selected_indcies,
+                                      const std::vector<float>& selected_thresholds,
+                                      const std::vector<std::string>& selected_label,
+                                      std::vector<std::vector<ObjectInfoV1>>& detects) {
+    return PickDetectionObjectsWithResize(blob, input_sizes, net_input_size, selected_indcies,
+                                          selected_thresholds, selected_label, detects, nullptr);
+}
+
+ObjectInfo NetUtils::AdjustSize(const ObjectInfo& info, Size old_, Size new_, int gravity) {
     float old_aspect = old_.height / (float)(old_.width + FLT_EPSILON);
     float new_aspect = new_.height / (float)(new_.width + FLT_EPSILON);
 
@@ -325,7 +373,7 @@ ObjectInfo NetUtils::AdjustSize(ObjectInfo& info, Size old_, Size new_, int grav
     }
 }
 
-ObjectInfoV1 NetUtils::AdjustSize(ObjectInfoV1& info_v1, Size old_, Size new_, int gravity) {
+ObjectInfoV1 NetUtils::AdjustSize(const ObjectInfoV1& info_v1, Size old_, Size new_, int gravity) {
     ObjectInfo info;
     info.x1 = info_v1.x1;
     info.x2 = info_v1.x2;
@@ -389,7 +437,7 @@ Status NetUtils::GenerateCropResizeParam(CropResize* crop_resize, int left, int 
         param.dst_height = crop_resize->dsize[0];
         param.dst_width  = crop_resize->dsize[1];
         param.val        = crop_resize->color.at(0);
-        return COSMO_NN_OK;
+        return Status{COSMO_NN_OK};
     }
 
     // Unified signed ratio: negative or 0 means crop, positive means expand
@@ -416,28 +464,130 @@ Status NetUtils::GenerateCropResizeParam(CropResize* crop_resize, int left, int 
     param.dst_height = crop_resize->dsize[0];
     param.dst_width  = crop_resize->dsize[1];
     param.val        = crop_resize->color.at(0);
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
-Status NetUtils::ParseDetectionOutput(std::vector<std::shared_ptr<Blob>>& blobs,
-                                      std::vector<Size>& image_sizes, Size net_input_size,
-                                      std::vector<int>& selected_indcies,
-                                      std::vector<float>& selected_thresholds,
-                                      std::vector<std::string>& selected_label,
+Status NetUtils::ParseDetectionOutput(const std::vector<std::shared_ptr<Blob>>& blobs,
+                                      const std::vector<Size>& image_sizes, Size net_input_size,
+                                      const std::vector<int>& selected_indcies,
+                                      const std::vector<float>& selected_thresholds,
+                                      const std::vector<std::string>& selected_label,
                                       std::vector<std::vector<ObjectInfoV1>>& detects) {
+    return ParseDetectionOutput(blobs, image_sizes, net_input_size, selected_indcies, selected_thresholds,
+                                selected_label, detects, nullptr);
+}
+
+Status NetUtils::ParseDetectionOutput(const std::vector<std::shared_ptr<Blob>>& blobs,
+                                      const std::vector<Size>& image_sizes, Size net_input_size,
+                                      const std::vector<int>& selected_indcies,
+                                      const std::vector<float>& selected_thresholds,
+                                      const std::vector<std::string>& selected_label,
+                                      std::vector<std::vector<ObjectInfoV1>>& detects, const Resize* resize) {
     auto blob_count = blobs.size();
     if (blob_count != 1)
         return Status(COSMO_NN_ERR_INVALID_INPUT, "Only support single output");
 
     auto output_blob = blobs.at(0);
 
-    return PickDetectionObjects(output_blob, image_sizes, net_input_size, selected_indcies,
-                                selected_thresholds, selected_label, detects);
+    return PickDetectionObjectsWithResize(output_blob, image_sizes, net_input_size, selected_indcies,
+                                          selected_thresholds, selected_label, detects, resize);
 }
 
-Status NetUtils::ParseClassificationOutput(std::vector<std::shared_ptr<Blob>>& blobs,
+Status NetUtils::ParsePersonAttributesOutput(const std::vector<std::shared_ptr<Blob>>& blobs,
+                                             const std::vector<Size>& image_sizes, Size net_input_size,
+                                             float person_threshold, const std::string& person_label,
+                                             std::vector<std::vector<ObjectInfoV1>>& detects,
+                                             const std::vector<std::string>& attribute_names) {
+    return ParsePersonAttributesOutput(blobs, image_sizes, net_input_size, person_threshold, person_label,
+                                       detects, attribute_names, nullptr);
+}
+
+Status NetUtils::ParsePersonAttributesOutput(const std::vector<std::shared_ptr<Blob>>& blobs,
+                                             const std::vector<Size>& image_sizes, Size net_input_size,
+                                             float person_threshold, const std::string& person_label,
+                                             std::vector<std::vector<ObjectInfoV1>>& detects,
+                                             const std::vector<std::string>& attribute_names,
+                                             const Resize* resize) {
+    detects.clear();
+    if (blobs.size() != 1 || !blobs[0] || !blobs[0]->GetHandle().base ||
+        blobs[0]->GetBlobDesc().data_type != DATA_TYPE_FLOAT ||
+        !UsesHostMemory(blobs[0]->GetBlobDesc().device_type) || net_input_size.width <= 0 ||
+        net_input_size.height <= 0 || !std::isfinite(person_threshold) || person_threshold < 0.f ||
+        person_threshold > 1.f || person_label.empty())
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "Invalid person-attribute parser input");
+    const auto& dims        = blobs[0]->GetBlobDesc().dims;
+    const int row_width     = dims.size() == 3 ? dims[2] : 0;
+    const auto legacy_names = attribute_names.empty() ? ResolvePersonAttributeNames(row_width) : std::nullopt;
+    const auto& names       = legacy_names ? *legacy_names : attribute_names;
+    if (row_width <= kPersonAttributeDetectionColumns ||
+        names.size() != static_cast<size_t>(row_width - kPersonAttributeDetectionColumns) || dims[0] <= 0 ||
+        dims[1] <= 0 || image_sizes.size() > static_cast<size_t>(dims[0]) ||
+        static_cast<size_t>(dims[0]) >
+            std::numeric_limits<int>::max() / static_cast<size_t>(row_width) / dims[1])
+        return Status(COSMO_NN_ERR_INVALID_INPUT,
+                      "Expected [B,N,6+K] output matching person attribute names");
+    if (std::any_of(image_sizes.begin(), image_sizes.end(),
+                    [](const Size& size) { return size.width <= 0 || size.height <= 0; }))
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "Invalid original image size");
+    const float* data = static_cast<const float*>(blobs[0]->GetHandle().base);
+    for (size_t batch = 0; batch < image_sizes.size(); ++batch) {
+        const Size image  = image_sizes[batch];
+        const auto region = resize ? DetectorResizeRegion(image, *resize) : Rect{};
+        if (resize && region.empty())
+            return Status(COSMO_NN_ERR_INVALID_INPUT, "Invalid person attribute resize region");
+        // Match AdjustSize's intermediate size while checking its float-to-int
+        // conversions before they happen. No coordinates are clipped here.
+        const float old_aspect =
+            net_input_size.height / (static_cast<float>(net_input_size.width) + FLT_EPSILON);
+        const float new_aspect    = image.height / (static_cast<float>(image.width) + FLT_EPSILON);
+        const float mapped_width  = new_aspect > old_aspect ? image.height / old_aspect : image.width;
+        const float mapped_height = new_aspect > old_aspect ? image.height : image.width * old_aspect;
+        const double int_bound    = static_cast<double>(std::numeric_limits<int>::max()) - 256.;
+        if (!std::isfinite(mapped_width) || !std::isfinite(mapped_height) || mapped_width < 1.f ||
+            mapped_height < 1.f || mapped_width >= int_bound || mapped_height >= int_bound)
+            return Status(COSMO_NN_ERR_INVALID_INPUT, "Unrepresentable mapped image size");
+        const float scale_x = static_cast<int>(mapped_width) / static_cast<float>(net_input_size.width);
+        const float scale_y = static_cast<int>(mapped_height) / static_cast<float>(net_input_size.height);
+        std::vector<ObjectInfoV1> objects;
+        const float* rows = data + batch * static_cast<size_t>(dims[1]) * row_width;
+        for (int row = 0; row < dims[1]; ++row) {
+            const float* p = rows + static_cast<size_t>(row) * row_width;
+            bool valid     = std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) &&
+                         std::isfinite(p[3]) && p[2] > 0.f && p[3] > 0.f && std::isfinite(p[4]) &&
+                         p[4] > 0.f && p[4] <= 1.f && p[4] >= person_threshold && p[5] == 0.f;
+            for (int k = kPersonAttributeDetectionColumns; k < row_width && valid; ++k)
+                valid = std::isfinite(p[k]) && p[k] >= 0.f && p[k] <= 1.f;
+            if (!valid)
+                continue;
+            ObjectInfoV1 obj;
+            obj.x1 = p[0] - p[2] * 0.5f;
+            obj.y1 = p[1] - p[3] * 0.5f;
+            obj.x2 = p[0] + p[2] * 0.5f;
+            obj.y2 = p[1] + p[3] * 0.5f;
+            // AdjustSize converts scaled coordinates to int before clipping.
+            // Reject unrepresentable values before that conversion, preserving
+            // the existing mapping for all finite, representable boxes.
+            if (!std::isfinite(obj.x1) || !std::isfinite(obj.y1) || !std::isfinite(obj.x2) ||
+                !std::isfinite(obj.y2) || std::abs(static_cast<double>(obj.x1) * scale_x) >= int_bound ||
+                std::abs(static_cast<double>(obj.y1) * scale_y) >= int_bound ||
+                std::abs(static_cast<double>(obj.x2) * scale_x) >= int_bound ||
+                std::abs(static_cast<double>(obj.y2) * scale_y) >= int_bound)
+                continue;
+            obj.infos.push_back({p[4], 0, person_label});
+            for (size_t k = 0; k < names.size(); ++k)
+                obj.infos.push_back({p[kPersonAttributeDetectionColumns + k], static_cast<int>(k), names[k]});
+            obj = resize ? UndoDetectorResize(std::move(obj), image, region)
+                         : AdjustSize(obj, net_input_size, image, 2);
+            objects.push_back(std::move(obj));
+        }
+        detects.push_back(std::move(objects));
+    }
+    return Status{COSMO_NN_OK};
+}
+
+Status NetUtils::ParseClassificationOutput(const std::vector<std::shared_ptr<Blob>>& blobs,
                                            std::vector<int>& selected_indcies,
-                                           std::vector<std::string>& selected_label,
+                                           const std::vector<std::string>& selected_label,
                                            std::vector<std::vector<ObjectInfoV1>>& outputs) {
     auto blob_count = blobs.size();
     if (blob_count != 1)
@@ -508,10 +658,11 @@ Status NetUtils::ParseClassificationOutput(std::vector<std::shared_ptr<Blob>>& b
         return Status(COSMO_NN_ERR_INVALID_INPUT, "Unsupported blob shape");
     }
 
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
-Status NetUtils::ParseKeypointOutput(std::vector<std::shared_ptr<Blob>>& blobs, std::vector<Rect>& rects,
+Status NetUtils::ParseKeypointOutput(const std::vector<std::shared_ptr<Blob>>& blobs,
+                                     const std::vector<Rect>& rects,
                                      std::vector<std::vector<ObjectInfoV1>>& outputs) {
     auto blob_count = blobs.size();
     if (blob_count != 1)
@@ -536,7 +687,7 @@ Status NetUtils::ParseKeypointOutput(std::vector<std::shared_ptr<Blob>>& blobs, 
         std::vector<ObjectInfoV1> _obj_infos = {obj_info};
         outputs.push_back(_obj_infos);
     }
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
 std::string NetUtils::TokenizerDecode(void* handle, std::vector<int>& ids) {
@@ -594,10 +745,10 @@ namespace {
 
 }  // namespace
 
-Status NetUtils::ParseDINOOutput(std::vector<std::shared_ptr<Blob>>& blobs, void* tokenizer_handle,
-                                 std::vector<Size>& input_sizes, std::vector<int>& padding_input_ids,
-                                 float text_threshold, float box_threshold,
-                                 std::vector<std::vector<ObjectInfoV1>>& detects) {
+Status NetUtils::ParseDINOOutput(const std::vector<std::shared_ptr<Blob>>& blobs, void* tokenizer_handle,
+                                 const std::vector<Size>& input_sizes,
+                                 const std::vector<int>& padding_input_ids, float text_threshold,
+                                 float box_threshold, std::vector<std::vector<ObjectInfoV1>>& detects) {
     detects.clear();
     if (blobs.size() < 2 || !blobs[0] || !blobs[1])
         return Status(COSMO_NN_ERR_PARAM, "GroundingDINO output requires logits and boxes");
@@ -687,10 +838,10 @@ Status NetUtils::ParseDINOOutput(std::vector<std::shared_ptr<Blob>>& blobs, void
         }
         detects.push_back(std::move(objects));
     }
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
-Status NetUtils::GetImageSize(DimsVector dims, DataFormat layout, Size& size) {
+Status NetUtils::GetImageSize(const DimsVector& dims, DataFormat layout, Size& size) {
     if (dims.size() != 4)
         return Status(COSMO_NN_ERR_PARAM, "dims size must be 4");
 
@@ -703,11 +854,11 @@ Status NetUtils::GetImageSize(DimsVector dims, DataFormat layout, Size& size) {
     } else {
         return Status(COSMO_NN_ERR_PARAM, "GetImageSize: unsupported layout");
     }
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
-void NetUtils::CalculateWarpAffineMatrix(std::vector<std::pair<float, float>>& src_points,
-                                         std::vector<std::pair<float, float>>& dst_points,
+void NetUtils::CalculateWarpAffineMatrix(const std::vector<std::pair<float, float>>& src_points,
+                                         const std::vector<std::pair<float, float>>& dst_points,
                                          std::vector<float>& matrix) {
     Eigen::Matrix<float, 8, 6> A;
     Eigen::Matrix<float, 8, 1> B;
@@ -728,7 +879,7 @@ void NetUtils::CalculateWarpAffineMatrix(std::vector<std::pair<float, float>>& s
     }
 }
 
-void NetUtils::WarpAffineMatrixInverse(std::vector<float>& matrix, std::vector<float>& inverse) {
+void NetUtils::WarpAffineMatrixInverse(const std::vector<float>& matrix, std::vector<float>& inverse) {
     auto m00 = matrix.at(0);
     auto m01 = matrix.at(1);
     auto m02 = matrix.at(2);
@@ -786,7 +937,8 @@ void NetUtils::MaskScale(uint8_t* src, size_t src_width, size_t src_height, uint
     }
 }
 
-Status NetUtils::WarpAffine(std::shared_ptr<Blob> blob, std::vector<std::pair<float, float>>& src_points,
+Status NetUtils::WarpAffine(std::shared_ptr<Blob> blob,
+                            const std::vector<std::pair<float, float>>& src_points,
                             std::shared_ptr<Blob>& out_blob, float x_scale, float y_scale) {
     if (src_points.size() != 4)
         return Status(COSMO_NN_ERR_INVALID_INPUT, "src_points and dst_points size must be 4");
@@ -914,7 +1066,7 @@ Status NetUtils::WarpAffine(std::shared_ptr<Blob> blob, std::vector<std::pair<fl
     bm_dev_free(pbmhandle);
 #endif
 
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
 }  // namespace cosmo::nn

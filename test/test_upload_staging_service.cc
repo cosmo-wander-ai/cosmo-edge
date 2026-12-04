@@ -8,6 +8,7 @@
 #include <fstream>
 #include <future>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 
@@ -480,6 +481,84 @@ TEST_CASE("Upload staging resumes authenticated aliases and chunks after restart
     StagedFileLease lease;
     REQUIRE(restarted.Consume("owner", first_id, request.purpose, lease) == util::ErrorEnum::Success);
     CHECK(ReadFile(lease.Path()) == "abcdef");
+}
+
+TEST_CASE("Transient recovery failure preserves partial content and its client alias",
+          "[upload-staging][restart]") {
+    TempDirectory temp;
+    const auto root   = temp.Path() / "sessions";
+    const auto config = MakeConfig(root);
+    const auto chunk  = temp.Path() / "chunk";
+    WriteFile(chunk, "abc");
+    UploadBeginRequest request{"owner", UploadPurpose::kAudio, "alarm.wav", 6, 2, {}};
+    request.client_request_id = "recover_after_resource_failure";
+    UploadSessionInfo created;
+    {
+        UploadStagingServiceImpl service(config);
+        REQUIRE(service.Begin(request, created) == util::ErrorEnum::Success);
+        REQUIRE(service.AppendChunk("owner", created.upload_id, 0, chunk.string(), created) ==
+                util::ErrorEnum::Success);
+    }
+
+    const auto payload  = root / created.upload_id / "alarm.wav";
+    const auto manifest = root / created.upload_id / ".session.json";
+    const auto saved    = ReadFile(manifest);
+    REQUIRE_FALSE(saved.empty());
+    {
+        bool fail_once = true;
+        UploadStagingServiceImpl interrupted(config, [&] {
+            if (fail_once) {
+                fail_once = false;
+                throw std::bad_alloc{};
+            }
+            return UploadStagingServiceImpl::Clock::now();
+        });
+        REQUIRE_FALSE(fail_once);
+        CHECK(ReadFile(payload) == "abc");
+        CHECK(ReadFile(manifest) == saved);
+        SECTION("same-process retry reuses the original session") {
+            UploadSessionInfo resumed;
+            REQUIRE(interrupted.Begin(request, resumed) == util::ErrorEnum::Success);
+            CHECK_FALSE(resumed.newly_created);
+            CHECK(resumed.upload_id == created.upload_id);
+            CHECK(resumed.next_chunk_index == 1);
+        }
+        SECTION("restart before another Begin retains the deferred session") {
+            CHECK(interrupted.GetCapabilities().active_sessions == 0);
+        }
+    }
+    UploadStagingServiceImpl restored(config);
+    UploadSessionInfo resumed;
+    REQUIRE(restored.Begin(request, resumed) == util::ErrorEnum::Success);
+    REQUIRE(resumed.upload_id == created.upload_id);
+    REQUIRE(resumed.received_size == 3);
+    WriteFile(chunk, "def");
+    REQUIRE(restored.AppendChunk("owner", request.client_request_id, 1, chunk.string(), resumed) ==
+            util::ErrorEnum::Success);
+    REQUIRE(restored.Complete("owner", created.upload_id, resumed) == util::ErrorEnum::Success);
+    StagedFileLease lease;
+    REQUIRE(restored.Consume("owner", created.upload_id, request.purpose, lease) == util::ErrorEnum::Success);
+    CHECK(ReadFile(lease.Path()) == "abcdef");
+}
+
+TEST_CASE("Upload staging discards a malformed JSON manifest on restart", "[upload-staging][restart]") {
+    TempDirectory temp;
+    const auto root   = temp.Path() / "sessions";
+    const auto config = MakeConfig(root);
+    UploadBeginRequest request{"owner", UploadPurpose::kAudio, "alarm.wav", 3, 1, {}};
+    request.client_request_id = "corrupt_manifest";
+    UploadSessionInfo before;
+    {
+        UploadStagingServiceImpl service(config);
+        REQUIRE(service.Begin(request, before) == util::ErrorEnum::Success);
+    }
+    WriteFile(root / before.upload_id / ".session.json", "{");
+    UploadStagingServiceImpl restarted(config);
+    CHECK_FALSE(fs::exists(root / before.upload_id));
+    UploadSessionInfo after;
+    REQUIRE(restarted.Begin(request, after) == util::ErrorEnum::Success);
+    CHECK(after.newly_created);
+    CHECK(after.upload_id != before.upload_id);
 }
 
 TEST_CASE("Upload staging rejects corrupt restart manifests without following links",

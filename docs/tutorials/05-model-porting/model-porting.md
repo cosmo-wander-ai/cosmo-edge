@@ -39,14 +39,14 @@ next: false
 | --- | --- | --- | --- | --- |
 | x86 CPU | `.onnx` | `model.onnx` | ONNX Runtime CPU | x86_64 主机和对应 CosmoEdge 构建 |
 | Sophon | `.bmodel` | `model.nn` | Sophon BMRT | BM1688 或 CV186X，转换产物必须匹配芯片 |
-| Rockchip RKNN | `.rknn` | `model.rknn` | RKNN Runtime | RK3576 或 RV1126B，转换产物必须匹配实际芯片 |
+| Rockchip RKNN | `.rknn` | `model.rknn` | RKNN Runtime | RK3576、RK3588 或 RV1126B，按实际芯片选择转换配置 |
 
 `model.nn` 是 CosmoEdge 模型包中的内部文件名，封装的是设备侧模型；通过页面单独添加
 Sophon 模型时应选择 `.bmodel`，不要把文件扩展名手工改成 `.nn`。
 
 PyTorch `.pt`、TensorFlow SavedModel 或其他训练框架产物不能直接上传。它们必须先导出
 为 ONNX；Sophon 还要使用匹配工具链把 ONNX 转为目标芯片的 `.bmodel`，Rockchip 则转换
-为目标芯片的 `.rknn`。RK3576 与 RV1126B 的 `.rknn` 不是可互换模型。
+为目标芯片的 `.rknn`。每个 RKNN 产物对应生成它时选择的芯片。
 
 ### 1.2 格式之外还要匹配的契约
 
@@ -395,25 +395,27 @@ Sophon 添加模型页面会要求 `.bmodel` 文件，实际页面见下一节�
 
 ## Rockchip RKNN 路径：共享后端、目标专用产物
 
-RK3576 与 RV1126B 共用同一套 CosmoEdge RKNN 推理实现、Rockchip 媒体接口和模型契约；
+RK3576、RK3588 和 RV1126B 共用 CosmoEdge 的 RKNN 推理实现、Rockchip 媒体接口和模型契约。
 芯片差异由 `config/rknn/platforms/<chip>.json` 平台 profile 提供。模型 spec 不写死芯片，
 但每次转换必须绑定一个 profile，因此输出的 `.rknn` 仍是目标专用产物，不能跨芯片复制使用。
 
 智能体辅助流程统一使用 `python3 tools/conversion_workflow_dispatch.py convert` 与 `python3 tools/conversion_workflow_dispatch.py verify`。执行器按任务合同选择
-RKNN Toolkit2，冻结 Python、wheel、平台 profile、模型 spec、校准集和产物哈希。RK3576 与
-RV1126B 不各自维护一套转换脚本。手工排障时可参考
-[RK3576 RKNN 开发说明](/guide/rk3576-rknn-development)，并把平台参数换成实际目标：
+RKNN Toolkit2，冻结 Python、wheel、平台 profile、模型 spec、校准集和产物哈希。
+以下示例在配置好该工具链的转换环境中，从 ONNX 和校准集生成 RK3588 专用的 INT8 检测模型。
 
 ```bash
 python tools/rknn/convert_model.py \
   --spec config/rknn/models/yolov8.json \
-  --platform-profile config/rknn/platforms/rv1126b.json \
+  --platform-profile config/rknn/platforms/rk3588.json \
   --model yolov8-heads.onnx \
-  --output yolov8-rv1126b-int8.rknn \
+  --output yolov8-rk3588-int8.rknn \
   --quantize --dataset calibration/dataset.txt
 ```
 
-转换主机通过不等于设备验收。必须在对应设备上继续验证 Runtime/驱动、数值输出、图片与视频
+Open 使用明文产物。Protected 的随包清单须对应加密后的产物，设备需有配套授权。见 [RK3588 模型准备](../../reference/models.md#rk3588)。
+对于 RV1126B，将平台配置换成 `config/rknn/platforms/rv1126b.json`，输出命名为 `yolov8-rv1126b-int8.rknn`。RK3576 的工具链和设备说明见 [RK3576 集成指南](/guide/rk3576-rknn-development)。
+
+必须在对应设备上继续验证 Runtime/驱动、数值输出、图片与视频
 后处理、OSD、规则、告警、5 FPS 目标以及稳定性；这些结果应绑定目标芯片和产物 SHA-256。
 
 ## 4. 上传并配置模型

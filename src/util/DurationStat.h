@@ -1,14 +1,12 @@
 // Ring-buffer based duration statistics for performance profiling.
 // Thread-safety: BeginSample()/EndSample() are called from a single worker
-// thread; ComputeStats() may be called from any thread. Relaxed atomics are
-// used for cross-thread index/counter visibility — this is acceptable because
-// profiling data tolerates minor inconsistency.
+// thread. ComputeStats() reads completed samples under the same lock as publication.
 #pragma once
 
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -52,10 +50,12 @@ private:
 
     std::string name_;
     std::vector<Sample> samples_;
-    std::atomic<int64_t> index_{0};
-    std::atomic<int64_t> total_count_{0};
-    std::atomic<int64_t> cost_max_ns_{0};
-    std::atomic<int64_t> cost_min_ns_{std::numeric_limits<int64_t>::max()};
+    Clock::time_point sample_start_;
+    mutable std::mutex mutex_;
+    size_t next_{0};
+    size_t count_{0};
+    int64_t cost_max_ns_{0};
+    int64_t cost_min_ns_{std::numeric_limits<int64_t>::max()};
 };
 
 }  // namespace cosmo::util

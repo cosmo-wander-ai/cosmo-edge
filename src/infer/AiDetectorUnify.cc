@@ -33,6 +33,10 @@ AiDetectorUnify::~AiDetectorUnify() {
 }
 
 util::ErrorEnum AiDetectorUnify::Init() {
+    return Init(std::nullopt);
+}
+
+util::ErrorEnum AiDetectorUnify::Init(std::optional<InferenceInputSize> input_size) {
     if (detector_) {
         LOG_WARN("{}", "Init SDK Detector Failed. Already Init");
         return util::ErrorEnum::Created;
@@ -40,6 +44,7 @@ util::ErrorEnum AiDetectorUnify::Init() {
 
     try {
         cosmo::nn::DefaultComponent::Options options;
+        options.input_size = input_size;
         detector_ =
             std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType());
     } catch (const std::exception& e) {
@@ -57,7 +62,8 @@ util::ErrorEnum AiDetectorUnify::Init() {
     max_batch_size_ = static_cast<size_t>(detector_->GetMaxBatchSize());
     LOG_DEBUG("{} Detector Max Batch Size {}", model_path_, max_batch_size_);
 
-    labels_ = detector_->GetSelectedClassnames();
+    labels_                  = detector_->GetSelectedClassnames();
+    joint_person_attributes_ = detector_->GetModelType() == "yolo26_person_attributes";
 
     return util::ErrorEnum::Success;
 }
@@ -202,7 +208,8 @@ util::ErrorEnum AiDetectorUnify::Forward(const std::vector<VideoFramePtr>& image
             if (obj.oriented_corners) {
                 const double max_x = dims.at(2) - 1.0;
                 const double max_y = dims.at(1) - 1.0;
-                if (max_x < 0 || max_y < 0 || obj.x2 < 0 || obj.y2 < 0 || obj.x1 > max_x || obj.y1 > max_y ||
+                if (max_x < 0 || max_y < 0 || obj.x2 < 0 || obj.y2 < 0 ||
+                    static_cast<double>(obj.x1) > max_x || static_cast<double>(obj.y1) > max_y ||
                     !std::isfinite(obj.x1) || !std::isfinite(obj.y1) || !std::isfinite(obj.x2) ||
                     !std::isfinite(obj.y2))
                     continue;
@@ -234,7 +241,22 @@ util::ErrorEnum AiDetectorUnify::Forward(const std::vector<VideoFramePtr>& image
             el.confidence.source      = AiAnnotationSource::Detection;
             el.classId                = obj.infos.at(0).class_id + 1;
             el.targetId               = util::GenerateUUID();
-            result.push_back(el);
+            if (joint_person_attributes_) {
+                if (obj.infos.size() < 2 || obj.infos.front().class_id != 0 ||
+                    obj.infos.front().class_name != "person") {
+                    LOG_ERRO("Unexpected person and attribute output from {}", model_path_);
+                    return util::ErrorEnum::AI_PARSE_OUTPUT_FAILED;
+                }
+                el.hasJointPersonAttributes = true;
+                for (auto it = std::next(obj.infos.begin()); it != obj.infos.end(); ++it) {
+                    AiConfidence score{it->class_name, atomic_code_, it->confidence,
+                                       AiAnnotationSource::Classification, util::GenerateUUID()};
+                    el.attrRst.push_back({score.label, score.label, score.atomic_code, score.confidence,
+                                          score.source, score.measurementId});
+                    el.classifyRst.push_back(std::move(score));
+                }
+            }
+            result.push_back(std::move(el));
         }
         results.push_back(result);
     }

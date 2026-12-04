@@ -93,7 +93,7 @@ Status ClassifyPipeline::Init(const PipelineConfig& config, const std::string& m
 }
 
 Status ClassifyPipeline::Forward(std::initializer_list<std::vector<std::shared_ptr<Blob>>> inputs) {
-    return RunGraph(inputs);
+    return RunImageGraph(inputs);
 }
 
 Status ClassifyPipeline::ParseClassifyOutput(std::vector<std::vector<ObjectInfoV1>>& outputs) {

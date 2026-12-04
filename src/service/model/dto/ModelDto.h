@@ -6,6 +6,7 @@
 #include <system_error>
 #include <vector>
 
+#include "util/InferenceInputSize.h"
 #include "util/dto/ServerMsgTypes.h"
 
 namespace cosmo {
@@ -35,6 +36,7 @@ namespace Model {
         std::string id;
         std::string modelName;
         std::string modelCode;
+        std::string modelType;
         std::string gpuCode;
         std::string updateTime;
         std::string version;
@@ -310,11 +312,21 @@ namespace Model {
         friend void from_json(const nlohmann::json& j, MsgAtomicModelLabel& v);
     };
 
+    struct MsgAtomicModelBehaviorScore {
+        std::string class_name;
+        std::string nameCN;
+        friend void to_json(nlohmann::json& j, const MsgAtomicModelBehaviorScore& v);
+        friend void from_json(const nlohmann::json& j, MsgAtomicModelBehaviorScore& v);
+    };
+
     struct MsgAtomicModel {
         std::string atomicCode;
         std::string atomicName;
         std::string label;
         std::vector<MsgAtomicModelLabel> labelList;
+        std::vector<InferenceInputSize> inputSizes;
+        InferenceInputSize defaultInputSize;
+        std::vector<MsgAtomicModelBehaviorScore> behaviorScores;
         friend void to_json(nlohmann::json& j, const MsgAtomicModel& v);
         friend void from_json(const nlohmann::json& j, MsgAtomicModel& v);
     };

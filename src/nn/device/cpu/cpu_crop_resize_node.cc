@@ -3,11 +3,13 @@
 #include "nn/device/cpu/cpu_crop_resize_node.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 #include "nn/node/node_type_utils.h"
 #include "nn/utils/dims_vector_utils.h"
 #include "nn/utils/op.h"
+#include "nn/utils/resize_geometry.h"
 
 namespace cosmo::nn {
 
@@ -47,7 +49,7 @@ Status CpuCropResizeNode::InferTopShapes() {
 
     top_blob_shapes     = {{max_batch, dst_height, dst_width, 3}};  // NHWC
     top_blob_data_types = {DataType::DATA_TYPE_UINT8};
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
 size_t CpuCropResizeNode::GetTopCount() {
@@ -61,14 +63,16 @@ size_t CpuCropResizeNode::GetBottomCount() {
 Status CpuCropResizeNode::PrepareRect(std::shared_ptr<Blob> host_rect, int image_w, int image_h) {
     calculated_rects.clear();
 
+    if (!host_rect)
+        return Status(COSMO_NN_ERR_NULL_PARAM, "crop rectangles are missing");
     auto desc   = host_rect->GetBlobDesc();
     auto handle = host_rect->GetHandle();
 
     if (desc.data_type != DataType::DATA_TYPE_INT32)
         return Status(COSMO_NN_ERR_INVALID_INPUT, "rect data type must be int32.");
 
-    auto dims = desc.dims;
-    if (dims.at(1) != 4)
+    const auto& dims = desc.dims;
+    if (dims.size() != 2 || dims[0] < 0 || dims[1] != 4 || (dims[0] > 0 && !handle.base))
         return Status(COSMO_NN_ERR_INVALID_INPUT, "rect shape must be [n, 4].");
 
     size_t n                = dims.at(0);
@@ -124,13 +128,37 @@ Status CpuCropResizeNode::PrepareRect(std::shared_ptr<Blob> host_rect, int image
         calculated_rects.push_back(x2 - x1 + 1);
         calculated_rects.push_back(y2 - y1 + 1);
     }
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
 void CpuCropResizeNode::BilinearResize(const uint8_t* src, int src_w, int src_h, int channels, uint8_t* dst,
                                        int dst_w, int dst_h) {
+    BilinearResizeStrided(src, src_w, src_h, channels, static_cast<size_t>(src_w) * channels, dst, dst_w,
+                          dst_h, static_cast<size_t>(dst_w) * channels);
+}
+
+void CpuCropResizeNode::BilinearResizeStrided(const uint8_t* src, int src_w, int src_h, int channels,
+                                              size_t src_stride, uint8_t* dst, int dst_w, int dst_h,
+                                              size_t dst_stride, bool swap_red_blue) {
     const float x_ratio = static_cast<float>(src_w) / dst_w;
     const float y_ratio = static_cast<float>(src_h) / dst_h;
+    struct HorizontalSample {
+        int x0;
+        int x1;
+        float fraction;
+    };
+    // The classifier's fixed target width avoids heap allocation, shared state,
+    // and unbounded per-thread caches. Other dimensions retain the original path.
+    std::array<HorizontalSample, 224> horizontal{};
+    const bool use_precomputed = dst_w == static_cast<int>(horizontal.size());
+    if (use_precomputed) {
+        for (int dx = 0; dx < dst_w; ++dx) {
+            const float fx = std::clamp((dx + 0.5f) * x_ratio - 0.5f, 0.0f, static_cast<float>(src_w - 1));
+            const int sx   = static_cast<int>(fx);
+            const float fraction = fx - sx;
+            horizontal[dx] = {std::max(0, std::min(sx, src_w - 1)), std::min(sx + 1, src_w - 1), fraction};
+        }
+    }
 
     for (int dy = 0; dy < dst_h; dy++) {
         float fy     = std::clamp((dy + 0.5f) * y_ratio - 0.5f, 0.0f, static_cast<float>(src_h - 1));
@@ -140,26 +168,55 @@ void CpuCropResizeNode::BilinearResize(const uint8_t* src, int src_w, int src_h,
         int sy1      = std::min(sy + 1, src_h - 1);
 
         for (int dx = 0; dx < dst_w; dx++) {
-            float fx     = std::clamp((dx + 0.5f) * x_ratio - 0.5f, 0.0f, static_cast<float>(src_w - 1));
-            int sx       = static_cast<int>(fx);
-            float frac_x = fx - sx;
-            sx           = std::max(0, std::min(sx, src_w - 1));
-            int sx1      = std::min(sx + 1, src_w - 1);
+            int sx, sx1;
+            float frac_x;
+            if (use_precomputed) {
+                const auto& sample = horizontal[dx];
+                sx                 = sample.x0;
+                sx1                = sample.x1;
+                frac_x             = sample.fraction;
+            } else {
+                float fx = std::clamp((dx + 0.5f) * x_ratio - 0.5f, 0.0f, static_cast<float>(src_w - 1));
+                sx       = static_cast<int>(fx);
+                frac_x   = fx - sx;
+                sx       = std::max(0, std::min(sx, src_w - 1));
+                sx1      = std::min(sx + 1, src_w - 1);
+            }
 
             for (int c = 0; c < channels; c++) {
-                float v00 = src[(sy * src_w + sx) * channels + c];
-                float v01 = src[(sy * src_w + sx1) * channels + c];
-                float v10 = src[(sy1 * src_w + sx) * channels + c];
-                float v11 = src[(sy1 * src_w + sx1) * channels + c];
+                const int channel = swap_red_blue ? 2 - c : c;
+                float v00         = src[static_cast<size_t>(sy) * src_stride + sx * channels + channel];
+                float v01         = src[static_cast<size_t>(sy) * src_stride + sx1 * channels + channel];
+                float v10         = src[static_cast<size_t>(sy1) * src_stride + sx * channels + channel];
+                float v11         = src[static_cast<size_t>(sy1) * src_stride + sx1 * channels + channel];
 
                 float val = v00 * (1 - frac_x) * (1 - frac_y) + v01 * frac_x * (1 - frac_y) +
                             v10 * (1 - frac_x) * frac_y + v11 * frac_x * frac_y;
 
-                dst[(dy * dst_w + dx) * channels + c] =
+                dst[static_cast<size_t>(dy) * dst_stride + dx * channels + c] =
                     static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, val + 0.5f)));
             }
         }
     }
+}
+
+void CpuCropResizeNode::ResizeCropOnCpu(const uint8_t* source, int source_width, const Rect& crop,
+                                        const Rect& region, uint8_t* output, bool swap_red_blue) const {
+    const size_t output_stride = static_cast<size_t>(dst_width) * 3;
+    if (region.width != dst_width || region.height != dst_height) {
+        const uint8_t padding = color.empty() ? 114 : static_cast<uint8_t>(color.front());
+        std::memset(output, padding, static_cast<size_t>(dst_height) * output_stride);
+    }
+    if (region.empty())
+        return;
+
+    const size_t source_stride = static_cast<size_t>(source_width) * 3;
+    const auto* pixels =
+        source + static_cast<size_t>(crop.y) * source_stride + static_cast<size_t>(crop.x) * 3;
+    auto* destination =
+        output + static_cast<size_t>(region.y) * output_stride + static_cast<size_t>(region.x) * 3;
+    BilinearResizeStrided(pixels, crop.width, crop.height, 3, source_stride, destination, region.width,
+                          region.height, output_stride, swap_red_blue);
 }
 
 Status CpuCropResizeNode::Forward(std::vector<std::shared_ptr<Blob>>& image_blobs,
@@ -210,51 +267,22 @@ Status CpuCropResizeNode::Forward(std::vector<std::shared_ptr<Blob>>& image_blob
             int rw = calculated_rects.at(4 * j + 2);
             int rh = calculated_rects.at(4 * j + 3);
 
-            // Extract crop from source
-            std::vector<uint8_t> crop(rw * rh * channels);
-            for (int y = 0; y < rh; y++) {
-                std::memcpy(crop.data() + y * rw * channels, src_data + ((ry + y) * src_w + rx) * channels,
-                            rw * channels);
-            }
-
-            // Resize crop to destination
-            uint8_t* dst_ptr = top_data + processed * single_size;
-
-            if (gravity == 0) {
-                BilinearResize(crop.data(), rw, rh, channels, dst_ptr, dst_width, dst_height);
-            } else {
-                // Letterbox: keep aspect ratio
-                float scale =
-                    std::min(static_cast<float>(dst_width) / rw, static_cast<float>(dst_height) / rh);
-                int new_w = static_cast<int>(rw * scale);
-                int new_h = static_cast<int>(rh * scale);
-
-                uint8_t pad_val = color.empty() ? 114 : static_cast<uint8_t>(color.at(0));
-                std::memset(dst_ptr, pad_val, single_size);
-
-                std::vector<uint8_t> tmp(new_w * new_h * channels);
-                BilinearResize(crop.data(), rw, rh, channels, tmp.data(), new_w, new_h);
-
-                int pad_x = (gravity == 1) ? (dst_width - new_w) / 2 : 0;
-                int pad_y = (gravity == 1) ? (dst_height - new_h) / 2 : 0;
-
-                for (int y = 0; y < new_h; y++) {
-                    std::memcpy(dst_ptr + ((pad_y + y) * dst_width + pad_x) * channels,
-                                tmp.data() + y * new_w * channels, new_w * channels);
-                }
-            }
+            if (rw <= 0 || rh <= 0 || rx < 0 || ry < 0 || rx > src_w - rw || ry > src_h - rh)
+                return Status(COSMO_NN_ERR_INVALID_INPUT, "crop region is outside the image");
+            const auto region = CalculateResizeRegion(rw, rh, dst_width, dst_height, gravity);
+            ResizeCropOnCpu(src_data, src_w, {rx, ry, rw, rh}, region, top_data + processed * single_size);
             processed++;
         }
     }
 
     timer.Stop();
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
 Status CpuCropResizeNode::Forward(std::vector<std::shared_ptr<Blob>>& /*bottom_blobs*/,
                                   std::vector<std::shared_ptr<Blob>>& /*top_blobs*/) {
     // Two-input version not used via this overload
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
 }  // namespace cosmo::nn

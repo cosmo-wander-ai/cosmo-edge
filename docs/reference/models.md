@@ -26,6 +26,17 @@ next:
 
 RKNN 构建复用 `aiboxresource_x86` 的基础模板，再叠加目标资源。RK3576 使用 `aiboxresource_rknn`；RV1126B 依据平台 profile 与 artifact manifest 在 `output/platform-artifacts/rv1126b/resource-overlay` 生成覆盖资源。基础模板、目标 overlay 与模型目录共同决定随包内容，实际资源以对应安装包清单为准。
 
+### RK3588
+
+模型转换选择 `config/rknn/platforms/rk3588.json`。Open 使用为 RK3588 生成的明文 `model.rknn`，Protected 使用匹配的加密模型和设备授权。转换命令见[模型移植教程](../tutorials/05-model-porting/model-porting.md#rockchip-rknn-路径-共享后端、目标专用产物)。
+
+更新应用且设备已有匹配模型时，选择 `preserve`。首次部署要随包提供模型时，选择 `include` 并准备以下两种输入之一。RK3588 的平台配置没有默认示例模型清单。
+
+- **目标模型清单。** 用 `COSMO_RKNN_ARTIFACT_MANIFEST` 指定 `chip` 为 `rk3588` 的清单。模型来源、规格、转换产物和许可证都需有可校验的文件记录。构建器结合 `aiboxresource_rknn` 共享模板生成 `output/platform-artifacts/rk3588/resource-overlay`。
+- **已校验的资源覆盖目录。** 复用上述目录及其中的 `resource-manifest.json`、`model-bundle.json`、模型和许可证。清单引用的原始文件须在容器内的记录路径可读。使用自定义位置时，同时设置 `COSMO_RKNN_RESOURCE_OVERLAY_DIR` 和指向其 `models/` 的 `COSMO_RKNN_MODELS_DIR`，并取消 `COSMO_RKNN_ARTIFACT_MANIFEST` 设置。打包时会再次校验覆盖目录。
+
+两种方式的镜像、挂载和取包步骤见 [RK3588 构建指南](../guide/build.md#rk3588)。
+
 ## 模型模板
 
 模型模板位于：
@@ -46,6 +57,14 @@ data/resource/*/model_template
 - 文字识别：`ocr`
 
 > 完整清单以各 `data/resource/aiboxresource_*/model_template/` 目录下的实际文件为准。
+
+## YOLO26 人体多属性模型
+
+使用 `model_type: "yolo26_person_attributes"` 并将检测标签配置为 `person`（ID `0`）。模型输出形状为 `[B, N, 6 + K]`。每行依次是 `x1, y1, x2, y2, person_score, class_id` 和 `K` 个独立属性分数。属性分数使用 `[0, 1]` 范围。
+
+在模型包的 `config.json` 顶层用 `attributes` 声明属性列的顺序。例如，抽烟、睡岗、跌倒、攀爬四列写成 `"attributes": ["smoking", "sleep", "fall", "climbing"]`，输出最后一维为 `10`。属性 ID 必须互不重复，以 ASCII 字母或数字开头，后续可用字母、数字、连字符和下划线。`person` 保留给检测标签。
+
+为兼容已有模型，省略 `attributes` 时宽度 `10` 沿用 `smoking, sleep, fall, normal`，宽度 `13` 沿用 `smoking, sleep, fall, phone_call, phone_use, climbing, normal`。新模型请显式声明顺序，尤其是沿用相同输出宽度时。任务中的类别筛选按声明的属性 ID 配置独立阈值，人体检测阈值在检测节点设置。
 
 ## 车牌 OCR 模型包
 

@@ -17,6 +17,7 @@
 #include "platform/NetCardOpInternal.h"
 #include "platform/NetworkManagerConfig.h"
 #include "platform/PlatformConstants.h"
+#include "platform/WifiPlatform.h"
 #include "util/Exec.h"
 #include "util/FileUtil.h"
 #include "util/Log.h"
@@ -30,6 +31,28 @@ bool ModifyNetCfg(const NetCardInfo& main, const NetCardInfo& sub);
 namespace internal = cosmo::platform::internal;
 
 #ifdef COSMO_NN_USE_RKNN_BACKEND
+namespace {
+    bool NetworkManagerDns(const std::vector<std::string>& servers, std::string& dns) {
+        for (const auto& server : servers) {
+            if (!internal::IsValidIpAddress(server))
+                return false;
+            if (!dns.empty())
+                dns += ",";
+            dns += server;
+        }
+        return true;
+    }
+}  // namespace
+
+bool ApplyActiveNetworkManagerDns(const std::vector<std::string>& dns_servers) {
+    std::string dns;
+    if (!NetworkManagerDns(dns_servers, dns))
+        return false;
+    internal::NetworkManagerConfig manager(
+        [](const auto& argv, auto& out) { return cosmo::util::Exec(argv, out); });
+    return manager.SetActiveDns(kNetworkMainEthName, dns);
+}
+
 bool internal::ApplyNetworkManagerCard(const NetCardInfo& info) {
     if (!internal::IsValidNetworkName(info.eth_name) || (info.dhcp != 0 && info.dhcp != 1) ||
         (!info.gateway.empty() && !internal::IsValidIpAddress(info.gateway))) {
@@ -152,14 +175,9 @@ int DoNetCards(const NetCardInfo& main, const NetCardInfo& sub) {
 void DnsEffect(const std::vector<std::string>& dns_servers) {
 #ifdef COSMO_NN_USE_RKNN_BACKEND
     std::string dns;
-    for (const auto& server : dns_servers) {
-        if (!internal::IsValidIpAddress(server)) {
-            LOG_WARN("{}", "Invalid NetworkManager DNS address");
-            return;
-        }
-        if (!dns.empty())
-            dns += ",";
-        dns += server;
+    if (!NetworkManagerDns(dns_servers, dns)) {
+        LOG_WARN("{}", "Invalid NetworkManager DNS address");
+        return;
     }
     internal::NetworkManagerConfig manager(
         [](const auto& argv, auto& out) { return cosmo::util::Exec(argv, out); });
@@ -324,6 +342,12 @@ bool GetNetProtoShellFile(const std::string& eth_name) {
         [](const auto& argv, auto& out) { return cosmo::util::Exec(argv, out); });
     return manager.IsDhcp(eth_name);
 #else
+    if (HasWirelessInterface()) {
+        const auto index = if_nametoindex(eth_name.c_str());
+        if (index && std::filesystem::exists("/run/systemd/netif/leases/" + std::to_string(index))) {
+            return true;
+        }
+    }
     std::ifstream file(kDhclientLeases);
     if (file.is_open()) {
         std::string line;

@@ -61,12 +61,13 @@ CosmoEdge 不只是模型推理服务：它提供从模型导入、可视化编�
 
 ## 选择平台
 
-CosmoEdge 提供统一的引擎架构与编排体验，但每次构建只选择一个推理后端，并使用面向目标平台生成的模型产物。下表区分 v1.2.0 的包范围与本轮设备验证范围。
+每次构建选择一个推理后端，使用为目标芯片生成的模型。下表列出 v1.2.0 的公开包、当前源码支持的构建路径，以及各平台的设备实测记录。
 
 | 平台 | 状态 | 运行时 / 模型产物 | 当前范围与证据 |
 | --- | --- | --- | --- |
 | Sophon BM1688 | v1.2 Open 包；已检查设备安装、升级与回滚 | BMRT / `.nn` | 候选包绑定的设备结果见 1.2 发布清单；原有 VLM 与工作负载测量见 [v1.1 历史报告](docs/benchmarks/scenario-bench/v1.1/README.zh-CN.md) |
 | Rockchip RK3576 / RV1126B | 各自的 v1.2 Open 包已构建并审计 | RKNN / 目标平台专用 `.rknn`；RK3576 使用 RKLLM | 本轮未做设备实测；RV1126B 不声明 VLM 支持 |
+| Rockchip RK3588 | 当前源码已适配，可[构建 Open 或 Protected 包](docs/guide/build.md#rk3588) | aarch64，RKNN 推理，MPP/RGA 媒体后端，RK3588 专用模型 | 已有特定设备的[视频分析实测报告](docs/benchmarks/scenario-bench/rk3588/README.zh-CN.md) |
 | Sophon CV186X | v1.2 Open 包已构建并审计 | BMRT / 目标芯片专用 `.nn` | 本轮未做 CV186X 设备实测 |
 | x86 Linux / Windows；Apple Silicon macOS | x86 Docker 开发路径；macOS Preview | ONNX Runtime / `.onnx` | 宿主验证结果见 1.2 发布清单；macOS 使用 amd64 仿真，不代表原生 arm64 性能 |
 | Sophon BM1684X | 规划中 | — | 不属于当前发布范围 |
@@ -165,7 +166,9 @@ Windows x86_64 / PowerShell：
 
 ### 为 Rockchip 构建
 
-在 **Linux x86_64 宿主机的 Bash** 中先拉取共享构建镜像：
+RK3588 使用专用的 glibc 2.31 构建镜像和目标设备的 ABI sysroot。请从 [RK3588 源码构建](docs/guide/build.md#rk3588)选择应用更新或首次带模型部署。
+
+RK3576 和 RV1126B 在 **Linux x86_64 宿主机的 Bash** 中先拉取共享构建镜像。
 
 ```bash
 ./scripts/docker-compose.sh -f docker-compose.rockchip.yml pull cosmo-rockchip-package
@@ -192,11 +195,11 @@ COSMO_TARGET_CHIP=rv1126b ./scripts/docker-compose.sh \
 产物：`build_output/rv1126b/`。默认 `include` 按平台清单自动生成并验证模型 overlay，
 无需手动准备；默认社区示例模型的许可证和用途限制见[构建指南](docs/guide/build.md#rv1126b)。
 
-共享镜像按芯片选择隔离的 MPP/RGA 配置；RKLLM v1.3.0 仅进入 RK3576 包。两个目标均输出
+这两个 Open 包各自使用匹配芯片的 MPP/RGA 配置，其中 RK3576 另带 RKLLM v1.3.0。两者均输出
 芯片标记、媒体运行时标记和校验和。按[构建指南](docs/guide/build.md#rockchip-构建产物)
 核验后，使用[统一安装入口](docs/guide/deployment.md#ssh-安装路径)部署。
 
-受控 Protected 构建支持 BM1688、CV186X 和 RK3576，RV1126B 当前不支持；命令和前提见
+受控 Protected 构建支持 BM1688、CV186X、RK3576 和 RK3588，命令和前提见
 [高级构建选项](docs/guide/build.md#高级构建选项)。CV186X 的身份核对和首次检测见
 [CV186X 快速开始](docs/guide/cv186x-quick-start.md)；RKNN 模型与设备边界见
 [RK3576 集成指南](docs/guide/rk3576-rknn-development.md)。
@@ -287,6 +290,12 @@ v1.1 报告覆盖 BM1688、CV186X、RK3576 与 RV1126B。报告包含人员检�
 
 </details>
 
+### RK3588 历史设备实测
+
+在一台运行 Ubuntu 20.04.6 LTS 的 RK3588 设备上，单路测试记录了人员检测、区域事件与告警图片、原始和带框预览，以及事件录像。
+
+另一次 48 小时观测使用 15 路本地循环 1080p24 H.264 视频，每路同时运行人员检测和未佩戴安全帽分析，每项任务目标 5 FPS。图像处理使用 CPU 回退，告警低频触发，录像和 HTTP 推送关闭。5760 个完整窗口均通过，**观测完成，完整验收待复核**。[RK3588 历史实测报告](docs/benchmarks/scenario-bench/rk3588/README.zh-CN.md)
+
 ## 架构
 
 ```text
@@ -303,7 +312,7 @@ v1.1 报告覆盖 BM1688、CV186X、RK3576 与 RV1126B。报告包含人员检�
 | 推理与媒体后端接口                                               |
 +--------------------+----------------------+----------------------+
 | Sophon BMRT/VPU    | RKNN + MPP/RGA       | ONNX Runtime/FFmpeg  |
-| BM1688；CV186X     | RK3576               | x86 Linux / Windows  |
+| BM1688 / CV186X    | RK3576/RK3588/RV1126B| x86 Linux / Windows  |
 +--------------------+----------------------+----------------------+
 ```
 
@@ -321,7 +330,7 @@ v1.1 报告覆盖 BM1688、CV186X、RK3576 与 RV1126B。报告包含人员检�
 | [智能体辅助二次开发](docs/development/agent-assisted-development.md) | 委托二开任务并获得可核验结果 |
 | [配套工程](docs/guide/companion-projects.md) | Training Skill、Connect / MCP 的使用条件与独立版本 |
 | [更新记录](CHANGELOG.md) | 正式发布历史与主干待发布变化 |
-| [构建指南](https://www.cosmowander.ai/zh/docs/guide/build) | x86、Sophon 与 RK3576 构建、打包路径 |
+| [构建指南](https://www.cosmowander.ai/zh/docs/guide/build) | x86、Sophon 与 Rockchip 构建、打包路径 |
 | [API 概览](https://www.cosmowander.ai/zh/docs/reference/api) | REST、WebSocket、MQTT 与 webhook 集成 |
 
 认证设备提供预配置加速、经过验证的商业模型包和专属部署支持，但不解锁另一套软件功能。中国大陆可通过[淘宝购买认证设备](https://item.taobao.com/item.htm?id=1066672051450)；其他地区或项目部署支持请联系 <hello@cosmowander.ai>。
@@ -330,7 +339,7 @@ v1.1 报告覆盖 BM1688、CV186X、RK3576 与 RV1126B。报告包含人员检�
 
 中国大陆用户遇到代码访问、安装、使用、版本获取或设备适配问题，可提交到 [Gitee Issues](https://gitee.com/cosmo-wander-ai/cosmo-edge/issues)；[GitHub Discussions](https://github.com/cosmo-wander-ai/cosmo-edge/discussions) 是 v1.2 官方、可检索的英文问答与社区支持渠道，通用可复现缺陷可提交到 [GitHub Issues](https://github.com/cosmo-wander-ai/cosmo-edge/issues)。代码变更与 Pull Request 仍统一在 GitHub 处理；安全问题请按 [SECURITY.md](SECURITY.md) 私密报告。本次发布不运营 Discord。
 
-中文实时交流可扫描[本页底部的二维码](#微信开发者交流群)，加入 CosmoEdge 微信开发者交流 4 群；微信群用于开发者交流，群内形成的可复现问题和可复用结论请继续沉淀到 GitHub Discussions 或 Issues。
+中文实时交流可扫描[本页底部的二维码](#微信开发者交流群)，加入 CosmoEdge 微信开发者交流 5 群；微信群用于开发者交流，群内形成的可复现问题和可复用结论请继续沉淀到 GitHub Discussions 或 Issues。
 
 ## FAQ
 
@@ -381,7 +390,7 @@ Turn video AI models into deployable edge applications.
 ## 微信开发者交流群
 
 <p align="center">
-  <img src="docs/assets/community/wechat-group-4-20261106.png" width="430" alt="CosmoEdge 微信开发者交流 4 群二维码（2026 年 11 月 13 日前有效）">
+  <img src="docs/assets/community/wechat-group-5-20261203.png" width="430" alt="CosmoEdge 微信开发者交流 5 群二维码（2026 年 12 月 10 日前有效）">
 </p>
 
-二维码于 **2026 年 11 月 6 日**更新，**7 天内（2026 年 11 月 13 日前）有效**。如二维码失效，请在[微信群公告](https://github.com/cosmo-wander-ai/cosmo-edge/discussions/112)下留言。
+二维码于 **2026 年 12 月 3 日**更新，**7 天内（2026 年 12 月 10 日前）有效**。如二维码失效，请在[微信群公告](https://github.com/cosmo-wander-ai/cosmo-edge/discussions/112)下留言。

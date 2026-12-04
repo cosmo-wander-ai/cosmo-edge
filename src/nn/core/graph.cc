@@ -68,6 +68,8 @@ Status Graph::Init(CombinedModelInfo& info, const std::string& model_path, Devic
 
     if (!tokenizer_path.empty())
         shared_resource->tokenizer_path = tokenizer_path;
+    shared_resource->rknn_rga_binding_allowed =
+        info.models.size() == 1 && info.models.front().input_node_infos.size() == 1;
 
     RETURN_ON_FAIL(MakeUp(info));
 
@@ -209,7 +211,7 @@ Status Graph::BuildPreprocessChain(ModelInfo& model, size_t input_idx,
                                      prev_output_names, prev_output_shapes, used_prev_outputs,
                                      matched_blob)) {
             preprocess_output_blobs.push_back(matched_blob);
-            return COSMO_NN_OK;
+            return Status{COSMO_NN_OK};
         }
     }
 
@@ -228,7 +230,7 @@ Status Graph::BuildPreprocessChain(ModelInfo& model, size_t input_idx,
             return Status(COSMO_NN_ERR_NODE_CREATE,
                           "IdentityNode created but has no top blobs for input: " + input_name);
         }
-        return COSMO_NN_OK;
+        return Status{COSMO_NN_OK};
     }
 
     bool first_calculate_node  = true;
@@ -283,7 +285,7 @@ Status Graph::BuildPreprocessChain(ModelInfo& model, size_t input_idx,
                       "Preprocess node created but has no top blobs for input: " + input_name);
     }
 
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
 // ---------------------------------------------------------------------------
@@ -405,6 +407,7 @@ Status Graph::WireNetNode(const ModelInfo& model, const std::vector<std::string>
     net_ptr->SetNetworkInputNames(actual_input_names);
     net_ptr->SetNetworkOutputNames(actual_output_names);
     net_ptr->SetInputContract(model.input_contract);
+    net_ptr->SetInputSizes(model.input_sizes, model.selected_input_size);
 
     // Insert copy nodes right before net_node (after all preprocess nodes)
     std::move(new_copy_nodes.begin(), new_copy_nodes.end(), std::back_inserter(nodes));
@@ -416,7 +419,8 @@ Status Graph::WireNetNode(const ModelInfo& model, const std::vector<std::string>
     bool has_host_post =
         std::any_of(output_node_infos.begin(), output_node_infos.end(), [](const OutputNodeInfo& o) {
             return o.op && (o.op->name == "yolov8_postprocess" || o.op->name == "yolo_postprocess" ||
-                            o.op->name == "yolo_e2e_postprocess");
+                            o.op->name == "yolo_e2e_postprocess" ||
+                            o.op->name == "yolo26_person_attributes_postprocess");
         });
 
     bool is_host_memory_device = UsesHostMemory(device_type_);
@@ -463,7 +467,7 @@ Status Graph::WireNetNode(const ModelInfo& model, const std::vector<std::string>
         }
     }
 
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
 // ---------------------------------------------------------------------------
@@ -476,7 +480,7 @@ Status Graph::BuildPostprocessChain(const ModelInfo& model,
 
     if (std::all_of(output_node_infos.begin(), output_node_infos.end(),
                     [](const OutputNodeInfo& info) { return !info.op; }))
-        return COSMO_NN_OK;
+        return Status{COSMO_NN_OK};
 
     // Postprocess nodes should only use current model's outputs, not all previous models' outputs
     std::vector<std::string> postprocess_input_blobs = current_model_output_blobs;
@@ -502,7 +506,7 @@ Status Graph::BuildPostprocessChain(const ModelInfo& model,
         output_blob_names = postprocess_input_blobs;  // Update global output_blob_names for next model
     }
 
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
 Status Graph::MakeUp(CombinedModelInfo& info) {
@@ -574,7 +578,7 @@ Status Graph::MakeUp(CombinedModelInfo& info) {
 Status Graph::AddCombinedModelNode(const CombinedModelInfo& info) {
     auto model_count = info.models.size();
     if (model_count < 2)
-        return COSMO_NN_OK;
+        return Status{COSMO_NN_OK};
 
     if (info.reduce == "concat") {
         int count   = NodeTypeUtils::TypedNodeCount(nodes, NODE_CONCAT);
@@ -604,7 +608,7 @@ Status Graph::AddCombinedModelNode(const CombinedModelInfo& info) {
         return Status(COSMO_NN_ERR_UNSUPPORT_NET, "invalid reduce type");
     }
 
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
 Status Graph::LoadWeight(const std::string& model_path) {
@@ -673,7 +677,7 @@ Status Graph::LoadWeight(const std::string& model_path) {
                 return attach_status;
             }
         }
-        return COSMO_NN_OK;
+        return Status{COSMO_NN_OK};
     }
 
     // A protected CEMC decision is handled above and every failure returns.
@@ -786,7 +790,7 @@ Status Graph::LoadWeight(const std::string& model_path) {
                 return attach_status;
             }
         }
-        return COSMO_NN_OK;
+        return Status{COSMO_NN_OK};
     }
     if (selected_action != ModelLoadAction::kNativeRawRknn)
         return Status(COSMO_NN_ERR_LOAD_MODEL, "RKNN model loader action is not available");
@@ -915,7 +919,7 @@ Status Graph::LoadWeight(const std::string& model_path) {
         RETURN_ON_FAIL(net_ptr->LoadWeight(model_data.get(), static_cast<size_t>(model_size)));
     }
 
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 #else
     // Sophon: .nn model file has a header wrapping one or more bmodel segments.
     std::array<char, kPlainNnHeaderSize> header_data{};
@@ -988,7 +992,7 @@ Status Graph::LoadWeight(const std::string& model_path) {
     }
 
     stream.close();
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 #endif
 }
 
@@ -1050,7 +1054,7 @@ Status Graph::InferTopDesc() {
 
         node_idx++;
     }
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
 void Graph::AddInputNodeIfNecessary(Node* node) {
@@ -1096,6 +1100,79 @@ void Graph::AddNodeTopBlobs(Node* node, int top_blob_count) {
 Status Graph::Forward(std::initializer_list<std::vector<std::shared_ptr<Blob>>> params) {
     std::vector<std::vector<std::shared_ptr<Blob>>> params_(params);
     return Forward(params_);
+}
+
+bool Graph::NeedsImageAuxiliary() const {
+    return std::any_of(nodes.begin(), nodes.end(), [](const auto& node) {
+        return node->first_calculate_node && !NodeTypeUtils::IsInputNode(node.get()) &&
+               node->GetBottomCount() > 1;
+    });
+}
+
+const Resize* Graph::GetRknnOutputResize() const {
+    if (device_type_ != DEVICE_RKNN || model_infos_.empty())
+        return nullptr;
+    const Resize* resize = nullptr;
+    for (const auto& model : model_infos_) {
+        if (model.input_node_infos.empty() || model.input_node_infos.front().ops.empty())
+            return nullptr;
+        const auto* op = dynamic_cast<const Resize*>(model.input_node_infos.front().ops.front().get());
+        if (!op || op->dsize.size() < 2 ||
+            (resize && (op->dsize != resize->dsize || op->gravity != resize->gravity)))
+            return nullptr;
+        resize = op;
+    }
+    return resize;
+}
+
+Status Graph::ForwardImageInputs(std::initializer_list<std::vector<std::shared_ptr<Blob>>> params) {
+    if (params.size() == 0 || params.size() > 2)
+        return Forward(params);
+    const auto& images    = *params.begin();
+    const auto* auxiliary = params.size() == 2 ? params.begin() + 1 : nullptr;
+    // Some classification callers already supply two distinct image groups.
+    if (auxiliary &&
+        (auxiliary->empty() || !auxiliary->front() || auxiliary->front()->GetBlobDesc().dims.size() != 2))
+        return Forward(params);
+
+    std::vector<NodeType> input_types;
+    for (const auto& node : nodes) {
+        if (!node->first_calculate_node || NodeTypeUtils::IsInputNode(node.get()))
+            continue;
+        const auto type = node->GetNodeType();
+        if (type != NODE_RESIZE && type != NODE_CROP_RESIZE && type != NODE_AFFINE_CROP)
+            return Forward(params);
+        input_types.push_back(type);
+    }
+
+    std::vector<std::shared_ptr<Blob>> full_images;
+    if (auxiliary && std::find(input_types.begin(), input_types.end(), NODE_RESIZE) != input_types.end()) {
+        if (auxiliary->size() != images.size())
+            return Status(COSMO_NN_ERR_INVALID_INPUT, "Image and region group counts differ");
+        for (size_t index = 0; index < images.size(); ++index) {
+            const auto& regions = auxiliary->at(index);
+            if (!regions || regions->GetBlobDesc().dims.size() != 2 || regions->GetBlobDesc().dims[0] < 0)
+                return Status(COSMO_NN_ERR_INVALID_INPUT, "Invalid region group");
+            const auto count = static_cast<size_t>(regions->GetBlobDesc().dims[0]);
+            if (count > static_cast<size_t>(max_batch_size) - full_images.size())
+                return Status(COSMO_NN_ERR_INVALID_INPUT, "Image batch is too large");
+            // An image-only branch returns one result for each requested ROI.
+            full_images.insert(full_images.end(), count, images[index]);
+        }
+    }
+
+    std::vector<std::vector<std::shared_ptr<Blob>>> inputs;
+    for (const auto type : input_types) {
+        if (type == NODE_RESIZE) {
+            inputs.push_back(auxiliary ? full_images : images);
+        } else {
+            if (!auxiliary)
+                return Status(COSMO_NN_ERR_INVALID_INPUT, "Crop input requires its region group");
+            inputs.push_back(images);
+            inputs.push_back(*auxiliary);
+        }
+    }
+    return Forward(inputs);
 }
 
 Status Graph::Forward(std::vector<std::vector<std::shared_ptr<Blob>>>& params_) {
@@ -1170,7 +1247,7 @@ Status Graph::Forward(std::vector<std::vector<std::shared_ptr<Blob>>>& params_) 
             profiler->ReportNodeTime(node->GetNodeName().c_str(), node->GetInferTime() / 1000);
     }
 
-    return COSMO_NN_OK;
+    return Status{COSMO_NN_OK};
 }
 
 std::vector<std::shared_ptr<Blob>> Graph::Output() {

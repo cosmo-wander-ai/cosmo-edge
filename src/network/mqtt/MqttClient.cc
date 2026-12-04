@@ -1,9 +1,7 @@
-// CMvMQTTClient class method implementations.
-// Paho C callbacks   → MvMQTTClientCallback.cc
-// Utility functions  → MvMQTTClientUtil.cc
-// Shared declarations → MqttClientInternal.h
-
-#include <vector>
+// MQTT transport and synchronous business-acknowledgment API.
+#include <limits>
+#include <list>
+#include <optional>
 
 #include "network/mqtt/MqttClientInternal.h"
 #include "nlohmann/json.hpp"
@@ -11,86 +9,113 @@
 using nlohmann::json;
 
 namespace cosmo::network::mqtt {
+namespace {
+    using namespace std::chrono_literals;
+    // Paho's synchronous SUBACK/UNSUBACK command timeout was ten seconds.
+    constexpr auto kCommandTimeout = 10s;
+
+    struct CommandReply {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::optional<int> result;
+
+        void Complete(int code) {
+            std::lock_guard<std::mutex> lock(mutex);
+            result = code;
+            changed.notify_one();
+        }
+        bool Done() {
+            std::lock_guard<std::mutex> lock(mutex);
+            return result.has_value();
+        }
+    };
+}  // namespace
+
+struct CMvMQTTClient::Transport {
+    MQTTAsync handle{nullptr};
+    // A timed-out command can still receive a Paho callback. Its context lives until completion or destroy.
+    std::list<CommandReply> replies;
+
+    ~Transport() {
+        if (handle)
+            MQTTAsync_destroy(&handle);
+    }
+
+    template <typename Options, typename Submit>
+    int Run(Options& options, std::chrono::milliseconds timeout, Submit submit) {
+        replies.remove_if([](CommandReply& reply) { return reply.Done(); });
+        auto reply        = replies.emplace(replies.end());
+        options.context   = &*reply;
+        options.onSuccess = [](void* context, MQTTAsync_successData*) {
+            static_cast<CommandReply*>(context)->Complete(MQTTASYNC_SUCCESS);
+        };
+        options.onFailure = [](void* context, MQTTAsync_failureData* data) {
+            static_cast<CommandReply*>(context)->Complete(data && data->code ? data->code
+                                                                             : MQTTASYNC_FAILURE);
+        };
+        int result = submit(&options);
+        if (result == MQTTASYNC_SUCCESS) {
+            std::unique_lock<std::mutex> lock(reply->mutex);
+            if (!reply->changed.wait_for(lock, timeout, [&] { return reply->result.has_value(); }))
+                return MQTTASYNC_FAILURE;
+            result = *reply->result;
+        }
+        replies.erase(reply);
+        return result;
+    }
+};
 
 CMvMQTTClient::CMvMQTTClient(const std::string& sync_prefix) : sync_prefix_(sync_prefix) {}
 
 CMvMQTTClient::~CMvMQTTClient() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (MQTTClient_isConnected(mqtt_handle_)) {
-        LOG_INFO("{}", "[create] MQTTClient is still connected in destructor");
-        MQTTClient_disconnect(mqtt_handle_, 0);
+    MQTTClientDestroy();
+    {
+        std::lock_guard<std::mutex> lock(receive_mutex_);
+        terminating_ = true;
     }
-    MQTTClient_destroy(&mqtt_handle_);
-    user_context_    = nullptr;
-    on_message_      = nullptr;
-    on_reconnect_    = nullptr;
-    on_connect_lost_ = nullptr;
+    receive_cv_.notify_all();
+    if (receiver_.joinable())
+        receiver_.join();
 }
 
 int CMvMQTTClient::MQTTClientCreate(const MqttConnectOptions& opts) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(handle_mutex_);
+    CloseLocked(0);
+    int result = ValidateConnectParams(opts);
+    if (result != MQTTASYNC_SUCCESS)
+        return result;
 
-    // Disconnect if still connected
-    if (MQTTClient_isConnected(mqtt_handle_)) {
-        LOG_WARN("{}", "[create] MQTTClient is still connected when ready to create");
-        MQTTClient_disconnect(mqtt_handle_, 0);
+    MqttConnectOptions credentials      = opts;
+    MQTTAsync_connectOptions connection = MQTTAsync_connectOptions_initializer;
+    MQTTAsync_SSLOptions tls            = MQTTAsync_SSLOptions_initializer;
+    connection.ssl                      = &tls;
+    connection.maxInflight              = 10;
+    if (!InitConnectOptions(credentials, connection))
+        return MQTTASYNC_FAILURE;
+
+    if (!receiver_.joinable())
+        receiver_ = std::thread(&CMvMQTTClient::ReceiveLoop, this);
+    auto next = std::make_unique<Transport>();
+    result    = MQTTAsync_create(&next->handle, opts.server_uri.c_str(), opts.client_id.c_str(),
+                                 MQTTCLIENT_PERSISTENCE_NONE, nullptr);
+    if (result == MQTTASYNC_SUCCESS)
+        result = InstallReceiveCallbacks(next->handle);
+    if (result != MQTTASYNC_SUCCESS)
+        return result;
+
+    transport_ = std::move(next);
+    {
+        std::lock_guard<std::mutex> events(receive_mutex_);
+        receive_enabled_ = true;
     }
-
-    // Destroy existing handle if present
-    if (mqtt_handle_) {
-        LOG_WARN("[create] MQTTClient handle is still not nullptr: [{}]", mqtt_handle_);
-        MQTTClient_destroy(&mqtt_handle_);
+    result =
+        transport_->Run(connection, std::chrono::seconds(connection.connectTimeout),
+                        [this](auto* options) { return MQTTAsync_connect(transport_->handle, options); });
+    if (result != MQTTASYNC_SUCCESS) {
+        CloseLocked(0);
+        LOG_WARN("MQTT connection failed: {}", result);
     }
-
-    // Validate parameters
-    auto ret = ValidateConnectParams(opts);
-    if (static_cast<int>(MqttErrorCode::kSuccess) != ret) {
-        LOG_ERRO("[create] MQTTClient Validate Connect Params failed, error code: [{}]", ret);
-        return ret;
-    }
-
-    // Keep the strings referenced by Paho connection options alive.
-    connect_opts_ = opts;
-
-    do {
-        ret = MQTTClient_create(&mqtt_handle_, opts.server_uri.c_str(), opts.client_id.c_str(),
-                                MQTTCLIENT_PERSISTENCE_NONE, nullptr);
-        if (MQTTCLIENT_SUCCESS != ret) {
-            LOG_ERRO("[create] MQTTClient_create failed, return code: [{}]", ret);
-            break;
-        }
-        LOG_INFO("[create] MQTTClient handle create success, handle: [{}], this: [{}]", mqtt_handle_,
-                 static_cast<const void*>(this));
-
-        ret = MQTTClient_setCallbacks(mqtt_handle_, this, MQTTClient_ConnectionLost_CB,
-                                      MQTTClient_MessageArrived_CB, MQTTClient_DeliveryComplete_CB);
-        if (MQTTCLIENT_SUCCESS != ret) {
-            LOG_ERRO("[create] MQTTClient_setCallbacks failed, return code: [{}]", ret);
-            break;
-        }
-        LOG_INFO("{}", "[create] MQTTClient setCallbacks success");
-
-        // Initialize connection options
-        MQTTClient_connectOptions conn_opts = MQTTClient_connectOptions_initializer;
-        InitConnectOptions(connect_opts_, &conn_opts);
-
-        // reliable=0 makes maxInflightMessages default to 10 instead of 1
-        conn_opts.reliable = 0;
-
-        ret = MQTTClient_connect(mqtt_handle_, &conn_opts);
-        if (MQTTCLIENT_SUCCESS != ret) {
-            LOG_ERRO("[create] MQTTClient_connect failed, Error info: [{}, {}]", ret,
-                     MQTTClient_strerror(ret));
-            break;
-        }
-    } while (false);
-
-    if (ret) {
-        MQTTClient_destroy(&mqtt_handle_);
-    } else {
-        LOG_INFO("{}", "[create] MQTTClient_connect success");
-    }
-    return ret;
+    return result;
 }
 
 int CMvMQTTClient::MQTTClientSetCallbacks(void* user_context, MessageArrivedCallback on_message,
@@ -105,49 +130,23 @@ int CMvMQTTClient::MQTTClientSetCallbacks(void* user_context, MessageArrivedCall
 }
 
 int CMvMQTTClient::MQTTClientSubscribe(const std::string& topic, int qos) {
-    LOG_INFO("[sub] MQTTClient ready to subscribe, topic: [{}], qos: [{}]", topic, qos);
-
-    int ret = MQTTCLIENT_SUCCESS;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (nullptr == mqtt_handle_) {
-            LOG_ERRO("{}", "[sub] MQTTClient handle is nullptr");
-            return static_cast<int>(MqttErrorCode::kClientNotCreated);
-        }
-        ret = MQTTClient_subscribe(mqtt_handle_, topic.c_str(), qos);
-    }
-
-    if (MQTTCLIENT_SUCCESS != ret) {
-        LOG_ERRO("[sub] MQTTClient_subscribe failed, topic: [{}], qos: [{}], Error: [{}, {}]", topic, qos,
-                 ret, MQTTClient_strerror(ret));
-        return ret;
-    }
-    LOG_INFO("[sub] MQTTClient subscribe success, topic: [{}], qos: [{}]", topic, qos);
-
-    return ret;
+    std::lock_guard<std::mutex> lock(handle_mutex_);
+    if (!transport_)
+        return static_cast<int>(MqttErrorCode::kClientNotCreated);
+    MQTTAsync_responseOptions options = MQTTAsync_responseOptions_initializer;
+    return transport_->Run(options, kCommandTimeout, [&](auto* reply) {
+        return MQTTAsync_subscribe(transport_->handle, topic.c_str(), qos, reply);
+    });
 }
 
 int CMvMQTTClient::MQTTClientUnSubscribe(const std::string& topic) {
-    LOG_INFO("[unsub] MQTTClient ready to unsubscribe, topic: [{}]", topic);
-
-    int ret = MQTTCLIENT_SUCCESS;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (nullptr == mqtt_handle_) {
-            LOG_ERRO("{}", "[unsub] MQTTClient handle is nullptr");
-            return static_cast<int>(MqttErrorCode::kClientNotCreated);
-        }
-        ret = MQTTClient_unsubscribe(mqtt_handle_, topic.c_str());
-    }
-
-    if (MQTTCLIENT_SUCCESS != ret) {
-        LOG_ERRO("[unsub] MQTTClient_unsubscribe failed, topic: [{}], Error: [{}, {}]", topic, ret,
-                 MQTTClient_strerror(ret));
-        return ret;
-    }
-    LOG_INFO("[unsub] MQTTClient unsubscribe success, topic: [{}]", topic);
-
-    return ret;
+    std::lock_guard<std::mutex> lock(handle_mutex_);
+    if (!transport_)
+        return static_cast<int>(MqttErrorCode::kClientNotCreated);
+    MQTTAsync_responseOptions options = MQTTAsync_responseOptions_initializer;
+    return transport_->Run(options, kCommandTimeout, [&](auto* reply) {
+        return MQTTAsync_unsubscribe(transport_->handle, topic.c_str(), reply);
+    });
 }
 
 std::string CMvMQTTClient::PrepareSyncPublish(const MqttMessage& msg) {
@@ -176,111 +175,108 @@ std::string CMvMQTTClient::PrepareSyncPublish(const MqttMessage& msg) {
 }
 
 int CMvMQTTClient::WaitForAck(const std::string& request_id, int ack_timeout_ms, SyncPubResult* sync_result) {
-    int ret = MQTTCLIENT_SUCCESS;
+    int ret = MQTTASYNC_SUCCESS;
     std::unique_lock<std::mutex> lock(sync_mutex_);
 
-    auto is_acked = [&] {
-        auto it = sync_results_.find(request_id);
-        if (it != sync_results_.end()) {
-            *sync_result = it->second;
-            return (it->second.sync_state & static_cast<int>(SyncPubState::kAcked)) != 0;
-        }
-        return false;
+    auto completed = [&] {
+        const auto it = sync_results_.find(request_id);
+        return it != sync_results_.end() && it->second.sync_state != static_cast<int>(SyncPubState::kSent);
     };
 
     LOG_INFO("[pub] Wait ACK for requestId: [{}]", request_id);
-    if (sync_cv_.wait_for(lock, std::chrono::milliseconds(ack_timeout_ms), is_acked)) {
-        LOG_INFO("[pub] Wait ACK success, requestId: [{}], state: [{}]", request_id, sync_result->sync_state);
+    const bool ready = sync_cv_.wait_for(lock, std::chrono::milliseconds(ack_timeout_ms), completed);
+    auto entry       = sync_results_.find(request_id);
+    if (entry != sync_results_.end()) {
+        *sync_result = std::move(entry->second);
+        sync_results_.erase(entry);
+    }
+    if (ready) {
+        if (sync_result->sync_state == static_cast<int>(SyncPubState::kError))
+            ret = static_cast<int>(MqttErrorCode::kOffline);
     } else {
         LOG_ERRO("[pub] Wait ACK timeout, requestId: [{}]", request_id);
         ret = static_cast<int>(MqttErrorCode::kWaitAckTimeout);
     }
 
-    // Cleanup the pending entry
-    sync_results_.erase(request_id);
     return ret;
 }
 
 int CMvMQTTClient::MQTTClientPublish(const MqttMessage& msg, int ack_timeout_ms, SyncPubResult* sync_result) {
-    LOG_INFO("[pub] MQTTClient ready to publish, topic: [{}]", msg.topic);
-
-    // Register before sending so an immediate business ACK cannot be missed.
-    auto request_id = sync_result && ack_timeout_ms > 0 ? PrepareSyncPublish(msg) : std::string();
-    bool inserted   = !request_id.empty();
-
-    // Perform the publish
-    int ret = MQTTCLIENT_SUCCESS;
+    std::string request_id;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (nullptr == mqtt_handle_) {
-            LOG_ERRO("{}", "[pub] MQTTClient handle is nullptr");
-            ret = static_cast<int>(MqttErrorCode::kClientNotCreated);
-        } else if (!IsConnectedLocked()) {
-            LOG_ERRO("{}", "[pub] MQTTClient is Offline");
-            ret = static_cast<int>(MqttErrorCode::kOffline);
-        } else {
-            MQTTClient_message pubmsg = MQTTClient_message_initializer;
-            // Copy payload into mutable buffer to satisfy Paho C API's void* signature
-            // without const_cast. Copy cost is negligible vs. network I/O.
-            std::vector<char> payload_buf(msg.payload.begin(), msg.payload.end());
-            pubmsg.payload    = payload_buf.data();
-            pubmsg.payloadlen = static_cast<int>(payload_buf.size());
-            pubmsg.qos        = msg.qos;
-
-            MQTTClient_deliveryToken dt;
-            ret = MQTTClient_publishMessage(mqtt_handle_, msg.topic.c_str(), &pubmsg, &dt);
-            if (MQTTCLIENT_SUCCESS != ret) {
-                LOG_ERRO("[pub] MQTTClient_publishMessage failed, topic: [{}], qos: [{}], Error: [{}, {}]",
-                         msg.topic, pubmsg.qos, ret, MQTTClient_strerror(ret));
-            } else {
-                LOG_INFO("[pub] MQTTClient publish success, topic: [{}], qos: [{}], token: [{}]", msg.topic,
-                         pubmsg.qos, dt);
+        std::lock_guard<std::mutex> lock(handle_mutex_);
+        if (!transport_)
+            return static_cast<int>(MqttErrorCode::kClientNotCreated);
+        if (!IsConnectedLocked())
+            return static_cast<int>(MqttErrorCode::kOffline);
+        if (msg.payload.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+            return MQTTASYNC_FAILURE;
+        if (sync_result && ack_timeout_ms > 0)
+            request_id = PrepareSyncPublish(msg);
+        // MQTTAsync copies the outgoing bytes into its command. A QoS acknowledgment does not
+        // satisfy the business-level wait, which is resolved only by the incoming correlated message.
+        const int result =
+            MQTTAsync_send(transport_->handle, msg.topic.c_str(), static_cast<int>(msg.payload.size()),
+                           msg.payload.data(), msg.qos, 0, nullptr);
+        if (result != MQTTASYNC_SUCCESS) {
+            if (!request_id.empty()) {
+                std::lock_guard<std::mutex> sync_lock(sync_mutex_);
+                sync_results_.erase(request_id);
             }
+            return result;
         }
     }
+    return request_id.empty() ? MQTTASYNC_SUCCESS : WaitForAck(request_id, ack_timeout_ms, sync_result);
+}
 
-    // On publish failure, clean up sync cache
-    if (MQTTCLIENT_SUCCESS != ret) {
-        if (inserted) {
-            std::unique_lock<std::mutex> lock(sync_mutex_);
-            sync_results_.erase(request_id);
-        }
-        return ret;
+void CMvMQTTClient::CancelPendingAcks() {
+    std::lock_guard<std::mutex> lock(sync_mutex_);
+    for (auto& item : sync_results_) {
+        if (item.second.sync_state == static_cast<int>(SyncPubState::kSent))
+            item.second.sync_state = static_cast<int>(SyncPubState::kError);
     }
+    sync_cv_.notify_all();
+}
 
-    // Wait for the business ACK if requested.
-    if (inserted) {
-        ret = WaitForAck(request_id, ack_timeout_ms, sync_result);
+int CMvMQTTClient::CloseLocked(int timeout_ms) {
+    {
+        std::lock_guard<std::mutex> lock(receive_mutex_);
+        receive_enabled_ = false;
+        received_.clear();
+        loss_pending_ = false;
     }
-    return ret;
+    CancelPendingAcks();
+    int result = MQTTASYNC_SUCCESS;
+    if (transport_ && timeout_ms > 0 && IsConnectedLocked()) {
+        MQTTAsync_disconnectOptions options = MQTTAsync_disconnectOptions_initializer;
+        options.timeout                     = timeout_ms;
+        result =
+            transport_->Run(options, std::chrono::milliseconds(timeout_ms) + kCommandTimeout,
+                            [this](auto* reply) { return MQTTAsync_disconnect(transport_->handle, reply); });
+    }
+    transport_.reset();
+    return result;
 }
 
 int CMvMQTTClient::MQTTClientDestroy(int timeout_ms) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (MQTTClient_isConnected(mqtt_handle_)) {
-        LOG_INFO("{}", "[destroy] MQTTClient is still connected");
-        auto ret = MQTTClient_disconnect(mqtt_handle_, timeout_ms);
-        if (MQTTCLIENT_SUCCESS != ret) {
-            LOG_ERRO("[destroy] MQTTClient_disconnect failed, Error: [{}, {}]", ret,
-                     MQTTClient_strerror(ret));
-            return ret;
-        }
-    }
-    LOG_INFO("{}", "[destroy] MQTTClient disconnect success");
-
-    MQTTClient_destroy(&mqtt_handle_);
-    LOG_INFO("{}", "[destroy] MQTTClient destroy success");
-
-    return MQTTCLIENT_SUCCESS;
+    std::unique_lock<std::mutex> handle_lock(handle_mutex_);
+    const int result = CloseLocked(timeout_ms);
+    std::unique_lock<std::mutex> lock(receive_mutex_);
+    const auto outstanding = dispatch_started_;
+    const bool in_callback = receiver_.get_id() == std::this_thread::get_id();
+    handle_lock.unlock();
+    if (!in_callback)
+        receive_cv_.wait(lock, [&] { return dispatch_finished_ >= outstanding; });
+    return result;
 }
 
 bool CMvMQTTClient::MQTTClientIsConnected() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(handle_mutex_);
     return IsConnectedLocked();
 }
 
 bool CMvMQTTClient::IsConnectedLocked() const {
-    return (1 == MQTTClient_isConnected(mqtt_handle_));
+    return transport_ && MQTTAsync_isConnected(transport_->handle) != 0;
 }
 
 void CMvMQTTClient::InvokeMessageCallback(MessageArrived& msg) {
@@ -333,12 +329,12 @@ bool CMvMQTTClient::UpdateSyncResult(const SyncPubResult& result) {
     {
         std::unique_lock<std::mutex> lock(sync_mutex_);
         auto it = sync_results_.find(result.request_id);
-        if (it != sync_results_.end()) {
-            found = true;
-            it->second.sync_state |= result.sync_state;
-            it->second.qos     = result.qos;
+        if (it != sync_results_.end() && it->second.sync_state == static_cast<int>(SyncPubState::kSent)) {
             it->second.payload = result.payload;
             it->second.topic   = result.topic;
+            it->second.qos     = result.qos;
+            it->second.sync_state |= result.sync_state;
+            found = true;
         }
     }
     if (found) {

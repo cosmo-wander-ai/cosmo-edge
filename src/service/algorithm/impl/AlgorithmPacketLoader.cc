@@ -292,7 +292,8 @@ bool AlgorithmPacketLoader::ParsePacketFromJson(const nlohmann::json& doc, const
             size_t last_underscore = rest.rfind('_');
             if (last_underscore != std::string::npos && last_underscore + 1 < rest.size()) {
                 std::string tail = rest.substr(last_underscore + 1);
-                bool all_digits  = !tail.empty() && std::all_of(tail.begin(), tail.end(), ::isdigit);
+                bool all_digits  = !tail.empty() && std::all_of(tail.begin(), tail.end(),
+                                                                [](char c) { return c >= '0' && c <= '9'; });
                 if (all_digits)
                     rest = rest.substr(0, last_underscore);
             }
