@@ -106,9 +106,9 @@ CosmoEdge selects an inference backend at build time:
 
 - x86: ONNX Runtime CPU, loading ONNX models directly.
 - Sophon BM1688/CV186X: BMRT with chip-specific model artifacts.
-- Rockchip RK3576/RV1126B: RKNN Runtime with target-specific RKNN models.
+- Rockchip RK3576, RK3588, and RV1126B share the RKNN inference backend. The aarch64 RK3588 build uses RK3588-specific models and the Rockchip MPP/RGA media backend.
 
-VLM on RK3576 uses a separate RKLLM path and requires matching runtime and model resources. Confirm backend support, included assets and VLM availability separately.
+RK3576 VLM workloads use a separate RKLLM runtime with matching models. RK3588 Open packages target computer vision by default. Protected builds can explicitly include an RKLLM runtime. See the [RK3588 build instructions](./build.md#rk3588) for SDK requirements and validation scope.
 
 Resource directories:
 

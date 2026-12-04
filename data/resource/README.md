@@ -8,6 +8,7 @@ separate top-level directories so package contents and GitHub paths identify the
 | BM1688 | `aiboxresource_bm1688` | `YOLOV8n V1.0.0` detector and `helmet V1.0.0` classifier |
 | CV186X | `aiboxresource_cv186x` | Device-verified copies of the same benchmark detector and classifier |
 | RK3576 | `aiboxresource_rknn` | Platform-specific RKNN resources |
+| RK3588 | Shared `aiboxresource_rknn` templates with an RK3588 resource overlay | Supply RK3588 models using a [target-specific bundle manifest](../../docs/en/reference/models.md#rk3588) |
 | RV1126B | Shared `aiboxresource_rknn` templates plus a manifested target artifact bundle |
 | x86 | `aiboxresource_x86` | ONNX Runtime resources |
 
@@ -38,6 +39,8 @@ Each bundle's `artifact-manifest.json` and the packaged `resource/model-bundle.j
 model, source, hash, chip, usage, and license identity.
 
 ## 资源目录与许可证说明
+
+RK3588 复用 RKNN 模板，首次部署所需的芯片专用模型和清单见 [RK3588 模型准备](../../docs/reference/models.md#rk3588)。
 
 BM1688 与 CV186X 分别使用 `aiboxresource_bm1688` 和 `aiboxresource_cv186x`。CV186X
 目录中的 `YOLOV8n V1.0.0` 与 `helmet V1.0.0` 来自压测设备，文件大小和 SHA-256 已核对。

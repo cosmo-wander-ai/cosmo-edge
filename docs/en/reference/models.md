@@ -26,6 +26,21 @@ The resource directory is selected through `RESOURCE_DIR` at build time.
 
 RKNN builds reuse base templates from `aiboxresource_x86` and apply target-specific resources. RK3576 uses `aiboxresource_rknn`; RV1126B generates `output/platform-artifacts/rv1126b/resource-overlay` from its platform profile and artifact manifest. Base templates, target overlays and the model directory determine the packaged resources. Refer to the package manifest for its actual contents.
 
+### RK3588
+
+Select `config/rknn/platforms/rk3588.json` for conversion. Open uses a plaintext `model.rknn`
+built for RK3588. Protected requires a matching encrypted model and device authorization.
+See the [model conversion example](../tutorials/05-model-porting/model-porting.md#rockchip-rknn-path-shared-backend-target-specific-artifacts).
+
+Choose `preserve` for an application update when matching models are already installed. To
+include models on first installation, choose `include` and supply one of the following.
+The RK3588 platform profile has no default example model manifest.
+
+- **Target model manifest.** Set `COSMO_RKNN_ARTIFACT_MANIFEST` to a manifest with `chip` set to `rk3588`. Provide verifiable file records for the source model, model spec, converted artifact, and license. The builder combines them with the shared `aiboxresource_rknn` templates to generate `output/platform-artifacts/rk3588/resource-overlay`.
+- **Verified resource overlay.** Reuse that directory with its `resource-manifest.json`, `model-bundle.json`, models, and license. Keep the original files referenced in the manifest accessible at their recorded container paths. For a custom location, set both `COSMO_RKNN_RESOURCE_OVERLAY_DIR` and `COSMO_RKNN_MODELS_DIR` (its `models/` subdirectory), and leave `COSMO_RKNN_ARTIFACT_MANIFEST` unset. Packaging verifies the overlay again.
+
+See the [RK3588 build guide](../guide/build.md#rk3588) for the builder, mounts, and output.
+
 ## Model Templates
 
 A template defines configuration and parsing options. It does not mean the weights are included or the model is supported on every platform; availability depends on the backend, target chip, runtime and installed resources.

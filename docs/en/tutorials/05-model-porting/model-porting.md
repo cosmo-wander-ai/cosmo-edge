@@ -39,14 +39,14 @@ output layout, and postprocessing are compatible with CosmoEdge.
 | --- | --- | --- | --- | --- |
 | x86 CPU | `.onnx` | `model.onnx` | ONNX Runtime CPU | x86_64 host and matching CosmoEdge build |
 | Sophon | `.bmodel` | `model.nn` | Sophon BMRT | BM1688 or CV186X; the artifact must target the actual chip |
-| Rockchip RKNN | `.rknn` | `model.rknn` | RKNN Runtime | RK3576 or RV1126B; the artifact must target the actual chip |
+| Rockchip RKNN | `.rknn` | `model.rknn` | RKNN Runtime | Select the conversion profile for the actual RK3576, RK3588, or RV1126B chip |
 
 `model.nn` is the internal file name in a CosmoEdge model package. It wraps the device model. When adding
 an individual Sophon model in the UI, select its `.bmodel`; do not rename an extension to `.nn`.
 
 PyTorch `.pt`, TensorFlow SavedModel, and other training-framework artifacts cannot be uploaded directly.
 Export them to ONNX first. Sophon deployments then convert ONNX into a chip-specific `.bmodel`, while
-Rockchip deployments produce a chip-specific `.rknn`. RK3576 and RV1126B `.rknn` artifacts are not interchangeable.
+Rockchip deployments produce a `.rknn` for the chip selected during conversion.
 
 ### 1.2 Contracts Beyond the File Format
 
@@ -416,27 +416,31 @@ The Sophon Add Model page requires a `.bmodel` file.
 
 ## Rockchip RKNN Path: Shared Backend, Target-Specific Artifacts
 
-RK3576 and RV1126B share one CosmoEdge RKNN inference implementation, Rockchip media interface, and model
+RK3576, RK3588, and RV1126B share one CosmoEdge RKNN inference implementation, Rockchip media interface, and model
 contract. Chip differences come from `config/rknn/platforms/<chip>.json`. A model spec does not hard-code a
 chip, but every conversion binds one platform profile, so the resulting `.rknn` remains target-specific and
 must not be copied between chips.
 
 The agent-assisted flow always enters through `python3 tools/conversion_workflow_dispatch.py convert` and `python3 tools/conversion_workflow_dispatch.py verify`. It selects
 RKNN Toolkit2 from the task contract and freezes Python, wheel, platform profile, model spec, calibration
-set, and artifact hashes. RK3576 and RV1126B do not maintain separate conversion scripts. For manual
-diagnosis, follow the [RK3576 RKNN development guide](/en/guide/rk3576-rknn-development) and select the
-actual target profile:
+set, and artifact hashes. In an environment with that toolchain installed, the following example
+converts ONNX and a calibration dataset into an INT8 detector for RK3588.
 
 ```bash
 python tools/rknn/convert_model.py \
   --spec config/rknn/models/yolov8.json \
-  --platform-profile config/rknn/platforms/rv1126b.json \
+  --platform-profile config/rknn/platforms/rk3588.json \
   --model yolov8-heads.onnx \
-  --output yolov8-rv1126b-int8.rknn \
+  --output yolov8-rk3588-int8.rknn \
   --quantize --dataset calibration/dataset.txt
 ```
 
-Conversion-host success is not device acceptance. Validate the matching Runtime/driver, numerical output,
+Open uses the plaintext artifact. A Protected bundle needs a manifest for the encrypted artifact
+and matching device authorization. See [RK3588 model preparation](../../reference/models.md#rk3588).
+For RV1126B, use `config/rknn/platforms/rv1126b.json` and name the output `yolov8-rv1126b-int8.rknn`.
+For RK3576 toolchain and device details, see the [RK3576 integration guide](/en/guide/rk3576-rknn-development).
+
+On the target device, validate the matching runtime and driver, numerical output,
 image and video postprocessing, OSD, rules, alerts, the 5 FPS target, and stability on the actual device,
 with results bound to the target chip and artifact SHA-256.
 
