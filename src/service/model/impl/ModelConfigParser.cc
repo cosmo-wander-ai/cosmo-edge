@@ -40,7 +40,7 @@ ParsedModelConfig ModelConfigParser::Parse(const std::string& config_path) {
     if (doc.contains("algorithm_code") && doc["algorithm_code"].is_string()) {
         result.algorithm_code = doc["algorithm_code"].get<std::string>();
     } else if (doc.contains("algorithm_code") && doc["algorithm_code"].is_number_integer()) {
-        result.algorithm_code = std::to_string(doc["algorithm_code"].get<int>());
+        result.algorithm_code = doc["algorithm_code"].dump();
     } else {
         LOG_WARN("config.json missing algorithm_code: {}", config_path);
         return result;

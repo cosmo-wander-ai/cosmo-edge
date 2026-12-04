@@ -352,16 +352,10 @@ cosmo::util::ErrorEnum ModelServiceImpl::UpdateModel(const std::string& modelCod
         return cosmo::util::ErrorEnum::InvalidParam;
     }
 
-    std::string json_content = doc.dump();
-
-    std::ofstream file(config_path);
-    if (!file.is_open()) {
-        LOG_WARN("Failed to open config.json for writing: {}", config_path);
+    if (!cosmo::util::WriteFileAtomically(config_path, doc.dump())) {
+        LOG_WARN("Failed to write config.json: {}", config_path);
         return cosmo::util::ErrorEnum::SysErr;
     }
-
-    file << json_content;
-    file.close();
 
     LOG_INFO("Successfully updated model info for modelCode: {}, name: {}, max_batch: {}", modelCode,
              modelName, max_batch);

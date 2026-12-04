@@ -446,28 +446,27 @@ bool ModelServiceImpl::ModelValid(const std::string& modelCode) {
 
 std::string ModelServiceImpl::FindModelDir(const std::string& modelCode) {
     namespace fs = std::filesystem;
-    std::string result;
-
-    // Chip-agnostic: folder is prod_<TOKEN>_<CODE>_<NAME>_<VERSION> where TOKEN may be
-    // BM1688, CV186X, SOPHGO, ... Locate by algorithm code (matched literally after the
-    // token, so codes containing underscores are handled correctly).
-    std::regex pattern("^prod_[A-Z0-9]+_" + modelCode + "_");
+    if (modelCode.empty())
+        return {};
+    static const std::regex prefix("^prod_[A-Z0-9]+_");
+    const std::string code_prefix = modelCode + "_";
 
     for (const auto& modelsDir : GetModelSearchPaths()) {
         std::error_code ec;
         for (const auto& dirEntry : fs::directory_iterator(modelsDir, ec)) {
             if (!dirEntry.is_directory())
                 continue;
-            std::string dir_name = dirEntry.path().filename().string();
-            if (std::regex_search(dir_name, pattern)) {
-                result = dirEntry.path().string();
-                break;
-            }
+            const std::string dir_name = dirEntry.path().filename().string();
+            std::smatch match;
+            if (!std::regex_search(dir_name, match, prefix) ||
+                dir_name.compare(static_cast<size_t>(match.length()), code_prefix.size(), code_prefix) != 0)
+                continue;
+            const auto cfg = detail::ModelConfigParser::Parse((dirEntry.path() / "config.json").string());
+            if (cfg.algorithm_code == modelCode)
+                return dirEntry.path().string();
         }
-        if (!result.empty())
-            break;
     }
-    return result;
+    return {};
 }
 
 // Crud operations — moved to ModelServiceCrud.cc
