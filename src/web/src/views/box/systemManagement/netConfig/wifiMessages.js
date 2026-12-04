@@ -4,10 +4,11 @@ const reasonCodes = new Set([
   'authenticationFailed', 'authenticationConfigFailed', 'connectionTimeout', 'connectionFailed',
   'confirmationTimeout', 'rollbackFailed', 'rollbackInterfaceUnavailable', 'restored', 'failed',
   'networkBusy', 'serviceUnavailable', 'servicePreparationFailed', 'serviceStopping', 'wifiUnavailable',
+  'wifiUnmanaged', 'permissionDenied',
   'radioUnavailable', 'addressConfigFailed', 'addressConflict', 'addressConflictCheckUnavailable',
   'addressConflictCheckFailed', 'routeConfigFailed', 'dnsConfigFailed', 'saveFailed', 'loadFailed',
   'scanFailed', 'scanTimeout', 'controlFailed', 'controlTimeout', 'operationFailed',
-  'operationNotFound', 'operationNotConfirmable', 'disconnectFailed', 'interrupted'
+  'operationNotFound', 'operationNotConfirmable', 'disconnectFailed', 'forgetFailed', 'interrupted'
 ])
 
 export function wifiReasonText(reason, translate) {

@@ -184,6 +184,51 @@ TEST_CASE("FileUtil: FileMove", "[file-util]") {
     CleanupTestDir(dir);
 }
 
+TEST_CASE("FileMove preserves its source on aliases and failed writes", "[file-util][file-move]") {
+    namespace fs    = std::filesystem;
+    const auto root = CreateTestDir();
+    REQUIRE_FALSE(root.empty());
+    struct Cleanup {
+        fs::path root;
+        ~Cleanup() {
+            std::error_code ignored;
+            fs::remove_all(root, ignored);
+        }
+    } cleanup{root};
+    const fs::path source    = fs::path(root) / "sample";
+    const fs::path directory = fs::path(root) / "destination";
+    const auto target        = directory / source.filename();
+    REQUIRE(fs::create_directory(directory));
+    REQUIRE(WriteFile(source.string(), "original content"));
+
+    SECTION("identical file and hard-link aliases are successful no-ops") {
+        REQUIRE(FileMove(source.string(), root));
+        REQUIRE(ReadFile(source.string()) == "original content");
+        fs::create_hard_link(source, target);
+        REQUIRE(FileMove(source.string(), directory.string()));
+        REQUIRE(fs::equivalent(source, target));
+        CHECK(ReadFile(target.string()) == "original content");
+    }
+    SECTION("a failed write or flush keeps the input available for retry") {
+        if (!fs::is_character_file("/dev/full"))
+            SKIP("requires the Linux full device");
+        fs::create_symlink("/dev/full", target);
+        REQUIRE_FALSE(FileMove(source.string(), directory.string()));
+        REQUIRE(ReadFile(source.string()) == "original content");
+        REQUIRE(fs::is_symlink(target));
+        REQUIRE(fs::remove(target));
+        REQUIRE(FileMove(source.string(), directory.string()));
+        CHECK_FALSE(fs::exists(source));
+        CHECK(ReadFile(target.string()) == "original content");
+    }
+    SECTION("empty files move successfully") {
+        fs::resize_file(source, 0);
+        REQUIRE(FileMove(source.string(), directory.string()));
+        CHECK_FALSE(fs::exists(source));
+        CHECK(fs::file_size(target) == 0);
+    }
+}
+
 TEST_CASE("FileUtil: RemoveFile and RemovePath", "[file-util]") {
     auto dir = CreateTestDir();
     REQUIRE_FALSE(dir.empty());

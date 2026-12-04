@@ -86,10 +86,32 @@ public:
         std::string uuid;
         if (!ActiveProfile(interface, uuid) || uuid.empty())
             return false;
-        if (!Run({"connection", "modify", "uuid", uuid, "ipv4.dns", dns, "ipv4.ignore-auto-dns",
-                  dns.empty() ? "no" : "yes"}))
+        if (!ModifyDns(uuid, dns, dns.empty() ? "no" : "yes"))
             return false;
         return Activate(interface, uuid);
+    }
+    bool SetActiveDns(const std::string& interface, const std::string& dns) {
+        std::string uuid;
+        if (!ActiveProfile(interface, uuid) || uuid.empty() ||
+            !Run({"-g", "ipv4.dns", "connection", "show", "uuid", uuid}))
+            return false;
+        const auto previous_dns = output_;
+        if (!Run({"-g", "ipv4.ignore-auto-dns", "connection", "show", "uuid", uuid}))
+            return false;
+        const auto previous_mode = output_;
+        const std::string mode   = dns.empty() ? "no" : "yes";
+        if (previous_dns == dns && previous_mode == mode)
+            return true;
+        if (!ModifyDns(uuid, dns, mode))
+            return false;
+        if (Run({"device", "reapply", interface}))
+            return true;
+
+        const auto error = output_;
+        // Reapply in place. Bringing the wired connection down would interrupt device maintenance.
+        if (ModifyDns(uuid, previous_dns, previous_mode) && Run({"device", "reapply", interface}))
+            output_ = error;
+        return false;
     }
     bool IsDhcp(const std::string& interface) {
         std::string uuid;
@@ -101,6 +123,9 @@ public:
     }
 
 private:
+    bool ModifyDns(const std::string& uuid, const std::string& dns, const std::string& mode) {
+        return Run({"connection", "modify", "uuid", uuid, "ipv4.dns", dns, "ipv4.ignore-auto-dns", mode});
+    }
     bool Run(const std::vector<std::string>& arguments) {
         std::vector<std::string> argv{"env", "LC_ALL=C", "nmcli", "--wait", "15"};
         argv.insert(argv.end(), arguments.begin(), arguments.end());

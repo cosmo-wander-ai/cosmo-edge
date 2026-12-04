@@ -2,6 +2,7 @@ add_library(cosmo_platform OBJECT
     NetCardOp.cc          NetCardOp.h
     NetCardOpConfig.cc
     WifiPlatform.cc       WifiPlatform.h
+    WifiNetworkManager.cc WifiNetworkManager.h
     NetworkManagerConfig.h
     NetCardOpInternal.h
     SystemReboot.cc       SystemReboot.h

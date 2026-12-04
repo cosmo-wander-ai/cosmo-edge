@@ -1,6 +1,8 @@
 #include "service/network/impl/WifiConfigServiceImpl.h"
 
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
@@ -13,16 +15,6 @@
 namespace cosmo::service {
 namespace {
     std::atomic<unsigned long long> operation_sequence{0};
-    std::string StatusValue(const std::string& status, const std::string& key) {
-        const auto marker = key + "=";
-        auto begin        = status.find(marker);
-        while (begin != std::string::npos && begin != 0 && status[begin - 1] != '\n')
-            begin = status.find(marker, begin + marker.size());
-        if (begin == std::string::npos)
-            return {};
-        begin += marker.size();
-        return status.substr(begin, status.find('\n', begin) - begin);
-    }
     bool SafeError(const std::string& value) {
         return !value.empty() && value.size() <= 80 &&
                std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isalnum(c); });
@@ -56,11 +48,18 @@ void WifiConfigServiceImpl::SaveJson(const std::string& name, const nlohmann::js
     platform::WritePrivateFile(Path(name), value.dump());
 }
 void WifiConfigServiceImpl::Remove(const std::string& name) const {
-    std::filesystem::remove(Path(name));
+    if (!std::filesystem::remove(Path(name)))
+        return;
+    const int dir = open(options_.private_directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir >= 0) {
+        fsync(dir);
+        close(dir);
+    }
 }
 nlohmann::json WifiConfigServiceImpl::PublicConfig(nlohmann::json config) {
     config.erase("password");
     config.erase("psk");
+    config.erase("profileUuid");
     return config;
 }
 void WifiConfigServiceImpl::SaveConfirmed(const nlohmann::json& config, bool auto_connect) {
@@ -115,11 +114,7 @@ void WifiConfigServiceImpl::Init() {
     initialized_ = true;
     if (!platform_->IsSupported())
         return;
-    for (const auto& info : platform_->Interfaces())
-        if (info.type == "wifi") {
-            interface_name_ = info.interface_name;
-            break;
-        }
+    interface_name_ = platform_->SelectInterface();
     if (interface_name_.empty())
         return;
     auto lease = NetworkMutationLease::TryAcquire();
@@ -139,11 +134,12 @@ void WifiConfigServiceImpl::Init() {
         RestorePending();
         if (!std::filesystem::exists(Path("baseline.json")))
             SaveJson("baseline.json", {{"interfaceName", interface_name_},
-                                       {"snapshot", platform_->Snapshot(interface_name_)}});
+                                       {"snapshot", platform_->Snapshot(interface_name_, confirmed_,
+                                                                        platform::WifiChange::kBaseline)}});
         // Starting an existing instance leaves its established connection intact.
         platform_->Prepare(interface_name_);
         if (!confirmed_.empty() && !auto_connect_)
-            platform_->Clear(interface_name_, false);
+            platform_->Clear(interface_name_, confirmed_, false);
         UpdateDns();
     } catch (const std::exception& error) {
         reason_ = SafeError(error.what()) ? error.what() : "serviceUnavailable";
@@ -231,28 +227,28 @@ nlohmann::json WifiConfigServiceImpl::QueryStatus() {
     if (interface_name_.empty())
         return result;
     try {
-        const auto status = platform_->Request(interface_name_, "STATUS");
-        if (status.find("wpa_state=") == std::string::npos)
-            throw std::runtime_error("serviceUnavailable");
+        const auto link        = platform_->LinkStatus(interface_name_);
         result["serviceReady"] = result.at("reason") == "";
         result["state"]        = "disconnected";
-        result["ssid"]         = platform::DecodeWifiSsid(StatusValue(status, "ssid"));
-        if (StatusValue(status, "wpa_state") == "COMPLETED") {
+        result["ssid"]         = link.ssid;
+        if (link.state == platform::WifiLinkState::kAssociated) {
             const auto found = std::find_if(interfaces.begin(), interfaces.end(), [&](const auto& info) {
                 return info.interface_name == interface_name_ && info.link_up && !info.ip_addr.empty();
             });
             result["state"] =
                 found == interfaces.end() ? "addressing" : (found->is_default ? "connected" : "standby");
-        } else if (StatusValue(status, "wpa_state") != "DISCONNECTED" &&
-                   StatusValue(status, "wpa_state") != "INACTIVE" &&
-                   StatusValue(status, "wpa_state") != "INTERFACE_DISABLED") {
+        } else if (link.state == platform::WifiLinkState::kAddressing) {
+            result["state"] = "addressing";
+        } else if (link.state == platform::WifiLinkState::kConnecting) {
             result["state"] = "connecting";
         }
-        if (stage == "connecting" || stage == "addressing" || stage == "awaitingConfirmation")
+        if (stage == "awaitingConfirmation" || stage == "addressing" ||
+            (stage == "connecting" && link.state != platform::WifiLinkState::kAddressing))
             result["state"] = stage;
-    } catch (...) {
-        result["state"]  = "serviceUnavailable";
-        result["reason"] = "serviceUnavailable";
+    } catch (const std::exception& error) {
+        result["state"] = "serviceUnavailable";
+        if (result.at("reason") == "")
+            result["reason"] = SafeError(error.what()) ? error.what() : "serviceUnavailable";
     }
     return result;
 }
@@ -310,28 +306,13 @@ nlohmann::json WifiConfigServiceImpl::Scan() {
 }
 void WifiConfigServiceImpl::ScanWorker() {
     platform_->Prepare(interface_name_);
-    for (int i = 0; i < 256; ++i)
-        if (platform_->WaitEvent(interface_name_, std::chrono::milliseconds(0)).empty())
-            break;
-    const auto result = platform_->Request(interface_name_, "SCAN");
-    if (result.find("OK") != 0)
-        throw std::runtime_error("scanFailed");
-    const auto deadline = std::chrono::steady_clock::now() + options_.scan_timeout;
-    while (!stopped_ && std::chrono::steady_clock::now() < deadline) {
-        const auto event = platform_->WaitEvent(interface_name_, options_.poll_interval);
-        if (event.find("CTRL-EVENT-SCAN-FAILED") != std::string::npos)
-            throw std::runtime_error("scanFailed");
-        if (event.find("CTRL-EVENT-SCAN-RESULTS") == std::string::npos)
-            continue;
-        auto results = platform::ParseWifiScanResults(platform_->Request(interface_name_, "SCAN_RESULTS"));
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            operation_["scanResults"] = std::move(results);
-        }
-        Complete(true, "succeeded");
-        return;
+    auto results = platform_->Scan(interface_name_, {std::chrono::steady_clock::now() + options_.scan_timeout,
+                                                     options_.poll_interval, stopped_});
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        operation_["scanResults"] = std::move(results);
     }
-    Complete(false, "failed", stopped_ ? "interrupted" : "scanTimeout");
+    Complete(true, "succeeded");
 }
 nlohmann::json WifiConfigServiceImpl::Connect(const nlohmann::json& config) {
     nlohmann::json saved;
@@ -343,7 +324,7 @@ nlohmann::json WifiConfigServiceImpl::Connect(const nlohmann::json& config) {
     return StartOperation("connect", [this, settings = std::move(settings)] { ConnectWorker(settings); });
 }
 void WifiConfigServiceImpl::ConnectWorker(nlohmann::json config) {
-    nlohmann::json old;
+    auto old = nlohmann::json::object();
     std::string operation_id;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -351,32 +332,30 @@ void WifiConfigServiceImpl::ConnectWorker(nlohmann::json config) {
             old = {{"config", confirmed_}, {"autoConnect", auto_connect_}};
         operation_id = operation_.at("operationId");
     }
+    const auto snapshot = platform_->Snapshot(interface_name_, old.value("config", nlohmann::json::object()),
+                                              platform::WifiChange::kConnect);
     SaveJson("pending.json", {{"interfaceName", interface_name_},
-                              {"snapshot", platform_->Snapshot(interface_name_)},
+                              {"snapshot", snapshot},
                               {"confirmedBefore", old},
                               {"operationId", operation_id}});
     try {
         platform_->Prepare(interface_name_);
-        for (int i = 0; i < 256; ++i)
-            if (platform_->WaitEvent(interface_name_, std::chrono::milliseconds(0)).empty())
-                break;
-        platform_->Apply(interface_name_, config);
-        const auto deadline = std::chrono::steady_clock::now() + options_.connect_timeout;
-        bool connected      = false;
-        while (!stopped_ && std::chrono::steady_clock::now() < deadline) {
-            const auto event = platform_->WaitEvent(interface_name_, options_.poll_interval);
-            if (event.find("WRONG_KEY") != std::string::npos ||
-                event.find("AUTH-REJECT") != std::string::npos ||
-                event.find("SSID-TEMP-DISABLED") != std::string::npos)
-                throw std::runtime_error("authenticationFailed");
-            const auto status = platform_->Request(interface_name_, "STATUS");
-            if (StatusValue(status, "wpa_state") != "COMPLETED" ||
-                platform::DecodeWifiSsid(StatusValue(status, "ssid")) != config.at("ssid").get<std::string>())
+        const platform::WifiOperationWait wait{std::chrono::steady_clock::now() + options_.connect_timeout,
+                                               options_.poll_interval, stopped_};
+        platform_->Apply(interface_name_, config, snapshot, wait);
+        bool connected = false;
+        while (wait.Active()) {
+            const auto link = platform_->ConnectionStatus(interface_name_, config, wait);
+            if (link.state == platform::WifiLinkState::kAddressing)
+                ChangeStage("addressing");
+            if (link.state != platform::WifiLinkState::kAssociated || link.ssid != config.at("ssid"))
                 continue;
             ChangeStage("addressing");
             const auto interfaces = platform_->Interfaces();
             for (const auto& info : interfaces) {
-                if (info.interface_name != interface_name_ || !info.link_up || info.ip_addr.empty())
+                if (info.interface_name != interface_name_ || !info.link_up || info.ip_addr.empty() ||
+                    info.ip_addr.rfind("169.254.", 0) == 0 ||
+                    (!link.ip_addr.empty() && info.ip_addr != link.ip_addr))
                     continue;
                 if (!config.at("dhcp").get<bool>() &&
                     (info.ip_addr != config.at("ipAddr") || info.net_mask != config.at("netMask")))
@@ -412,9 +391,12 @@ void WifiConfigServiceImpl::ConnectWorker(nlohmann::json config) {
         }
         platform_->Commit(interface_name_, config, true);
         SaveConfirmed(config, true);
+        platform_->FinishConnection(snapshot);
         Remove("pending.json");
         Complete(true, "succeeded");
     } catch (const std::exception& error) {
+        if (stopped_)
+            return;  // The next process restores the journal after a cancelled activation.
         const std::string failure = SafeError(error.what()) ? error.what() : "connectionFailed";
         try {
             RestorePending(false);
@@ -470,18 +452,19 @@ void WifiConfigServiceImpl::ClearWorker(bool forget) {
             old = {{"config", confirmed_}, {"autoConnect", auto_connect_}};
         operation_id = operation_.at("operationId");
     }
-    SaveJson("pending.json", {{"interfaceName", interface_name_},
-                              {"snapshot", platform_->Snapshot(interface_name_)},
-                              {"confirmedBefore", old},
-                              {"operationId", operation_id},
-                              {"type", forget ? "forget" : "disconnect"}});
+    SaveJson("pending.json",
+             {{"interfaceName", interface_name_},
+              {"snapshot", platform_->Snapshot(interface_name_, config, platform::WifiChange::kClear)},
+              {"confirmedBefore", old},
+              {"operationId", operation_id},
+              {"type", forget ? "forget" : "disconnect"}});
     try {
         if (!config.empty()) {
             // Disable before disconnecting so process/device restart cannot reconnect.
             platform_->Commit(interface_name_, config, false);
             SaveConfirmed(config, false);
         }
-        platform_->Clear(interface_name_, forget);
+        platform_->Clear(interface_name_, config, forget);
         if (forget) {
             Remove("confirmed.json");
             std::filesystem::remove(options_.metadata_file);
@@ -532,8 +515,14 @@ bool WifiConfigServiceImpl::Reset() {
         return true;
     try {
         const auto baseline = LoadJson("baseline.json");
-        platform_->Clear(interface_name_, true);
-        if (!baseline.empty())
+        RestorePending(false);
+        nlohmann::json config;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            config = confirmed_;
+        }
+        platform_->Clear(interface_name_, config, true);
+        if (!baseline.empty() && !baseline.at("snapshot").empty())
             platform_->Restore(interface_name_, baseline.at("snapshot"));
         std::filesystem::remove(options_.metadata_file);
         std::filesystem::remove_all(options_.private_directory);
