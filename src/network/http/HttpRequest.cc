@@ -120,20 +120,16 @@ bool HttpRequest::AddMimeFile(const std::string& name, const std::string& path, 
         return false;
     }
 
-    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    auto part = std::make_unique<MimePart>();
+    part->fd  = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     struct stat status {};
-    if (fd < 0 || fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size <= 0) {
-        if (fd >= 0) {
-            close(fd);
-        }
+    if (part->fd < 0 || fstat(part->fd, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size <= 0) {
         return false;
     }
 
-    auto part          = std::make_unique<MimePart>();
     part->name         = name;
     part->filename     = filename;
     part->content_type = content_type;
-    part->fd           = fd;
     part->size         = static_cast<std::uint64_t>(status.st_size);
     mime_parts_.push_back(std::move(part));
     return true;

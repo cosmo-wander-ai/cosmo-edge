@@ -240,7 +240,7 @@ namespace {
 
     void LogInitImpl(const char* szAppName, const char* logDir, bool handleFailure) {
         std::call_once(g_initOnce, [&] {
-            auto appName = fs::path(szAppName).filename();
+            static const auto appName = fs::path(szAppName).filename();
             create_directories(fs::path(logDir));
             google::InitGoogleLogging(appName.c_str());
             if (cosmo::runtime::IsIsolatedRuntime()) {

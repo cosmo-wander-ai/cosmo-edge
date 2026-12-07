@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -123,7 +125,14 @@ namespace {
     void ConfigureAllocator() {
         auto apply = [](int param, const char* env_name, int default_val) {
             const char* env = std::getenv(env_name);
-            int val         = env ? std::atoi(env) : default_val;
+            int val         = default_val;
+            if (env) {
+                const std::string_view text(env);
+                const auto end    = text.data() + text.size();
+                const auto parsed = std::from_chars(text.data(), end, val);
+                if (parsed.ec != std::errc{} || parsed.ptr != end)
+                    return;
+            }
             if (val > 0) {
                 mallopt(param, val);
             }
