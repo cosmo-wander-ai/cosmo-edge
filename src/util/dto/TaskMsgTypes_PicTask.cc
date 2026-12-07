@@ -99,6 +99,8 @@ void to_json(nlohmann::json& j, const MsgPTaskTarget& t) {
     util::WriteOrientedCorners(j, t.oriented_corners);
     if (t.bHaveLogicResult)
         j["bLogicResult"] = t.bLogicResult;
+    if (t.classification)
+        j["classification"] = *t.classification;
     if (!t.confidence.empty())
         j["confidence"] = t.confidence;
     if (!t.groupEls.empty())
@@ -129,6 +131,9 @@ void from_json(const nlohmann::json& j, MsgPTaskTarget& t) {
         t.bHaveLogicResult = true;
         it->get_to(t.bLogicResult);
     }
+    t.classification.reset();
+    if (auto it = j.find("classification"); it != j.end() && !it->is_null())
+        t.classification = it->get<MsgAiConfidence>();
     JSON_OPT(j, t, confidence);
     JSON_OPT(j, t, groupEls);
     if (auto it = j.find("matchInfo"); it != j.end() && !it->is_null()) {
