@@ -22,6 +22,14 @@ const cases = [
 let unknown = false
 const requests = []
 const errors = []
+const drawnLabels = []
+const overlay = {
+  parentElement: { querySelector: () => ({ naturalWidth: 640, naturalHeight: 480 }) },
+  getContext: () => ({
+    strokeRect() {}, fillRect() {}, measureText: () => ({ width: 100 }),
+    fillText: (label) => drawnLabels.push(label)
+  })
+}
 const page = await mountComponent('views/gam/imageAnalysis/index.vue', {
   mocks: {
     uuid: { v4: () => 'test-request' },
@@ -29,7 +37,7 @@ const page = await mountComponent('views/gam/imageAnalysis/index.vue', {
     'element-plus': { ElMessage: { success() {}, warning() {}, error: error => errors.push(error) } },
     '@/utils/chunkUpload': { UploadPurpose: { IMAGE: 'image' }, uploadFileInChunks: async () => ({ uploadId: 'test-upload' }) }
   },
-  globals: { document: { querySelector() { return null } }, URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} } },
+  globals: { document: { querySelector: () => overlay }, URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} } },
   api: {
     ...libraryApi,
     algorithmInquire: async () => ({ resData: { rows: cases.map(([id]) => ({ algorithmId: id, algorithmName: id })) } }),
@@ -48,7 +56,14 @@ const page = await mountComponent('views/gam/imageAnalysis/index.vue', {
     imageAnalysis: async params => { requests.push(JSON.parse(JSON.stringify(params))); return { resData: {
       schemaVersion: 2,
       outputs: [{ nodeId: 'out', name: 'Scenario', decision: unknown ? 'unknown' : 'not_matched', matchedCount: 0, reason: unknown ? 'no_comparable_samples' : '' }],
-      targetList: unknown ? [] : [{ targetId: 'person:0', matchInfo: { matched: true, name: 'Reference A', groupName: 'Library A', baseImageUrl: '/reference.jpg', matchDegree: 87.25 } }]
+      targetList: unknown ? [] : [
+        { targetId: 'person:0', box: { x: 10, y: 20, width: 50, height: 80 },
+          classification: { label: 'pedSafeHelmet', confidence: 0.86 },
+          confidence: [{ label: 'pedestrian', confidence: 0.99 }, { label: 'pedSafeHelmet', confidence: 0.86 }],
+          matchInfo: { matched: true, name: 'Reference A', groupName: 'Library A', baseImageUrl: '/reference.jpg', matchDegree: 87.25 } },
+        { targetId: 'person:1', box: { x: 90, y: 20, width: 50, height: 80 },
+          confidence: [{ label: 'pedestrian', confidence: 0.99 }, { label: 'hatless', confidence: 0.91 }] }
+      ]
     } } }
   }
 })
@@ -73,6 +88,7 @@ try {
     await page.settle()
     assert.equal(requests.at(-1).algorithmCode, id)
     assert.equal(requests.at(-1).taskConfig.params.some(p => p.key === (key === 'param.faceSet' ? 'param.workClothesSet' : 'param.faceSet')), false)
+    assert.deepEqual(drawnLabels.slice(-2), ['pedSafeHelmet 86.0%', 'hatless 91.0%'])
     assert.ok(page.all(n => n.text.includes('Reference A')).length, 'matched library name must be visible even without a business hit')
     assert.ok(page.all(n => n.text.includes('87.25')).length, 'display the 0-100 comparison score without scaling it')
     assert.ok(page.all(n => n.type === 'el-image' && n.props.src === '/reference.jpg').length, 'display the actual library picture')

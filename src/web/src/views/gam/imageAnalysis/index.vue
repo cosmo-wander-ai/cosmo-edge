@@ -737,21 +737,22 @@ const getTargetCount = (result) => {
   return getTargets(result).length
 }
 
-const getTargetLabel = (target) => {
-  if (target?.texts?.length) return target.texts.join(' / ')
-  if (!target?.confidence?.length) return t('common.unknown')
-  const top = target.confidence.reduce((a, b) =>
-    (b.confidence || 0) > (a.confidence || 0) ? b : a
-  , target.confidence[0])
-  return top?.label || t('common.unknown')
+const getDisplayScore = (target) => {
+  if (target?.classification) return target.classification
+  if (!Array.isArray(target?.confidence)) return null
+  // Older picture responses store detection first, followed by classifier scores.
+  const scores = target.confidence.length > 1 ? target.confidence.slice(1) : target.confidence
+  return scores.reduce((best, score) =>
+    !best || (score.confidence || 0) > (best.confidence || 0) ? score : best, null)
 }
 
+const getTargetLabel = (target) => target?.texts?.length
+  ? target.texts.join(' / ')
+  : getDisplayScore(target)?.label || t('common.unknown')
+
 const getTargetConfidence = (target) => {
-  if (!target?.confidence?.length) return '-'
-  const top = target.confidence.reduce((a, b) =>
-    (b.confidence || 0) > (a.confidence || 0) ? b : a
-  , target.confidence[0])
-  return top?.confidence != null ? `${(top.confidence * 100).toFixed(1)}%` : '-'
+  const score = getDisplayScore(target)?.confidence
+  return score != null ? `${(score * 100).toFixed(1)}%` : '-'
 }
 
 const openPreview = (index) => {

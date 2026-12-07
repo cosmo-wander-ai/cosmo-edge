@@ -7,6 +7,7 @@
 #include "flow/recognizer/PPicturePairMatch.h"
 #include "flow/task/PTaskBase.h"
 #include "flow/task/TaskBaseParam.h"
+#include "util/SafeParse.h"
 #include "util/StringUtil.h"
 #include "util/dto/ActionCodes.h"
 #include "util/dto/PictureWorkflow.h"
@@ -49,6 +50,51 @@ namespace {
             if (param.key == key)
                 return param.value.ToString();
         return fallback;
+    }
+
+    // Model defaults and request overrides supply thresholds, never the set of selected labels.
+    std::map<std::string, float> SelectedThresholds(const ActionNode& node,
+                                                    const std::vector<MsgDynamicKeyValue>& params) {
+        std::map<std::string, float> thresholds;
+        if (!node.pictureLabels)
+            return thresholds;
+        for (const auto& label : *node.pictureLabels)
+            thresholds.emplace(label, 0.0F);
+        for (const auto& param : params) {
+            if (param.keys.size() != 3 || param.keys[0] != "aiParam" || param.keys[2] != "confidence")
+                continue;
+            auto it = thresholds.find(param.keys[1]);
+            if (it != thresholds.end())
+                it->second = util::ParseFloat(param.value.ToString());
+        }
+        return thresholds;
+    }
+
+    void SelectClassification(AiDetectRstEl& target, size_t first,
+                              const std::map<std::string, float>* selection) {
+        auto& scores = target.classifyRst;
+        auto begin   = scores.begin() + std::min(first, scores.size());
+        auto best    = scores.end();
+        // Only this node's predictions for this target compete. An unchecked winner still wins.
+        for (auto it = begin; it != scores.end(); ++it)
+            if (std::isfinite(it->confidence) && (best == scores.end() || it->confidence > best->confidence))
+                best = it;
+        target.pictureClassIndex.reset();
+        if (!selection) {
+            if (best != scores.end())
+                target.pictureClassIndex = best - scores.begin();
+            return;
+        }
+        const auto selected = [&](const auto& score) { return selection->count(score.label) != 0; };
+        if (best == scores.end() || !selected(*best) || best->confidence < selection->at(best->label)) {
+            target.bFilter    = true;
+            target.filterDesc = "classification_not_matched";
+            return;
+        }
+        // Compact only the new scores; earlier classifiers' evidence belongs to their own nodes.
+        target.pictureClassIndex = (begin - scores.begin()) + std::count_if(begin, best, selected);
+        scores.erase(std::remove_if(begin, scores.end(), [&](const auto& score) { return !selected(score); }),
+                     scores.end());
     }
 
     MsgPTaskTarget MakeTarget(const AiDetectRstEl& target, const AlgData& data, bool details) {
@@ -197,11 +243,11 @@ util::ErrorEnum PTaskBase::ExecutePictureImpl(PTaskElementPtr task, AlgDataPtr i
         } else {
             if (node.actionId == PDAQwen3VL_Code)
                 entry.actionInst->SetArea(task->taskId, areaConfig.areas, areaConfig.shieldedAreas);
-            std::set<std::string> upstreamIds;
+            std::map<std::string, size_t> upstreamIds;
             if (data->chanDataDetect.detRet)
                 for (const auto& target : data->chanDataDetect.detRet->targets)
                     if (!target.targetId.empty())
-                        upstreamIds.insert(target.targetId);
+                        upstreamIds.emplace(target.targetId, target.classifyRst.size());
             // Filtered targets never reach an expensive downstream model. Keep them for debug output.
             std::vector<AiDetectRstEl> filtered;
             if (data->chanDataDetect.detRet && node.actionId != PAFilter_Code) {
@@ -291,6 +337,26 @@ util::ErrorEnum PTaskBase::ExecutePictureImpl(PTaskElementPtr task, AlgDataPtr i
             }
             if (data->chanDataDetect.detRet) {
                 auto& targets = data->chanDataDetect.detRet->targets;
+                if (status == util::ErrorEnum::Success &&
+                    (node.pictureLabels || node.actionId == PAClassify_Code)) {
+                    const auto thresholds = SelectedThresholds(node, params);
+                    for (auto& target : targets) {
+                        auto upstream = upstreamIds.find(target.targetId);
+                        if (node.actionId == PADetect_Code && upstream == upstreamIds.end()) {
+                            auto selected = thresholds.find(target.confidence.label);
+                            if (selected == thresholds.end() ||
+                                !(target.confidence.confidence >= selected->second)) {
+                                target.bFilter    = true;
+                                target.filterDesc = selected == thresholds.end()
+                                                        ? "label_not_selected"
+                                                        : "detection_below_threshold";
+                            }
+                        } else if (node.actionId == PAClassify_Code) {
+                            SelectClassification(target, upstream == upstreamIds.end() ? 0 : upstream->second,
+                                                 node.pictureLabels ? &thresholds : nullptr);
+                        }
+                    }
+                }
                 for (size_t i = 0; i < targets.size(); ++i) {
                     // Model postprocessors may generate UUIDs. Assign plan-local identities to new
                     // targets while keeping identities of targets enriched by downstream nodes.
@@ -369,6 +435,10 @@ util::ErrorEnum PTaskBase::ExecutePictureImpl(PTaskElementPtr task, AlgDataPtr i
                     } else {
                         // Forks may add different rule results to the same original target.
                         auto& saved = result.targetList[existing->second];
+                        if (msg.classification &&
+                            (!saved.classification ||
+                             msg.classification->confidence > saved.classification->confidence))
+                            saved.classification = msg.classification;
                         saved.rules.insert(msg.rules.begin(), msg.rules.end());
                         for (const auto& value : msg.confidence)
                             if (std::none_of(saved.confidence.begin(), saved.confidence.end(),

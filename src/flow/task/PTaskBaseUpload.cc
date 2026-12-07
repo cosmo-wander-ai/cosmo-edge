@@ -110,6 +110,11 @@ void DetTarget2MsgTarget(const AiDetectRstEl& target, MsgPTaskTarget& msgTarget)
         msgTarget.confidence.push_back(confidence);
     }
 
+    if (target.pictureClassIndex && *target.pictureClassIndex < target.classifyRst.size()) {
+        const auto& score        = target.classifyRst[*target.pictureClassIndex];
+        msgTarget.classification = MsgAiConfidence{score.label, score.confidence};
+    }
+
     // Extract mask boundary points (Convex Hull Approximation)
     msgTarget.maskPolygon = ComputeMaskPolygon(target.mask);
 
