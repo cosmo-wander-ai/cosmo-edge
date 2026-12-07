@@ -10,6 +10,7 @@
         <div class="table-tools">
           <el-button v-if="runMode != 1" type="primary" size="small" @click="handleBatchDelete"
             :loading="deleting" :disabled="multipleSelections.length === 0 || deleting" class="ui-secondary-button">{{ t('action.bulkDelete') }}</el-button>
+          <EventMediaDownload :rows="tableData" :selected-ids="multipleSelections" :disabled="deleting" size="small" />
           <span v-if="multipleSelections.length">{{ t('event.selectedCount', { n: multipleSelections.length }) }}</span>
           <el-button type="primary" size="small" @click="handleExport"
             :disabled="tableData.length === 0" class="ui-secondary-button">{{ t('event.dataExport') }}</el-button>
@@ -132,6 +133,7 @@
 </template>
 
 <script setup>
+import EventMediaDownload from '../components/EventMediaDownload.vue'
 import { ref, reactive, getCurrentInstance, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import TopBar from '@/components/TopBar.vue'
 import moment from 'moment'

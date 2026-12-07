@@ -9,6 +9,7 @@
         <el-button @click="layaEventId = ''; layaVisible = true">{{ t('visualReview.title') }}</el-button>
         <el-button v-if="runMode != 1" class="ui-secondary-button" :loading="deleting"
           :disabled="!multipleSelections.length || deleting" @click="handleBatchDelete">{{ t('action.bulkDelete') }}</el-button>
+        <EventMediaDownload :rows="tableData" :selected-ids="multipleSelections" :disabled="deleting" />
         <el-button @click="handleExport" :disabled="tableData.length === 0">{{ t('event.dataExport') }}</el-button>
       </div>
     </header>
@@ -18,7 +19,7 @@
     <div class="table-container">
       <div class="table-header">
         <span class="event-count">{{ t('event.recordCount', { n: pageData.total }) }}</span>
-        <el-checkbox v-if="viewType === 'grid' && runMode != 1" :model-value="allGridSelected"
+        <el-checkbox v-if="viewType === 'grid'" :model-value="allGridSelected"
           :indeterminate="someGridSelected" :disabled="!tableData.length || deleting"
           @change="handleGridSelectAll">{{ t('event.selectCurrentPage') }}</el-checkbox>
         <span v-if="multipleSelections.length">{{ t('event.selectedCount', { n: multipleSelections.length }) }}</span>
@@ -78,7 +79,7 @@
         <template v-if="tableData.length">
           <el-card v-for="item in tableData" :key="item.id" class="grid-item" :class="{'grid-item-selected': multipleSelections.includes(item.id)}">
             <div class="grid-content">
-              <div v-if="runMode != 1" class="grid-selection">
+              <div class="grid-selection">
                 <el-checkbox :model-value="multipleSelections.includes(item.id)" :aria-label="t('event.selectRecord')"
                   :disabled="deleting" @change="checked => handleGridSelect(checked, item)" />
               </div>
@@ -127,6 +128,7 @@
 </template>
 
 <script setup>
+import EventMediaDownload from '../components/EventMediaDownload.vue'
 import { ref, reactive, watch, onMounted, getCurrentInstance } from 'vue'
 import LayaReviewDialog from '../components/LayaReviewDialog.vue'
 import TopBar from '@/components/TopBar.vue'

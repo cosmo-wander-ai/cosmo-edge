@@ -25,6 +25,7 @@
            class="ui-secondary-button">
             {{ t('action.bulkDelete') }}
           </el-button>
+          <EventMediaDownload :rows="tableData" :selected-ids="multipleSelections" :disabled="deleting" size="small" />
           <span v-if="multipleSelections.length">{{ t('event.selectedCount', { n: multipleSelections.length }) }}</span>
           <el-button 
             type="primary" 
@@ -167,6 +168,7 @@
 </template>
 
 <script setup>
+import EventMediaDownload from '../components/EventMediaDownload.vue'
 import { ref, reactive, onMounted, getCurrentInstance } from 'vue'
 import TopBar from '@/components/TopBar.vue'
 import moment from 'moment'
