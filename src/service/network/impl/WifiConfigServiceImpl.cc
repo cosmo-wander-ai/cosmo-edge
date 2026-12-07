@@ -166,7 +166,10 @@ void WifiConfigServiceImpl::Init() {
 }
 void WifiConfigServiceImpl::Stop() {
     std::lock_guard<std::mutex> lifecycle(lifecycle_mutex_);
-    stopped_ = true;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopped_ = true;
+    }
     changed_.notify_all();
     if (worker_.joinable())
         worker_.join();

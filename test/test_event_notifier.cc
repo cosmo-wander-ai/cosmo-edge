@@ -155,14 +155,15 @@ TEST_CASE("EventNotifierImpl: ordinary HTTP probe is rejected without aborting",
     REQUIRE_NOTHROW(notifier.ShutdownWebSocket());
 }
 
-TEST_CASE("Isolated WebSocket startup reports actual bind failure", "[EventNotifier][runtime-isolation]") {
+TEST_CASE("Isolated WebSocket startup can retry after a bind failure", "[EventNotifier][runtime-isolation]") {
     const cosmo::runtime::RuntimeIsolationScope isolated(true);
     const int reserved = socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(reserved >= 0);
     struct SocketCleanup {
         int fd;
         ~SocketCleanup() {
-            close(fd);
+            if (fd >= 0)
+                close(fd);
         }
     } cleanup{reserved};
     sockaddr_in address{};
@@ -174,8 +175,14 @@ TEST_CASE("Isolated WebSocket startup reports actual bind failure", "[EventNotif
     socklen_t length = sizeof(address);
     REQUIRE(getsockname(reserved, reinterpret_cast<sockaddr*>(&address), &length) == 0);
     EventNotifierImpl notifier;
-    CHECK_FALSE(notifier.InitializeWebSocket("127.0.0.1", ntohs(address.sin_port)));
+    const int port = ntohs(address.sin_port);
+    CHECK_FALSE(notifier.InitializeWebSocket("127.0.0.1", port));
     REQUIRE_NOTHROW(notifier.ShutdownWebSocket());
+    close(cleanup.fd);
+    cleanup.fd = -1;
+    REQUIRE(notifier.InitializeWebSocket("127.0.0.1", port));
+    CHECK(GetOrdinaryHttpResponse(port).find("404 Not Found") != std::string::npos);
+    notifier.ShutdownWebSocket();
 }
 
 TEST_CASE("Isolated WebSocket startup waits for a usable loopback listener",

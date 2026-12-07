@@ -25,6 +25,14 @@ static const std::string kWebSocketUrl{"/wsInterface/requestEventResult"};
 // ---------------------------------------------------------------------------
 
 EventNotifierImpl::EventNotifierImpl() : ws_event_que_("EventNotifier WS QUE", 100) {
+    ws_event_que_.SetProcessor([this](cosmo::CMsgOnEventsReq&& data) {
+        std::string json_str;
+        if (cosmo::util::EncodeJson(data, json_str)) {
+            SendWebSocketMsg(kWebSocketUrl, json_str);
+        } else {
+            LOG_ERRO("{}", "cosmo::util::EncodeJson StructToJson failed");
+        }
+    });
     LOG_INFO("{}", "EventNotifierImpl Create");
 }
 
@@ -39,26 +47,16 @@ EventNotifierImpl::~EventNotifierImpl() {
 // ---------------------------------------------------------------------------
 
 bool EventNotifierImpl::InitializeWebSocket(const std::string& hostIp, int port) {
-    {
-        std::lock_guard<std::mutex> lock(server_mtx_);
-        if (server_state_ != ServerState::kStopped || server_thread_.joinable()) {
-            LOG_WARN("{}", "uWebSockets server is already initialized");
-            return false;
-        }
-        server_state_ = ServerState::kStarting;
+    std::lock_guard<std::mutex> shutdown_lock(shutdown_mtx_);
+    std::unique_lock<std::mutex> lock(server_mtx_);
+    if (server_state_ != ServerState::kStopped || server_thread_.joinable()) {
+        LOG_WARN("{}", "uWebSockets server is already initialized");
+        return false;
     }
 
-    ws_event_que_.SetProcessor([this](cosmo::CMsgOnEventsReq&& data) {
-        std::string json_str;
-        if (cosmo::util::EncodeJson(data, json_str)) {
-            SendWebSocketMsg(kWebSocketUrl, json_str);
-        } else {
-            LOG_ERRO("{}", "cosmo::util::EncodeJson StructToJson failed");
-        }
-    });
     server_thread_ = std::thread([this, hostIp, port]() { StartServer(hostIp, port); });
+    server_state_  = ServerState::kStarting;
     if (runtime::IsIsolatedRuntime()) {
-        std::unique_lock<std::mutex> lock(server_mtx_);
         server_state_cv_.wait(lock, [this]() { return server_state_ != ServerState::kStarting; });
         return server_state_ == ServerState::kRunning;
     }

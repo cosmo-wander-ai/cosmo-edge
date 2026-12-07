@@ -262,7 +262,10 @@ struct TimeServiceImpl::NtpOperation {
     }
 
     void Cancel() {
-        cancelled.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(wait_mutex);
+            cancelled.store(true, std::memory_order_release);
+        }
         wait_cv.notify_all();
         {
             std::lock_guard<std::mutex> lock(socket_mutex);

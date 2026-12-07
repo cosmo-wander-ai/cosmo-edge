@@ -306,7 +306,10 @@ void MqttLifecycleServiceImpl::Reconnect() {
 }
 
 void MqttLifecycleServiceImpl::StopConnectThread() {
-    connect_running_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(connect_wait_mtx_);
+        connect_running_.store(false, std::memory_order_release);
+    }
     connect_wait_cv_.notify_all();
     if (connect_thread_.joinable()) {
         connect_thread_.join();
