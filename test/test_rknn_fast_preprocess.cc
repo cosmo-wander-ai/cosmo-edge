@@ -60,6 +60,17 @@ cosmo::nn::BlobDesc PackedImageDesc(int height, int width, cosmo::nn::ImageForma
 
 }  // namespace
 
+TEST_CASE("RKNN prompt tensors accept inserted singleton axes only", "[nn][rknn][tensor-input]") {
+    using cosmo::nn::MatchesRknnPaddedTensorShape;
+    CHECK(MatchesRknnPaddedTensorShape({1, 6, 2}, {1, 6, 1, 2}));
+    CHECK(MatchesRknnPaddedTensorShape({1, 6}, {1, 1, 1, 6}));
+    CHECK(MatchesRknnPaddedTensorShape({1}, {1, 1, 1, 1}));
+    CHECK_FALSE(MatchesRknnPaddedTensorShape({1, 6, 2}, {1, 2, 1, 6}));
+    CHECK_FALSE(MatchesRknnPaddedTensorShape({1, 12}, {1, 6, 1, 2}));
+    CHECK_FALSE(MatchesRknnPaddedTensorShape({1, 1, 6}, {1, 6, 1, 1}));
+    CHECK_FALSE(MatchesRknnPaddedTensorShape({}, {1, 1, 1, 1}));
+}
+
 TEST_CASE("RKNN native normalization is independent of model size", "[nn][rknn][fast-preprocess]") {
     using namespace cosmo::nn;
     CHECK(IsRknnNativeNormalizeContract({0.0f, 0.0f, 0.0f}, {}, 0.00392157f, {1, 640, 640, 3}));
