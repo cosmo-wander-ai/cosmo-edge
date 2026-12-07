@@ -11,12 +11,11 @@ Block* AllocatorCpu::Allocate(size_t size) {
     if (size == 0)
         return nullptr;
 
-    auto* data = static_cast<uint8_t*>(std::malloc(size));
-    if (!data)
+    auto block  = std::make_unique<Block>();
+    block->data = static_cast<uint8_t*>(std::malloc(size));
+    if (!block->data)
         return nullptr;
 
-    auto block  = std::make_unique<Block>();
-    block->data = data;
     block->size = size;
 
     return block.release();
