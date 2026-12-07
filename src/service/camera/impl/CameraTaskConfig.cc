@@ -126,6 +126,7 @@ util::ErrorEnum CameraServiceImpl::SaveTask(const std::string& cameraId, const s
         return util::ErrorEnum::CameraNotExist;
     }
 
+    camera->WaitForSwitchThread();
     std::string scheduleName;
     if (!ServiceRegistry::Instance().Get<IScheduleService>().Exist(scheduleId, scheduleName)) {
         return util::ErrorEnum::TimeTemplateNotExist;

@@ -163,9 +163,7 @@ public:
     void InitCameraEntities() override;
     util::ErrorEnum SwitchManagedTask(const std::string& cameraId, const std::string& algorithmId,
                                       bool enabled) override;
-    bool FlushConfiguration() override {
-        return SaveConfig();
-    }
+    bool FlushConfiguration() override;
 
 private:
     // ---- Config persistence ----

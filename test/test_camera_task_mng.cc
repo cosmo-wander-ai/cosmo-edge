@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -217,6 +218,41 @@ TEST_CASE("CameraServiceImpl basic task operations", "[CameraServiceImpl]") {
         auto ret = fx.svc.DeleteTask(fx.cameraId, "non_existent");
         REQUIRE(ret == util::ErrorEnum::TaskNotExist);
     }
+}
+
+TEST_CASE("Flushing a camera waits for an ongoing URL update", "[CameraService][concurrency]") {
+    using namespace std::chrono_literals;
+    TestFixture fx("test_camera_flush", "rtsp://127.0.0.1:1/old");
+    MsgCameraInfo config;
+    config.videoChannelId = fx.cameraId;
+    config.channelName    = "updated";
+    config.url            = "rtsp://127.0.0.1:1/new";
+
+    std::promise<void> updating, release, flushing;
+    auto released = release.get_future();
+    REQUIRE_CALL(fx.mocks.taskSvc, TaskChannelSetUrl(fx.cameraId, config.url))
+        .LR_SIDE_EFFECT(updating.set_value())
+        .LR_SIDE_EFFECT(released.wait_for(5s));
+    auto update = std::async(std::launch::async, [&] { return fx.svc.Update(config); });
+    REQUIRE(updating.get_future().wait_for(3s) == std::future_status::ready);
+    auto flush         = std::async(std::launch::async, [&] {
+        flushing.set_value();
+        return fx.svc.FlushConfiguration();
+    });
+    const auto started = flushing.get_future().wait_for(3s);
+    const auto pending = flush.wait_for(50ms);
+    release.set_value();
+    REQUIRE(update.get() == util::ErrorEnum::Success);
+    REQUIRE(flush.get());
+    CHECK(started == std::future_status::ready);
+    CHECK(pending == std::future_status::timeout);
+
+    std::ifstream input(CameraConfigRoot() / "cameraList.json");
+    const auto saved = nlohmann::json::parse(input);
+    REQUIRE(saved.size() == 1);
+    CHECK(saved[0].at("videoChannelId") == fx.cameraId);
+    CHECK(saved[0].at("channelName") == config.channelName);
+    CHECK(saved[0].at("url") == config.url);
 }
 
 TEST_CASE("CameraServiceImpl supports more than five tasks per channel", "[CameraServiceImpl]") {
@@ -490,6 +526,40 @@ TEST_CASE("CameraServiceImpl SaveOrUpdateTask commits configuration atomically",
 
         std::vector<MsgDynamicKeyValue> saved_params;
         CHECK(fx.svc.QueryTaskParam(fx.cameraId, "test_alg", saved_params) == util::ErrorEnum::TaskNotExist);
+    }
+
+    SECTION("a save immediately after switch-on preserves both task snapshots") {
+        REQUIRE(fx.svc.PrepareTask(fx.cameraId, "test_alg", params, "sched1") == util::ErrorEnum::Success);
+        std::vector<MsgTaskConfig> applied;
+        const auto task_id = fx.cameraId + "_test_alg";
+        ALLOW_CALL(fx.mocks.taskSvc, SetTaskParam(fx.cameraId, task_id, _))
+            .LR_SIDE_EFFECT(applied.push_back(_3))
+            .RETURN(true);
+        REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+        params.params[0].value = "20";
+        params.areas[0].name   = "zone-2";
+        REQUIRE(fx.svc.SaveOrUpdateTask(fx.cameraId, "test_alg", params, "sched1") ==
+                util::ErrorEnum::Success);
+        REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", false) == util::ErrorEnum::Success);
+        DrainSwitchThreads(fx.svc);
+        REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+        DrainSwitchThreads(fx.svc);
+
+        REQUIRE(applied.size() == 2);
+        REQUIRE(applied[0].areas.size() == 1);
+        REQUIRE(applied[1].areas.size() == 1);
+        CHECK(FindParamValue(applied[0], "param.threshold") == "10");
+        CHECK(applied[0].areas[0].name == "zone-1");
+        CHECK(FindParamValue(applied[1], "param.threshold") == "20");
+        CHECK(applied[1].areas[0].name == "zone-2");
+        const auto directory = CameraConfigRoot() / fx.cameraId / "test_alg";
+        CameraTaskUnitParam disk_params;
+        CameraTaskUnitArea disk_areas;
+        REQUIRE(util::LoadStructFromJsonFile((directory / "param.json").string(), disk_params));
+        REQUIRE(util::LoadStructFromJsonFile((directory / "area.json").string(), disk_areas));
+        CHECK(FindParamValue(disk_params.params, "param.threshold") == "20");
+        REQUIRE(disk_areas.areas.size() == 1);
+        CHECK(disk_areas.areas[0].name == "zone-2");
     }
 
     SECTION("validation failure preserves an existing task") {

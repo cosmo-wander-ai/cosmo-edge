@@ -93,6 +93,7 @@ void NetworkConfigServiceImpl::StopAsyncApply() {
 }
 
 void NetworkConfigServiceImpl::GetMacs() {
+    std::unique_lock<std::shared_mutex> lock(mtx_);
     if (mac_infos_.empty() || main_mac_.empty() || sub_mac_.empty()) {
         mac_infos_ = ServiceRegistry::Instance().Get<IDeviceHardware>().GetMacs();
         for (const auto& macInfo : mac_infos_) {
