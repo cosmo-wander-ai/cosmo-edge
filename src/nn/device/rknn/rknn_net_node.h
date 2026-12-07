@@ -16,6 +16,7 @@ namespace cosmo::nn {
 
 inline constexpr char kRknnRgbUint8InputContract[] = "cosmo.rknn.input.rgb_u8_nhwc_0_255_to_0_1.v1";
 
+bool MatchesRknnPaddedTensorShape(const DimsVector& logical, const DimsVector& compiled);
 bool IsRknnRgbUint8InputContract(const std::string& contract);
 bool IsRknnNativeInt8InputCompatible(const rknn_tensor_attr& attr, const BlobDesc& desc);
 bool IsRknnNativeYolov8OutputCompatible(const std::vector<rknn_tensor_attr>& attrs,
@@ -81,7 +82,10 @@ private:
 
     Status QueryTensorAttributes();
     Status PrepareInputSize();
-    Status PrepareInput(const Blob& blob, std::vector<float>& nhwc, int& height, int& width) const;
+    Status SetImageInput(Blob& blob, int& height, int& width);
+    Status SetTensorInputs(const std::vector<std::shared_ptr<Blob>>& blobs);
+    Status PrepareInput(Blob& blob, const rknn_tensor_attr& attr, std::vector<float>& nhwc, int& height,
+                        int& width) const;
     Status PrepareNativeCompatibilityInput(const Blob& blob, std::vector<float>& nhwc, int& height,
                                            int& width) const;
     std::vector<int> TensorShape(const rknn_tensor_attr& attr) const;
@@ -98,6 +102,9 @@ private:
     rknn_context context_{0};
     rknn_input_output_num io_count_{};
     std::vector<rknn_tensor_attr> input_attrs_;
+    std::vector<size_t> tensor_input_indices_;
+    std::vector<rknn_input> tensor_inputs_;
+    std::vector<std::vector<float>> tensor_input_nhwc_;
     std::vector<rknn_tensor_attr> output_attrs_;
     std::vector<rknn_output> runtime_outputs_;
     std::vector<RknnYolov8Head> float_yolov8_heads_;

@@ -207,6 +207,23 @@ const char* RknnCoreModeName(RknnCoreMode mode) {
     }
 }
 
+bool MatchesRknnPaddedTensorShape(const DimsVector& logical, const DimsVector& compiled) {
+    // The compiler can promote e.g. prompt coordinates [1,P,2] to [1,P,1,2].
+    // Only insertion of singleton axes preserves both the order and the strides of the data.
+    if (logical.empty() || logical.size() >= compiled.size() || logical.front() != 1 || compiled.front() != 1)
+        return false;
+    auto next = logical.begin();
+    for (int dim : compiled) {
+        if (dim <= 0)
+            return false;
+        if (next != logical.end() && *next == dim)
+            ++next;
+        else if (dim != 1)
+            return false;
+    }
+    return next == logical.end();
+}
+
 bool IsRknnRgbUint8InputContract(const std::string& contract) {
     return contract == kRknnRgbUint8InputContract;
 }
@@ -484,6 +501,9 @@ void RknnNetNode::DestroyContext() {
         context_ = 0;
     }
     input_attrs_.clear();
+    tensor_input_indices_.clear();
+    tensor_inputs_.clear();
+    tensor_input_nhwc_.clear();
     output_attrs_.clear();
     std::vector<rknn_output>().swap(runtime_outputs_);
     std::vector<RknnYolov8Head>().swap(float_yolov8_heads_);
@@ -705,9 +725,9 @@ Status RknnNetNode::QueryTensorAttributes() {
     int result = rknn_query(context_, RKNN_QUERY_IN_OUT_NUM, &io_count_, sizeof(io_count_));
     if (result != RKNN_SUCC)
         return RknnError("RKNN_QUERY_IN_OUT_NUM", result);
-    if (io_count_.n_input != 1 || io_count_.n_output == 0 || io_count_.n_output > 64)
-        return Status(COSMO_NN_ERR_UNSUPPORT_NET,
-                      "RKNN backend currently requires one input and 1-64 outputs");
+    if (io_count_.n_input == 0 || io_count_.n_input > 64 || io_count_.n_output == 0 ||
+        io_count_.n_output > 64)
+        return Status(COSMO_NN_ERR_UNSUPPORT_NET, "RKNN backend requires 1-64 inputs and 1-64 outputs");
 
     input_attrs_.resize(io_count_.n_input);
     for (uint32_t index = 0; index < io_count_.n_input; ++index) {
@@ -876,6 +896,25 @@ Status RknnNetNode::InitializeLoadedContext(uint64_t context_sequence) {
         DestroyContext();
         return Status(COSMO_NN_ERR_INVALID_CFG, "RKNN input count does not match config.json");
     }
+    if (io_count_.n_input > 1) {
+        // RKNN indices need not follow the config order used to wire the graph.
+        tensor_inputs_.resize(io_count_.n_input);
+        tensor_input_nhwc_.resize(io_count_.n_input);
+        for (const auto& attr : input_attrs_) {
+            const auto it = std::find(network_input_names.begin(), network_input_names.end(), attr.name);
+            if (it == network_input_names.end()) {
+                DestroyContext();
+                return Status(COSMO_NN_ERR_INVALID_CFG, "RKNN tensor input name does not match config.json");
+            }
+            const auto index = static_cast<size_t>(it - network_input_names.begin());
+            if (std::find(tensor_input_indices_.begin(), tensor_input_indices_.end(), index) !=
+                tensor_input_indices_.end()) {
+                DestroyContext();
+                return Status(COSMO_NN_ERR_INVALID_CFG, "RKNN tensor input names must be unique");
+            }
+            tensor_input_indices_.push_back(index);
+        }
+    }
     const size_t logical_outputs = yolov8_heads_ ? 1 : io_count_.n_output;
     if (network_output_names.size() != logical_outputs) {
         DestroyContext();
@@ -886,7 +925,7 @@ Status RknnNetNode::InitializeLoadedContext(uint64_t context_sequence) {
     // runtime tensor attributes, and allocation/binding decision. Conditional
     // publication hides the rejection reason from an otherwise compatible
     // producer and lets the later generic copy path win silently.
-    if (shared_resource && shared_resource->rknn_rga_binding_allowed)
+    if (io_count_.n_input == 1 && shared_resource && shared_resource->rknn_rga_binding_allowed)
         shared_resource->rknn_bound_input_provider = this;
 
     LOG_INFO(
@@ -926,37 +965,31 @@ Status RknnNetNode::InferTopShapes() {
     return Status{COSMO_NN_OK};
 }
 
-Status RknnNetNode::PrepareInput(const Blob& blob, std::vector<float>& nhwc, int& height, int& width) const {
-    auto& mutable_blob = const_cast<Blob&>(blob);
-    const auto desc    = mutable_blob.GetBlobDesc();
-    const auto handle  = mutable_blob.GetHandle();
+Status RknnNetNode::PrepareInput(Blob& blob, const rknn_tensor_attr& attr, std::vector<float>& nhwc,
+                                 int& height, int& width) const {
+    const auto& desc  = blob.GetBlobDesc();
+    const auto handle = blob.GetHandle();
     if (!handle.base || desc.data_type != DATA_TYPE_FLOAT || desc.data_format != DATA_FORMAT_NCHW ||
-        desc.dims.size() != 4 || desc.dims[0] != 1 || desc.dims[1] <= 0 || desc.dims[2] <= 0 ||
-        desc.dims[3] <= 0) {
-        return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN input must be a non-empty batch-1 NCHW float blob");
-    }
-    const int channels = desc.dims[1];
-    height             = desc.dims[2];
-    width              = desc.dims[3];
-    if (channels != 3)
-        return Status(COSMO_NN_ERR_UNSUPPORT_NET, "RKNN CV backend currently requires three channels");
-    if (BlobElementCount(desc) != TensorElementCount(input_attrs_[0]))
-        return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN input shape does not match the model");
+        desc.dims.empty() || desc.dims.front() != 1 || attr.n_dims != 4 || attr.dims[0] != 1)
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN input must be a non-empty batch-1 float tensor");
 
-    const auto& attr = input_attrs_[0];
-    if (attr.n_dims != 4)
-        return Status(COSMO_NN_ERR_UNSUPPORT_NET, "RKNN CV backend requires a four-dimensional input");
-    if (attr.fmt == RKNN_TENSOR_NHWC) {
-        if (attr.dims[0] != 1 || attr.dims[1] != static_cast<uint32_t>(height) ||
-            attr.dims[2] != static_cast<uint32_t>(width) || attr.dims[3] != 3)
-            return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN NHWC model dimensions do not match the graph");
-    } else if (attr.fmt == RKNN_TENSOR_NCHW) {
-        if (attr.dims[0] != 1 || attr.dims[1] != 3 || attr.dims[2] != static_cast<uint32_t>(height) ||
-            attr.dims[3] != static_cast<uint32_t>(width))
-            return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN NCHW model dimensions do not match the graph");
-    } else {
+    auto shape = TensorShape(attr);
+    if (shape.size() != 4 || BlobElementCount(desc) != TensorElementCount(attr))
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN input shape does not match the model");
+    if (attr.fmt == RKNN_TENSOR_NHWC)
+        std::rotate(shape.begin() + 1, shape.end() - 1, shape.end());
+    else if (attr.fmt != RKNN_TENSOR_NCHW)
         return Status(COSMO_NN_ERR_UNSUPPORT_NET, "RKNN input format must be NCHW or NHWC");
-    }
+
+    if (desc.dims != shape && (io_count_.n_input == 1 || !MatchesRknnPaddedTensorShape(desc.dims, shape)))
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN tensor dimensions do not match the graph");
+    const int channels = shape[1];
+    height             = shape[2];
+    width              = shape[3];
+    if (channels <= 0 || height <= 0 || width <= 0)
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN tensor requires positive dimensions");
+    if (io_count_.n_input == 1 && channels != 3)
+        return Status(COSMO_NN_ERR_UNSUPPORT_NET, "RKNN CV backend currently requires three channels");
 
     const size_t plane = static_cast<size_t>(height) * static_cast<size_t>(width);
     try {
@@ -1003,38 +1036,15 @@ Status RknnNetNode::PrepareNativeCompatibilityInput(const Blob& blob, std::vecto
     return Status{COSMO_NN_OK};
 }
 
-Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
-                            std::vector<std::shared_ptr<Blob>>& top_blobs) {
-    const auto mutex_wait_started = MetricsClock::now();
-    std::unique_lock<std::mutex> lock(mutex_);
-    const auto scope = detector_model_ ? RknnModelScope::Detector : RknnModelScope::Other;
-    GetInferencePipelineMetrics().RecordRknnMutexWait(ElapsedNanoseconds(mutex_wait_started), scope);
-    if (context_ == 0)
-        return Status(COSMO_NN_ERR_GRAPH_NOT_INIT, "RKNN context is not initialized");
-    if (bottom_blobs.size() != 1 || !bottom_blobs[0])
-        return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN backend requires exactly one input blob");
-    const size_t logical_outputs = yolov8_heads_ ? 1 : output_attrs_.size();
-    if (top_blobs.size() != logical_outputs)
-        return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN output blob count mismatch");
-    if (yolov8_heads_ && shared_resource)
-        shared_resource->yolov8_candidate_batch.Reset();
-
-    timer.Start();
-    const auto forward_started = MetricsClock::now();
-    const auto finish          = [&](Status status) -> Status {
-        timer.Stop();
-        GetInferencePipelineMetrics().RecordRknnForward(ElapsedNanoseconds(forward_started), bool(status),
-                                                                 scope);
-        return status;
-    };
-    int input_height = 0, input_width = 0;
+Status RknnNetNode::SetImageInput(Blob& blob, int& input_height, int& input_width) {
+    const auto scope            = detector_model_ ? RknnModelScope::Detector : RknnModelScope::Other;
     bool native_int8            = false;
     bool uint8_contract_input   = false;
     bool compatibility_fallback = false;
     rknn_input input{};
     input.index                 = 0;
     const auto prepare_started  = MetricsClock::now();
-    const auto input_desc       = bottom_blobs[0]->GetBlobDesc();
+    const auto input_desc       = blob.GetBlobDesc();
     const bool rga_native_uint8 = bound_input_mode_ == BoundInputMode::RgaNativeUint8;
     bool rga_bound_frame        = false;
     if (shared_resource && shared_resource->rknn_bound_input_target.frame_ready &&
@@ -1049,8 +1059,7 @@ Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
         if (target.owner != this || !HasRgaBoundInput() || !blob_matches ||
             target.generation != bound_input_generation_ ||
             !target.Matches(input_desc.dims[1], input_desc.dims[2])) {
-            return finish(
-                Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN RGA bound input frame has a stale target"));
+            return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN RGA bound input frame has a stale target");
         }
         input_height    = target.height;
         input_width     = target.width;
@@ -1070,12 +1079,11 @@ Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
                                : IsRknnNativeInt8InputCompatible(attr, input_desc);
         if (native_int8) {
             const auto count = BlobElementCount(input_desc);
-            if (!bottom_blobs[0]->GetHandle().base || count == 0 ||
-                count > std::numeric_limits<uint32_t>::max()) {
+            if (!blob.GetHandle().base || count == 0 || count > std::numeric_limits<uint32_t>::max()) {
                 prepare_status =
                     Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN native input exceeds runtime size limit");
             } else {
-                input.buf          = bottom_blobs[0]->GetHandle().base;
+                input.buf          = blob.GetHandle().base;
                 input.size         = static_cast<uint32_t>(count);
                 input.pass_through = 1;
                 input.type         = RKNN_TENSOR_INT8;
@@ -1086,20 +1094,19 @@ Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
             }
         } else if (IsRknnRgbUint8InputContract(input_contract_)) {
             const auto count = BlobElementCount(input_desc);
-            if (!bottom_blobs[0]->GetHandle().base || count == 0 ||
-                count > std::numeric_limits<uint32_t>::max()) {
+            if (!blob.GetHandle().base || count == 0 || count > std::numeric_limits<uint32_t>::max()) {
                 prepare_status = Status(COSMO_NN_ERR_INVALID_INPUT,
                                         "RKNN UINT8 contract input exceeds runtime size limit");
             } else {
                 try {
                     input_uint8_.resize(count);
                 } catch (const std::bad_alloc&) {
-                    return finish(Status(COSMO_NN_ERR_OUT_OF_MEMORY,
-                                         "Not enough memory for RKNN UINT8 contract input"));
+                    return Status(COSMO_NN_ERR_OUT_OF_MEMORY,
+                                  "Not enough memory for RKNN UINT8 contract input");
                 }
                 std::string conversion_reason;
                 const bool converted = CopyRknnPackedNativeInt8ToUint8(
-                    static_cast<const int8_t*>(bottom_blobs[0]->GetHandle().base), count, input_uint8_.data(),
+                    static_cast<const int8_t*>(blob.GetHandle().base), count, input_uint8_.data(),
                     input_uint8_.size(), input_desc.dims[1], input_desc.dims[2], input_desc.dims[3],
                     input_desc.dims[2], &conversion_reason);
                 if (!converted) {
@@ -1113,17 +1120,15 @@ Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
             }
         } else {
             compatibility_fallback = true;
-            prepare_status =
-                PrepareNativeCompatibilityInput(*bottom_blobs[0], input_nhwc_, input_height, input_width);
+            prepare_status = PrepareNativeCompatibilityInput(blob, input_nhwc_, input_height, input_width);
         }
     } else {
-        prepare_status = PrepareInput(*bottom_blobs[0], input_nhwc_, input_height, input_width);
+        prepare_status = PrepareInput(blob, input_attrs_.front(), input_nhwc_, input_height, input_width);
         if (prepare_status && IsRknnRgbUint8InputContract(input_contract_)) {
             try {
                 input_uint8_.resize(input_nhwc_.size());
             } catch (const std::bad_alloc&) {
-                return finish(
-                    Status(COSMO_NN_ERR_OUT_OF_MEMORY, "Not enough memory for RKNN UINT8 contract input"));
+                return Status(COSMO_NN_ERR_OUT_OF_MEMORY, "Not enough memory for RKNN UINT8 contract input");
             }
             std::string conversion_reason;
             if (!ConvertRknnNormalizedFloatToUint8(input_nhwc_.data(), input_nhwc_.size(),
@@ -1137,7 +1142,7 @@ Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
     }
     GetInferencePipelineMetrics().RecordRknnPrepare(ElapsedNanoseconds(prepare_started), scope);
     if (!prepare_status)
-        return finish(prepare_status);
+        return prepare_status;
     if (uint8_contract_input) {
         input.buf          = input_uint8_.data();
         input.size         = static_cast<uint32_t>(input_uint8_.size());
@@ -1146,7 +1151,7 @@ Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
         input.fmt          = RKNN_TENSOR_NHWC;
     } else if (!native_int8 && !rga_bound_frame) {
         if (input_nhwc_.size() > std::numeric_limits<uint32_t>::max() / sizeof(float))
-            return finish(Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN input exceeds the runtime size limit"));
+            return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN input exceeds the runtime size limit");
         input.buf          = input_nhwc_.data();
         input.size         = static_cast<uint32_t>(input_nhwc_.size() * sizeof(float));
         input.pass_through = 0;
@@ -1157,8 +1162,7 @@ Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
     }
     bool use_bound_input = rga_bound_frame;
     if (bound_input_memory_ && !native_int8 && !rga_bound_frame) {
-        return finish(
-            Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN bound input cannot accept a non-native tensor"));
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN bound input cannot accept a non-native tensor");
     }
     if (native_int8 && !bound_input_memory_ && bound_input_eligible_ && RknnBoundInputEnabled()) {
         std::string bind_reason;
@@ -1193,13 +1197,13 @@ Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
         GetInferencePipelineMetrics().RecordRknnBoundInputCopy(ElapsedNanoseconds(copy_started),
                                                                copied ? source_bytes : 0, copied);
         if (!copied)
-            return finish(Status(COSMO_NN_ERR_INVALID_INPUT, copy_reason));
+            return Status(COSMO_NN_ERR_INVALID_INPUT, copy_reason);
         const auto sync_started = MetricsClock::now();
         const int sync_result   = rknn_mem_sync(context_, bound_input_memory_, RKNN_MEMORY_SYNC_TO_DEVICE);
         GetInferencePipelineMetrics().RecordRknnBoundInputSync(ElapsedNanoseconds(sync_started),
                                                                sync_result == RKNN_SUCC);
         if (sync_result != RKNN_SUCC)
-            return finish(RknnError("rknn_mem_sync", sync_result));
+            return RknnError("rknn_mem_sync", sync_result);
         GetInferencePipelineMetrics().RecordRknnBoundInputFrame();
         use_bound_input = true;
     }
@@ -1209,7 +1213,7 @@ Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
         GetInferencePipelineMetrics().RecordRknnBoundInputSync(ElapsedNanoseconds(sync_from_started),
                                                                sync_result == RKNN_SUCC);
         if (sync_result != RKNN_SUCC)
-            return finish(RknnError("rknn_mem_sync from device", sync_result));
+            return RknnError("rknn_mem_sync from device", sync_result);
 
         std::string requantize_reason;
         const auto requantize_started = MetricsClock::now();
@@ -1219,14 +1223,14 @@ Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
         GetInferencePipelineMetrics().RecordRknnRgaBoundInputRequantize(
             ElapsedNanoseconds(requantize_started), requantized);
         if (!requantized)
-            return finish(Status(COSMO_NN_ERR_INVALID_INPUT, requantize_reason));
+            return Status(COSMO_NN_ERR_INVALID_INPUT, requantize_reason);
 
         const auto sync_to_started = MetricsClock::now();
         sync_result                = rknn_mem_sync(context_, bound_input_memory_, RKNN_MEMORY_SYNC_TO_DEVICE);
         GetInferencePipelineMetrics().RecordRknnBoundInputSync(ElapsedNanoseconds(sync_to_started),
                                                                sync_result == RKNN_SUCC);
         if (sync_result != RKNN_SUCC)
-            return finish(RknnError("rknn_mem_sync to device", sync_result));
+            return RknnError("rknn_mem_sync to device", sync_result);
     }
     if (rga_bound_frame)
         GetInferencePipelineMetrics().RecordRknnRgaBoundInputFrame(rga_native_uint8);
@@ -1237,10 +1241,81 @@ Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
         result                        = rknn_inputs_set(context_, 1, &input);
         GetInferencePipelineMetrics().RecordRknnInputsSet(ElapsedNanoseconds(inputs_set_started), scope);
         if (result != RKNN_SUCC)
-            return finish(RknnError("rknn_inputs_set", result));
+            return RknnError("rknn_inputs_set", result);
     }
+    return Status{COSMO_NN_OK};
+}
+
+Status RknnNetNode::SetTensorInputs(const std::vector<std::shared_ptr<Blob>>& blobs) {
+    for (size_t i = 0; i < input_attrs_.size(); ++i) {
+        const auto& attr   = input_attrs_[i];
+        auto& blob         = *blobs[tensor_input_indices_[i]];
+        const auto& desc   = blob.GetBlobDesc();
+        auto& input        = tensor_inputs_[i];
+        const size_t count = BlobElementCount(desc);
+        if (!UsesHostMemory(desc.device_type) || desc.data_type != DATA_TYPE_FLOAT || count == 0 ||
+            count != TensorElementCount(attr) || count > std::numeric_limits<uint32_t>::max() / sizeof(float))
+            return Status(COSMO_NN_ERR_INVALID_INPUT,
+                          "Invalid RKNN float tensor: " + network_input_names[tensor_input_indices_[i]]);
+        input       = {};
+        input.index = attr.index;
+        input.size  = static_cast<uint32_t>(count * sizeof(float));
+        input.type  = RKNN_TENSOR_FLOAT32;
+        if (attr.n_dims == 4 && attr.fmt != RKNN_TENSOR_UNDEFINED) {
+            // Runtime 2.3.2 accepts NHWC source data on the float conversion path.
+            int height = 0, width = 0;
+            auto status = PrepareInput(blob, attr, tensor_input_nhwc_[i], height, width);
+            if (!status)
+                return status;
+            input.fmt = RKNN_TENSOR_NHWC;
+            input.buf = tensor_input_nhwc_[i].data();
+        } else {
+            if (TensorShape(attr) != desc.dims || !blob.GetHandle().base)
+                return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN tensor shape or data mismatch: " +
+                                                              network_input_names[tensor_input_indices_[i]]);
+            input.fmt = attr.fmt;
+            input.buf = blob.GetHandle().base;
+        }
+    }
+    const auto start = MetricsClock::now();
+    const int result = rknn_inputs_set(context_, io_count_.n_input, tensor_inputs_.data());
+    GetInferencePipelineMetrics().RecordRknnInputsSet(ElapsedNanoseconds(start), RknnModelScope::Other);
+    return result == RKNN_SUCC ? Status{COSMO_NN_OK} : RknnError("rknn_inputs_set", result);
+}
+
+Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
+                            std::vector<std::shared_ptr<Blob>>& top_blobs) {
+    const auto mutex_wait_started = MetricsClock::now();
+    std::unique_lock<std::mutex> lock(mutex_);
+    const auto scope = detector_model_ ? RknnModelScope::Detector : RknnModelScope::Other;
+    GetInferencePipelineMetrics().RecordRknnMutexWait(ElapsedNanoseconds(mutex_wait_started), scope);
+    if (context_ == 0)
+        return Status(COSMO_NN_ERR_GRAPH_NOT_INIT, "RKNN context is not initialized");
+    if (bottom_blobs.size() != input_attrs_.size() ||
+        std::any_of(bottom_blobs.begin(), bottom_blobs.end(), [](const auto& blob) { return !blob; }))
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN input blobs do not match the model");
+    const size_t logical_outputs = yolov8_heads_ ? 1 : output_attrs_.size();
+    if (top_blobs.size() != logical_outputs)
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN output blob count mismatch");
+    if (yolov8_heads_ && shared_resource)
+        shared_resource->yolov8_candidate_batch.Reset();
+
+    timer.Start();
+    const auto forward_started = MetricsClock::now();
+    const auto finish          = [&](Status status) -> Status {
+        timer.Stop();
+        GetInferencePipelineMetrics().RecordRknnForward(ElapsedNanoseconds(forward_started), bool(status),
+                                                                 scope);
+        return status;
+    };
+    int input_height = 0, input_width = 0;
+    auto input_status = bottom_blobs.size() == 1
+                            ? SetImageInput(*bottom_blobs.front(), input_height, input_width)
+                            : SetTensorInputs(bottom_blobs);
+    if (!input_status)
+        return finish(input_status);
     const auto run_started = MetricsClock::now();
-    result                 = rknn_run(context_, nullptr);
+    int result             = rknn_run(context_, nullptr);
     GetInferencePipelineMetrics().RecordRknnRun(ElapsedNanoseconds(run_started), scope);
     if (result != RKNN_SUCC)
         return finish(RknnError("rknn_run", result));
