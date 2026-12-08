@@ -272,7 +272,7 @@ namespace {
             // Capture logDir by value so the cleanup thread never reads FLAGS_log_dir.
             auto logDirPath = fs::path(logDir);
             g_stopRequested.store(false, std::memory_order_relaxed);
-            g_thrCleanLog = std::thread([appName, vecSeverity, logDirPath]() {
+            g_thrCleanLog = std::thread([vecSeverity, logDirPath]() {
                 int times = 0;
                 while (true) {
                     std::unique_lock lock(g_mtxStop);
