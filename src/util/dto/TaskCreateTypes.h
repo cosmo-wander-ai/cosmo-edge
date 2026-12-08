@@ -107,6 +107,7 @@ struct MsgPTaskTarget {
     MsgRectReal box;
     std::optional<util::Quad> oriented_corners;
     std::vector<MsgAiConfidence> confidence;
+    std::optional<MsgAiConfidence> classification;
     std::vector<int> groupEls;
     bool bHaveMatchInfo{false};
     MsgMatchInfo matchInfo;
