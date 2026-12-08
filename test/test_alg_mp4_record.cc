@@ -212,17 +212,58 @@ struct Environment {
         return fs::path(cosmo::path::GetEventPath(1700000000000)) / (id + suffix);
     }
 };
+struct Mp4InputCloser {
+    void operator()(MP4FileHandle input) const {
+        MP4Close(input);
+    }
+};
+
+struct H264DecodeInput {
+    H264DecodeInput()                                  = default;
+    H264DecodeInput(const H264DecodeInput&)            = delete;
+    H264DecodeInput& operator=(const H264DecodeInput&) = delete;
+
+    AVFormatContext* input{};
+    AVCodecContext* decoder{};
+    AVFrame* frame{};
+    AVPacket* packet{};
+    int stream_index{-1};
+
+    void Open(const fs::path& path) {
+        REQUIRE(avformat_open_input(&input, path.c_str(), nullptr, nullptr) == 0);
+        REQUIRE(avformat_find_stream_info(input, nullptr) >= 0);
+        stream_index = av_find_best_stream(input, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+        REQUIRE(stream_index >= 0);
+        const auto* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+        REQUIRE(codec != nullptr);
+        decoder = avcodec_alloc_context3(codec);
+        REQUIRE(decoder != nullptr);
+        REQUIRE(avcodec_parameters_to_context(decoder, input->streams[stream_index]->codecpar) == 0);
+        decoder->thread_count = 1;
+        REQUIRE(avcodec_open2(decoder, codec, nullptr) == 0);
+        frame = av_frame_alloc();
+        REQUIRE(frame != nullptr);
+        packet = av_packet_alloc();
+        REQUIRE(packet != nullptr);
+    }
+
+    ~H264DecodeInput() {
+        av_packet_free(&packet);
+        av_frame_free(&frame);
+        avcodec_free_context(&decoder);
+        avformat_close_input(&input);
+    }
+};
+
 struct Reader {
-    MP4FileHandle handle;
+    std::unique_ptr<void, Mp4InputCloser> owner;
+    const MP4FileHandle handle;
     MP4TrackId track;
-    explicit Reader(const fs::path& file) : handle(MP4Read(file.c_str())) {
+    explicit Reader(const fs::path& file) : owner(MP4Read(file.c_str())), handle(owner.get()) {
         REQUIRE(handle != MP4_INVALID_FILE_HANDLE);
         REQUIRE(MP4GetNumberOfTracks(handle, MP4_VIDEO_TRACK_TYPE) == 1);
         track = MP4FindTrackId(handle, 0, MP4_VIDEO_TRACK_TYPE);
         REQUIRE(track != MP4_INVALID_TRACK_ID);
-    }
-    ~Reader() {
-        MP4Close(handle);
     }
     void CheckParameters(Codec codec) {
         struct Headers {
@@ -738,49 +779,31 @@ TEST_CASE("Real B-frame file retains display order through recording and raw pre
         raw.Stop();
     }
     const auto verify_decode = [](const fs::path& path) {
-        AVFormatContext* input = nullptr;
-        REQUIRE(avformat_open_input(&input, path.c_str(), nullptr, nullptr) == 0);
-        REQUIRE(avformat_find_stream_info(input, nullptr) >= 0);
-        const int index = av_find_best_stream(input, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
-        REQUIRE(index >= 0);
-        auto* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
-        REQUIRE(codec != nullptr);
-        auto* decoder = avcodec_alloc_context3(codec);
-        REQUIRE(decoder != nullptr);
-        REQUIRE(avcodec_parameters_to_context(decoder, input->streams[index]->codecpar) == 0);
-        decoder->thread_count = 1;
-        REQUIRE(avcodec_open2(decoder, codec, nullptr) == 0);
-        auto* frame = av_frame_alloc();
-        auto* pkt   = av_packet_alloc();
-        REQUIRE(frame != nullptr);
-        REQUIRE(pkt != nullptr);
+        H264DecodeInput media;
+        media.Open(path);
         int frames       = 0;
         int64_t last     = std::numeric_limits<int64_t>::min();
         const auto drain = [&] {
             int ret;
-            while ((ret = avcodec_receive_frame(decoder, frame)) == 0) {
-                REQUIRE(frame->best_effort_timestamp != AV_NOPTS_VALUE);
-                CHECK(frame->best_effort_timestamp > last);
-                last = frame->best_effort_timestamp;
+            while ((ret = avcodec_receive_frame(media.decoder, media.frame)) == 0) {
+                REQUIRE(media.frame->best_effort_timestamp != AV_NOPTS_VALUE);
+                CHECK(media.frame->best_effort_timestamp > last);
+                last = media.frame->best_effort_timestamp;
                 ++frames;
-                av_frame_unref(frame);
+                av_frame_unref(media.frame);
             }
             REQUIRE((ret == AVERROR(EAGAIN) || ret == AVERROR_EOF));
         };
-        while (av_read_frame(input, pkt) == 0) {
-            if (pkt->stream_index == index) {
-                REQUIRE(avcodec_send_packet(decoder, pkt) == 0);
+        while (av_read_frame(media.input, media.packet) == 0) {
+            if (media.packet->stream_index == media.stream_index) {
+                REQUIRE(avcodec_send_packet(media.decoder, media.packet) == 0);
                 drain();
             }
-            av_packet_unref(pkt);
+            av_packet_unref(media.packet);
         }
-        REQUIRE(avcodec_send_packet(decoder, nullptr) == 0);
+        REQUIRE(avcodec_send_packet(media.decoder, nullptr) == 0);
         drain();
         CHECK(frames == 24);
-        av_packet_free(&pkt);
-        av_frame_free(&frame);
-        avcodec_free_context(&decoder);
-        avformat_close_input(&input);
     };
     verify_decode(env.File("_video.mp4"));
     verify_decode(raw_path);
@@ -1520,53 +1543,37 @@ TEST_CASE("Local B-frame repeat keeps one raw publisher and MP4 timeline", "[mp4
         raw.Stop();
     }
     for (const auto& path : {raw_path, env.File("_video.mp4")}) {
-        AVFormatContext* input = nullptr;
-        REQUIRE(avformat_open_input(&input, path.c_str(), nullptr, nullptr) == 0);
-        REQUIRE(avformat_find_stream_info(input, nullptr) >= 0);
-        const int index = av_find_best_stream(input, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
-        REQUIRE(index >= 0);
-        auto* decoder = avcodec_alloc_context3(avcodec_find_decoder(AV_CODEC_ID_H264));
-        REQUIRE(decoder != nullptr);
-        REQUIRE(avcodec_parameters_to_context(decoder, input->streams[index]->codecpar) == 0);
-        decoder->thread_count = 1;
-        REQUIRE(avcodec_open2(decoder, decoder->codec, nullptr) == 0);
-        auto* frame   = av_frame_alloc();
-        auto* encoded = av_packet_alloc();
-        REQUIRE(frame != nullptr);
-        REQUIRE(encoded != nullptr);
+        H264DecodeInput media;
+        media.Open(path);
         int frames = 0, packets = 0;
         int64_t prior_dts = std::numeric_limits<int64_t>::min();
         int64_t prior_pts = std::numeric_limits<int64_t>::min();
         const auto drain  = [&] {
             int ret;
-            while ((ret = avcodec_receive_frame(decoder, frame)) == 0) {
-                REQUIRE(frame->best_effort_timestamp != AV_NOPTS_VALUE);
-                CHECK(frame->best_effort_timestamp > prior_pts);
-                prior_pts = frame->best_effort_timestamp;
+            while ((ret = avcodec_receive_frame(media.decoder, media.frame)) == 0) {
+                REQUIRE(media.frame->best_effort_timestamp != AV_NOPTS_VALUE);
+                CHECK(media.frame->best_effort_timestamp > prior_pts);
+                prior_pts = media.frame->best_effort_timestamp;
                 ++frames;
-                av_frame_unref(frame);
+                av_frame_unref(media.frame);
             }
             REQUIRE((ret == AVERROR(EAGAIN) || ret == AVERROR_EOF));
         };
-        while (av_read_frame(input, encoded) == 0) {
-            if (encoded->stream_index == index) {
-                REQUIRE(encoded->dts != AV_NOPTS_VALUE);
-                CHECK(encoded->dts > prior_dts);
-                prior_dts = encoded->dts;
+        while (av_read_frame(media.input, media.packet) == 0) {
+            if (media.packet->stream_index == media.stream_index) {
+                REQUIRE(media.packet->dts != AV_NOPTS_VALUE);
+                CHECK(media.packet->dts > prior_dts);
+                prior_dts = media.packet->dts;
                 ++packets;
-                REQUIRE(avcodec_send_packet(decoder, encoded) == 0);
+                REQUIRE(avcodec_send_packet(media.decoder, media.packet) == 0);
                 drain();
             }
-            av_packet_unref(encoded);
+            av_packet_unref(media.packet);
         }
-        REQUIRE(avcodec_send_packet(decoder, nullptr) == 0);
+        REQUIRE(avcodec_send_packet(media.decoder, nullptr) == 0);
         drain();
         CHECK(packets == 72);
         CHECK(frames == 72);
-        av_packet_free(&encoded);
-        av_frame_free(&frame);
-        avcodec_free_context(&decoder);
-        avformat_close_input(&input);
     }
 }
 
@@ -1780,69 +1787,55 @@ TEST_CASE("Private local source repeats through raw and MP4 without presentation
         raw.Stop();
     }
     for (const auto& path : {raw_path, env.File("_video.mp4")}) {
-        AVFormatContext* input = nullptr;
-        REQUIRE(avformat_open_input(&input, path.c_str(), nullptr, nullptr) == 0);
-        REQUIRE(avformat_find_stream_info(input, nullptr) >= 0);
-        const int video = av_find_best_stream(input, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
-        REQUIRE(video >= 0);
-        auto* decoder = avcodec_alloc_context3(avcodec_find_decoder(AV_CODEC_ID_H264));
-        REQUIRE(decoder != nullptr);
-        REQUIRE(avcodec_parameters_to_context(decoder, input->streams[video]->codecpar) == 0);
-        decoder->thread_count = 1;
-        REQUIRE(avcodec_open2(decoder, decoder->codec, nullptr) == 0);
-        auto* frame   = av_frame_alloc();
-        auto* encoded = av_packet_alloc();
-        REQUIRE(frame != nullptr);
-        REQUIRE(encoded != nullptr);
+        H264DecodeInput media;
+        media.Open(path);
         size_t frames = 0, packets = 0;
         int64_t previous_dts = std::numeric_limits<int64_t>::min();
         int64_t previous_pts = std::numeric_limits<int64_t>::min();
         const auto drain     = [&] {
             int ret;
-            while ((ret = avcodec_receive_frame(decoder, frame)) == 0) {
-                REQUIRE(frame->best_effort_timestamp != AV_NOPTS_VALUE);
-                CHECK(frame->best_effort_timestamp > previous_pts);
-                previous_pts = frame->best_effort_timestamp;
+            while ((ret = avcodec_receive_frame(media.decoder, media.frame)) == 0) {
+                REQUIRE(media.frame->best_effort_timestamp != AV_NOPTS_VALUE);
+                CHECK(media.frame->best_effort_timestamp > previous_pts);
+                previous_pts = media.frame->best_effort_timestamp;
                 ++frames;
-                av_frame_unref(frame);
+                av_frame_unref(media.frame);
             }
             REQUIRE((ret == AVERROR(EAGAIN) || ret == AVERROR_EOF));
         };
-        while (av_read_frame(input, encoded) == 0) {
-            if (encoded->stream_index == video) {
-                REQUIRE(encoded->dts != AV_NOPTS_VALUE);
-                CHECK(encoded->dts > previous_dts);
-                previous_dts = encoded->dts;
+        while (av_read_frame(media.input, media.packet) == 0) {
+            if (media.packet->stream_index == media.stream_index) {
+                REQUIRE(media.packet->dts != AV_NOPTS_VALUE);
+                CHECK(media.packet->dts > previous_dts);
+                previous_dts = media.packet->dts;
                 REQUIRE(packets < adjusted_cts.size());
-                REQUIRE(encoded->pts != AV_NOPTS_VALUE);
+                REQUIRE(media.packet->pts != AV_NOPTS_VALUE);
                 const int64_t expected_cts =
-                    av_rescale_q(adjusted_cts[packets], source_time_base, input->streams[video]->time_base);
-                const int64_t output_cts = encoded->pts - encoded->dts;
+                    av_rescale_q(adjusted_cts[packets], source_time_base,
+                                 media.input->streams[media.stream_index]->time_base);
+                const int64_t output_cts = media.packet->pts - media.packet->dts;
                 INFO("packet=" << packets << " output CTS=" << output_cts << " expected=" << expected_cts);
                 CHECK(output_cts >= expected_cts - 1);
                 CHECK(output_cts <= expected_cts + 1);
                 if (path == env.File("_video.mp4") && (packets + 1) % packets_per_loop == 0) {
-                    const int64_t expected_duration = av_rescale_q(source_tail_duration, source_time_base,
-                                                                   input->streams[video]->time_base);
-                    INFO("MP4 tail sample=" << packets << " actual duration=" << encoded->duration
+                    const int64_t expected_duration =
+                        av_rescale_q(source_tail_duration, source_time_base,
+                                     media.input->streams[media.stream_index]->time_base);
+                    INFO("MP4 tail sample=" << packets << " actual duration=" << media.packet->duration
                                             << " expected=" << expected_duration);
-                    CHECK(encoded->duration >= expected_duration - 1);
-                    CHECK(encoded->duration <= expected_duration + 1);
+                    CHECK(media.packet->duration >= expected_duration - 1);
+                    CHECK(media.packet->duration <= expected_duration + 1);
                 }
                 ++packets;
-                REQUIRE(avcodec_send_packet(decoder, encoded) == 0);
+                REQUIRE(avcodec_send_packet(media.decoder, media.packet) == 0);
                 drain();
             }
-            av_packet_unref(encoded);
+            av_packet_unref(media.packet);
         }
-        REQUIRE(avcodec_send_packet(decoder, nullptr) == 0);
+        REQUIRE(avcodec_send_packet(media.decoder, nullptr) == 0);
         drain();
         CHECK(packets == packets_per_loop * 3);
         CHECK(frames == packets_per_loop * 3);
-        av_packet_free(&encoded);
-        av_frame_free(&frame);
-        avcodec_free_context(&decoder);
-        avformat_close_input(&input);
     }
 }
 

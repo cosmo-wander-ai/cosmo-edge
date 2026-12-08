@@ -57,7 +57,7 @@ TEST_CASE("System reboot support follows the inference backend", "[system][reboo
 }
 
 TEST_CASE("Factory reset preserves model authorization data", "[system][reset]") {
-    const auto root        = fs::temp_directory_path() / "cosmo_factory_reset_test";
+    const auto root        = fs::path(cosmo::path::GetBaseDir()) / "cosmo_factory_reset_test";
     const auto certificate = root / "model-guard" / "device-certificate.bin";
     std::error_code ec;
     fs::remove_all(root, ec);
@@ -78,7 +78,7 @@ TEST_CASE("SystemOperationServiceImpl: System operations", "[system][service]") 
     cosmo::service::SystemOperationServiceImpl sysOpSvc;
 
     SECTION("ExportLogs creates tar file successfully") {
-        std::string testRoot = "/tmp/cosmo sysop;test";
+        const auto testRoot = (fs::path(cosmo::path::GetBaseDir()) / "cosmo sysop;test").string();
         std::error_code cleanup_error;
         fs::remove_all(testRoot, cleanup_error);
         cosmo::test::ScopedPathOverride path_override(testRoot, testRoot);
@@ -172,7 +172,7 @@ TEST_CASE("Upgrade storage requires two and a half package sizes", "[system][upg
 }
 
 TEST_CASE("Upgrade storage cleanup removes only event images and videos", "[system][upgrade][storage]") {
-    const auto root       = fs::temp_directory_path() / "cosmo_upgrade_storage_cleanup_test";
+    const auto root       = fs::path(cosmo::path::GetBaseDir()) / "cosmo_upgrade_storage_cleanup_test";
     const auto event_root = root / "event";
     const auto outside    = root / "outside.jpg";
     std::error_code ec;
@@ -201,7 +201,7 @@ TEST_CASE("Upgrade storage cleanup removes only event images and videos", "[syst
 }
 
 TEST_CASE("Upgrade storage rechecks available space after confirmed cleanup", "[system][upgrade][storage]") {
-    const auto root       = fs::temp_directory_path() / "cosmo_upgrade_storage_recheck_test";
+    const auto root       = fs::path(cosmo::path::GetBaseDir()) / "cosmo_upgrade_storage_recheck_test";
     const auto event_root = root / "event";
     std::error_code ec;
     fs::remove_all(root, ec);
@@ -230,7 +230,7 @@ TEST_CASE("Upgrade storage rechecks available space after confirmed cleanup", "[
 }
 
 TEST_CASE("PacketUpgrade validates archive boundaries before extraction", "[system][upgrade][archive]") {
-    const auto root      = fs::temp_directory_path() / "cosmo_packet_upgrade_validation_test";
+    const auto root      = fs::path(cosmo::path::GetBaseDir()) / "cosmo_packet_upgrade_validation_test";
     const auto data_root = root / "data";
     const auto app_root  = root / "app";
     const auto staging   = root / "staging";

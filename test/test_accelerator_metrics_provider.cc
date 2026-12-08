@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 
 namespace {
@@ -19,17 +20,23 @@ public:
         stream << content;
         stream.close();
         REQUIRE(stream.good());
+        if (const char* existing = std::getenv("COSMO_RKNPU_LOAD_PATH"))
+            previous_ = existing;
         REQUIRE(setenv("COSMO_RKNPU_LOAD_PATH", path_.c_str(), 1) == 0);
     }
 
     ~ScopedNpuLoadFixture() {
-        unsetenv("COSMO_RKNPU_LOAD_PATH");
+        if (previous_)
+            setenv("COSMO_RKNPU_LOAD_PATH", previous_->c_str(), 1);
+        else
+            unsetenv("COSMO_RKNPU_LOAD_PATH");
         std::error_code error;
         std::filesystem::remove(path_, error);
     }
 
 private:
     std::filesystem::path path_;
+    std::optional<std::string> previous_;
 };
 
 }  // namespace
