@@ -16,6 +16,7 @@ namespace cosmo::nn {
 
 inline constexpr char kRknnRgbUint8InputContract[] = "cosmo.rknn.input.rgb_u8_nhwc_0_255_to_0_1.v1";
 
+bool IsRknnInt32InputCompatible(const rknn_tensor_attr& attr, const BlobDesc& desc);
 bool MatchesRknnPaddedTensorShape(const DimsVector& logical, const DimsVector& compiled);
 bool IsRknnRgbUint8InputContract(const std::string& contract);
 bool IsRknnNativeInt8InputCompatible(const rknn_tensor_attr& attr, const BlobDesc& desc);

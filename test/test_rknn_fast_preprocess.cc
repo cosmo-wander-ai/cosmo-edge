@@ -14,6 +14,7 @@
 
 #include "nn/core/inference_pipeline_metrics.h"
 #include "nn/core/shared_resource.h"
+#include "nn/device/rknn/rknn_grid_sample.h"
 #include "nn/device/rknn/rknn_net_node.h"
 #include "nn/device/rknn/rknn_preprocess_node.h"
 #include "nn/utils/op.h"
@@ -59,6 +60,44 @@ cosmo::nn::BlobDesc PackedImageDesc(int height, int width, cosmo::nn::ImageForma
 }
 
 }  // namespace
+
+TEST_CASE("DINO grid samples retain heads and channels with zero padding", "[nn][rknn][dino-grid]") {
+    // Two independent attention heads, each with two 2x2 feature planes.
+    const std::array<float, 16> input{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    const std::array<float, 16> grid{0, 0, -0.5f, -0.5f, -1, -1, 2, 2, 0.5f, 0.5f, 0, 0, 1, 1, -2, -2};
+    std::array<float, 16> output{};
+    cosmo::nn::SampleDinoGrid(input.data(), grid.data(), output.data(), 2, 2, 2, 2, 4);
+    const std::array<float, 16> expected{2.5f, 1,     0.25f, 0, 6.5f, 5,     1.25f, 0,
+                                         12,   10.5f, 3,     0, 16,   14.5f, 4,     0};
+    CHECK(output == expected);
+}
+
+TEST_CASE("RKNN multi-input token IDs keep their integral type and element order",
+          "[nn][rknn][tensor-input]") {
+    cosmo::nn::BlobDesc desc;
+    desc.data_type = cosmo::nn::DATA_TYPE_INT32;
+    desc.dims      = {1, 256};
+    rknn_tensor_attr attr{};
+    attr.type    = RKNN_TENSOR_INT32;
+    attr.fmt     = RKNN_TENSOR_UNDEFINED;
+    attr.n_dims  = 2;
+    attr.dims[0] = 1;
+    attr.dims[1] = 256;
+    CHECK(cosmo::nn::IsRknnInt32InputCompatible(attr, desc));
+    attr.n_dims  = 4;
+    attr.fmt     = RKNN_TENSOR_NHWC;
+    attr.dims[2] = attr.dims[3] = 1;
+    CHECK(cosmo::nn::IsRknnInt32InputCompatible(attr, desc));
+    attr.fmt = RKNN_TENSOR_NC1HWC2;
+    CHECK_FALSE(cosmo::nn::IsRknnInt32InputCompatible(attr, desc));
+    attr.fmt  = RKNN_TENSOR_NHWC;
+    attr.type = RKNN_TENSOR_INT8;
+    CHECK_FALSE(cosmo::nn::IsRknnInt32InputCompatible(attr, desc));
+    attr.type    = RKNN_TENSOR_INT32;
+    attr.dims[1] = 128;
+    attr.dims[3] = 2;
+    CHECK_FALSE(cosmo::nn::IsRknnInt32InputCompatible(attr, desc));
+}
 
 TEST_CASE("RKNN prompt tensors accept inserted singleton axes only", "[nn][rknn][tensor-input]") {
     using cosmo::nn::MatchesRknnPaddedTensorShape;
