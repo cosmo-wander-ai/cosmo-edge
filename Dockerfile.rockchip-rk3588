@@ -51,6 +51,9 @@ COPY --from=admitted-sdk /usr/local/node/ /usr/local/node/
 COPY --from=admitted-sdk /usr/local/cargo/ /usr/local/cargo/
 COPY --from=admitted-sdk /usr/local/rustup/ /usr/local/rustup/
 COPY --from=admitted-sdk /opt/rknn/ /opt/rknn/
+# Custom-operator ABI from the same pinned RKNN Runtime 2.3.2 SDK.
+ADD --chmod=0644 --checksum=sha256:af5983da0ca244ca31dc3162aa683322b0285531196c7a770f29cd2e3b8ccaa6 https://raw.githubusercontent.com/airockchip/rknn-toolkit2/42aa1d426c0a9e0869b6374edba009f7208a1926/rknpu2/runtime/Linux/librknn_api/include/rknn_custom_op.h /opt/rknn/include/rknn_custom_op.h
+
 # Reuse only the locked official RGA assets, never the SDK's target MPP build.
 COPY --from=admitted-sdk /opt/rockchip-media/rv1126b/include/rga/ /opt/rockchip-media/rk3588/include/rga/
 COPY --from=admitted-sdk /opt/rockchip-media/rv1126b/lib/librga.so /opt/rockchip-media/rk3588/lib/librga.so

@@ -19,6 +19,7 @@
 #endif
 
 #include "nn/core/inference_pipeline_metrics.h"
+#include "nn/device/rknn/rknn_grid_sample.h"
 #include "nn/device/rknn/rknn_yolov8_adapter.h"
 #include "nn/node/node_type_utils.h"
 #include "nn/utils/rknn_bound_input_padding.h"
@@ -222,6 +223,32 @@ bool MatchesRknnPaddedTensorShape(const DimsVector& logical, const DimsVector& c
             return false;
     }
     return next == logical.end();
+}
+
+bool IsRknnInt32InputCompatible(const rknn_tensor_attr& attr, const BlobDesc& desc) {
+    if (attr.type != RKNN_TENSOR_INT32 || desc.data_type != DATA_TYPE_INT32 ||
+        desc.data_format != DATA_FORMAT_NCHW || desc.dims.empty() || attr.n_dims == 0 ||
+        attr.n_dims > RKNN_MAX_DIMS)
+        return false;
+
+    if (attr.fmt != RKNN_TENSOR_NCHW && attr.fmt != RKNN_TENSOR_NHWC && attr.fmt != RKNN_TENSOR_UNDEFINED)
+        return false;
+
+    DimsVector shape;
+    shape.reserve(attr.n_dims);
+    for (uint32_t i = 0; i < attr.n_dims; ++i) {
+        if (attr.dims[i] == 0 || attr.dims[i] > static_cast<uint32_t>(std::numeric_limits<int>::max()))
+            return false;
+        shape.push_back(static_cast<int>(attr.dims[i]));
+    }
+    if (attr.n_dims == 4 && attr.fmt == RKNN_TENSOR_NHWC) {
+        std::rotate(shape.begin() + 1, shape.end() - 1, shape.end());
+        // Token IDs are contiguous vectors, including when RKNN pads their rank.
+        // A genuine channels-last tensor would need a transpose before binding.
+        if (shape[1] != 1 && (shape[2] != 1 || shape[3] != 1))
+            return false;
+    }
+    return shape == desc.dims || MatchesRknnPaddedTensorShape(desc.dims, shape);
 }
 
 bool IsRknnRgbUint8InputContract(const std::string& contract) {
@@ -862,6 +889,13 @@ Status RknnNetNode::AttachOwnedContext(rknn_context context, uint64_t model_fing
 }
 
 Status RknnNetNode::InitializeLoadedContext(uint64_t context_sequence) {
+    if (input_contract_ == kGroundingDinoRknnContract) {
+        auto registered = RegisterDinoGridSample(context_);
+        if (!registered) {
+            DestroyContext();
+            return registered;
+        }
+    }
     int result                = RKNN_SUCC;
     bool core_mode_valid      = true;
     const char* core_mode_env = std::getenv("COSMO_RKNN_CORE_MODE");
@@ -1253,14 +1287,25 @@ Status RknnNetNode::SetTensorInputs(const std::vector<std::shared_ptr<Blob>>& bl
         const auto& desc   = blob.GetBlobDesc();
         auto& input        = tensor_inputs_[i];
         const size_t count = BlobElementCount(desc);
-        if (!UsesHostMemory(desc.device_type) || desc.data_type != DATA_TYPE_FLOAT || count == 0 ||
-            count != TensorElementCount(attr) || count > std::numeric_limits<uint32_t>::max() / sizeof(float))
+        if (!UsesHostMemory(desc.device_type) || count == 0 || count != TensorElementCount(attr) ||
+            count > std::numeric_limits<uint32_t>::max() / sizeof(float))
             return Status(COSMO_NN_ERR_INVALID_INPUT,
-                          "Invalid RKNN float tensor: " + network_input_names[tensor_input_indices_[i]]);
+                          "Invalid RKNN tensor: " + network_input_names[tensor_input_indices_[i]]);
         input       = {};
         input.index = attr.index;
         input.size  = static_cast<uint32_t>(count * sizeof(float));
-        input.type  = RKNN_TENSOR_FLOAT32;
+        if (desc.data_type == DATA_TYPE_INT32) {
+            input.buf = blob.GetHandle().base;
+            if (!input.buf || !IsRknnInt32InputCompatible(attr, desc))
+                return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN integer input type or shape mismatch: " +
+                                                              network_input_names[tensor_input_indices_[i]]);
+            input.type = RKNN_TENSOR_INT32;
+            input.fmt  = attr.fmt;
+            continue;
+        }
+        if (desc.data_type != DATA_TYPE_FLOAT)
+            return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN multi-input tensors must be float32 or int32");
+        input.type = RKNN_TENSOR_FLOAT32;
         if (attr.n_dims == 4 && attr.fmt != RKNN_TENSOR_UNDEFINED) {
             // Runtime 2.3.2 accepts NHWC source data on the float conversion path.
             int height = 0, width = 0;
