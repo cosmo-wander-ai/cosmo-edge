@@ -28,7 +28,7 @@ namespace {
         if (root != requested.lexically_normal()) {
             throw std::invalid_argument("isolated roots must use canonical paths without symlinks");
         }
-        for (const fs::path production :
+        for (const fs::path& production :
              {fs::path(kDefaultDataDir), fs::path(kDefaultAppDataDir), fs::path("/data/cwaiuserdata"),
               fs::path("/userdata/cwaiuserdata"), fs::path("/appfs/cosmo_wander/cwai_data"),
               fs::path("/data/cosmo-engine-deploy")}) {
