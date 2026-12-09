@@ -6,7 +6,6 @@
 #include <filesystem>
 #include <iterator>
 
-#include "flow/face/FaceRegLib.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/face/IPersonDaoService.h"
 #include "util/DurationLogger.h"
@@ -43,34 +42,6 @@ namespace {
         return result;
     }
 
-    MsgQueryFacesS ConvertFacePersonResult(const db::FacePersonQueryResult& dbr) {
-        MsgQueryFacesS result{};
-        result.resData.queryId    = dbr.query_id;
-        result.resData.totalCount = dbr.total_count;
-        for (auto& r : dbr.person_list) {
-            MsgQueryFacesS::Person p{};
-            p.id              = r.id;
-            p.name            = r.name;
-            p.createTimestamp = r.create_timestamp;
-            p.updateTimestamp = r.update_timestamp;
-            p.serialNumber    = r.serial_number;
-            for (auto& fl : r.face_lib_list) {
-                MsgQueryFacesS::FaceLib lib{};
-                lib.id   = fl.id;
-                lib.name = fl.name;
-                p.faceLibIdList.push_back(std::move(lib));
-            }
-            for (auto& pic : r.picture_list) {
-                MsgQueryFacesS::Picture pp{};
-                pp.id  = pic.id;
-                pp.url = pic.url;
-                p.pictureList.push_back(std::move(pp));
-            }
-            result.resData.personList.push_back(std::move(p));
-        }
-        return result;
-    }
-
     db::FaceLibQueryCondition ToDbFaceLibCond(const MsgQueryFaceLibInfoR& src) {
         db::FaceLibQueryCondition c{};
         c.camera_id     = src.cameraId;
@@ -82,20 +53,48 @@ namespace {
         return c;
     }
 
-    db::FacePersonQueryCondition ToDbFacePersonCond(const MsgQueryFacesR& src) {
-        db::FacePersonQueryCondition c{};
-        for (auto& id : src.faceLibIdList)
-            c.face_lib_id_list.push_back(id);
-        c.person_id     = src.personId;
-        c.person_name   = src.personName;
-        c.serial_number = src.serialNumber;
-        c.page_num      = src.pageNum;
-        c.page_size     = src.pageSize;
-        c.query_id      = src.queryId;
-        return c;
-    }
-
 }  // namespace
+
+MsgQueryFacesS FaceManager::ConvertFacePersonResult(const db::FacePersonQueryResult& dbr) {
+    MsgQueryFacesS result{};
+    result.resData.queryId    = dbr.query_id;
+    result.resData.totalCount = dbr.total_count;
+    for (auto& r : dbr.person_list) {
+        MsgQueryFacesS::Person p{};
+        p.id              = r.id;
+        p.name            = r.name;
+        p.createTimestamp = r.create_timestamp;
+        p.updateTimestamp = r.update_timestamp;
+        p.serialNumber    = r.serial_number;
+        for (auto& fl : r.face_lib_list) {
+            MsgQueryFacesS::FaceLib lib{};
+            lib.id   = fl.id;
+            lib.name = fl.name;
+            p.faceLibIdList.push_back(std::move(lib));
+        }
+        for (auto& pic : r.picture_list) {
+            MsgQueryFacesS::Picture pp{};
+            pp.id  = pic.id;
+            pp.url = pic.url;
+            p.pictureList.push_back(std::move(pp));
+        }
+        result.resData.personList.push_back(std::move(p));
+    }
+    return result;
+}
+
+db::FacePersonQueryCondition FaceManager::ToDbFacePersonCond(const MsgQueryFacesR& src) {
+    db::FacePersonQueryCondition c{};
+    for (auto& id : src.faceLibIdList)
+        c.face_lib_id_list.push_back(id);
+    c.person_id     = src.personId;
+    c.person_name   = src.personName;
+    c.serial_number = src.serialNumber;
+    c.page_num      = src.pageNum;
+    c.page_size     = src.pageSize;
+    c.query_id      = src.queryId;
+    return c;
+}
 
 void FaceManager::Load() {
     MsgQueryFaceLibInfoR face_lib_cond{};
