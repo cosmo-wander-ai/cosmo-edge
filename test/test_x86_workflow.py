@@ -1,22 +1,25 @@
-"""Execute the x86 workflow's routing and required-result shell against Git fixtures."""
+"""Exercise shared PR routing and the x86 required result against Git fixtures."""
 import itertools
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 
 
-WORKFLOW = (Path(__file__).resolve().parents[1]
-            / ".github/workflows/ci-build-and-test.yml").read_text()
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = (ROOT / ".github/workflows/ci-build-and-test.yml").read_text()
+PR_WORKFLOW = (ROOT / ".github/workflows/pr-checks.yml").read_text()
+SUITES = {"x86", "docs", "frontend", "scenario", "offline", "agent"}
+CHECKS = SUITES | {"format", "cppcheck"}
 
 
-def job(name):
-    """Read one job block; these fixtures deliberately execute the workflow itself."""
+def job(name, workflow=WORKFLOW):
     return re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [\w-]+:|\Z)",
-                     WORKFLOW.split("\njobs:\n", 1)[1], re.MULTILINE | re.DOTALL)[1]
+                     workflow.split("\njobs:\n", 1)[1], re.MULTILINE | re.DOTALL)[1]
 
 
 def step_script(job_name, step_id):
@@ -59,7 +62,7 @@ class X86WorkflowTests(unittest.TestCase):
     def scope(self, expected, **env):
         self.output.unlink(missing_ok=True)
         result = subprocess.run(
-            ["bash", "-e", "-o", "pipefail", "-c", step_script("scope", "scope")],
+            [sys.executable, str(ROOT / "scripts/pr-validation-scope.py")],
             cwd=self.root, text=True, capture_output=True,
             env={**os.environ, "EVENT_NAME": "pull_request", "BASE_SHA": self.base,
                  "HEAD_SHA": self.git("rev-parse", "HEAD"),
@@ -70,41 +73,81 @@ class X86WorkflowTests(unittest.TestCase):
             self.assertFalse(self.output.exists(), "Failed detection must not publish a scope")
         else:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(self.output.read_text(), f"required={str(expected).lower()}\n")
+            outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+            self.assertEqual(set(outputs) - {"base"}, CHECKS)
+            self.assertTrue(all(outputs[key] in {"true", "false"} for key in CHECKS))
+            self.assertEqual({key for key in CHECKS if outputs[key] == "true"}, expected)
+            self.assertEqual(outputs["base"], "" if env.get("EVENT_NAME") == "workflow_dispatch" else self.base)
 
-    def test_unrelated_changes_do_not_require_compilation(self):
-        for path in ("README.md", "docs/development/ci.md", "scripts/runtime_supervisor.py"):
-            self.write(path)
-        self.commit()
-        self.scope(False)
-
-    def test_existing_build_inputs_require_compilation(self):
-        for path in (
-            "src/top.cc", "src/nested/with space\nand newline.h", "test/test_case.py",
-            "cmake/config.cmake", "3rd/dependency.h", "prebuild/ffmpeg/x86_64/lib/library.so",
-            "toolchains/x86.cmake", "CMakeLists.txt", "scripts/build_cpu_test.sh",
-            "scripts/build_cpu_cache.sh", "tools/test_watchdog_driver.py",
-            ".github/workflows/ci-build-and-test.yml",
+    def test_scopes_follow_suite_inputs(self):
+        for path, expected in (
+            ("docs/guide/build.md", {"docs"}),
+            ("README.zh-CN.md", {"docs"}),
+            ("scripts/runtime_supervisor.py", set()),
+            ("test/test_runtime_supervisor.py", set()),
+            ("scripts/copy-static-benchmark-assets.mjs", {"docs"}),
+            ("src/web/src/App.vue", {"frontend"}),
+            ("src/web/package-lock.json", {"frontend"}),
+            ("scripts/build_npm_dependencies.sh", {"frontend"}),
+            ("test/agent/test_agent_workflow.py", {"agent"}),
+            ("tools/source_toolchain.py", {"agent"}),
+            ("tools/offline_accuracy_compare.py", {"offline"}),
+            ("tools/scenario-bench/test/example.test.js", {"scenario"}),
+            ("scripts/verify-v1.1-vlm-private.mjs", {"scenario"}),
+            ("tools/scenario-bench/src/report-writer.js", {"docs", "scenario"}),
+            ("docs/tutorials/05-model-porting/model-porting.md", {"docs", "agent"}),
+            ("data/resource/aiboxresource_bm1688/model_template/yolov8_det.json", {"frontend", "agent"}),
+            ("data/resource/aiboxresource_x86/layout/actions.json", {"x86", "frontend", "agent"}),
+            ("src/util/NnBackendConstants.h", {"x86", "agent", "format", "cppcheck"}),
+            ("src/nested/with space\nand newline.h", {"x86", "format", "cppcheck"}),
+            ("test/test_video_util.cc", {"x86", "format", "cppcheck"}),
+            ("test/watchdog/WatchDogStandaloneTest.cc", {"x86", "format", "cppcheck"}),
+            ("cmake/config.cmake", {"x86"}),
+            ("cmake/web_frontend.cmake", {"x86", "frontend"}),
+            ("3rd/dependency.h", {"x86"}),
+            ("prebuild/ffmpeg/x86_64/lib/library.so", {"x86"}),
+            ("toolchains/x86.cmake", {"x86"}),
+            ("CMakeLists.txt", {"x86"}),
+            ("scripts/build_cpu_test.sh", {"x86"}),
+            ("scripts/build_cpu_cache.sh", {"x86"}),
+            ("tools/test_watchdog_driver.py", {"x86"}),
+            ("scripts/static_analysis.sh", {"cppcheck"}),
+            ("test/test_static_analysis.py", {"cppcheck"}),
+            (".cppcheck-suppressions", {"cppcheck"}),
+            (".github/workflows/pr-checks.yml", SUITES),
+            (".github/workflows/ci-build-and-test.yml", SUITES),
+            ("scripts/pr-validation-scope.py", SUITES),
+            ("test/test_x86_workflow.py", SUITES),
+            ("new-component/manifest.toml", SUITES),
         ):
             with self.subTest(path=path):
                 self.base = self.git("rev-parse", "HEAD")
                 self.write(path)
                 self.commit()
-                self.scope(True)
+                self.scope(expected)
+
+    def test_empty_diff_runs_no_suites(self):
+        self.scope(set())
+
+    def test_mixed_changes_take_the_union(self):
+        for path in ("docs/guide/build.md", "src/web/src/App.vue", "src/app/main.cc", "test/agent/test_agent_workflow.py"):
+            self.write(path)
+        self.commit()
+        self.scope({"docs", "frontend", "x86", "format", "cppcheck", "agent"})
 
     def test_deleted_build_input_requires_compilation(self):
         self.write("src/removed.cc")
         self.base = self.commit()
         self.git("rm", "src/removed.cc")
         self.commit()
-        self.scope(True)
+        self.scope({"x86"})
 
-    def test_rename_out_of_build_scope_still_requires_compilation(self):
+    def test_rename_retains_both_domains(self):
         self.write("src/moved.cc")
         self.base = self.commit()
         self.git("mv", "src/moved.cc", "README.md")
         self.commit()
-        self.scope(True)
+        self.scope({"x86", "docs"})
 
     def test_base_branch_changes_are_not_part_of_pr_diff(self):
         self.write("README.md")
@@ -112,10 +155,10 @@ class X86WorkflowTests(unittest.TestCase):
         self.git("checkout", "--detach", self.base)
         self.write("src/base-only.cc")
         advanced_base = self.commit()
-        self.scope(False, BASE_SHA=advanced_base, HEAD_SHA=head)
+        self.scope({"docs"}, BASE_SHA=advanced_base, HEAD_SHA=head)
 
-    def test_manual_dispatch_always_requires_compilation(self):
-        self.scope(True, EVENT_NAME="workflow_dispatch", BASE_SHA="", HEAD_SHA="")
+    def test_manual_dispatch_runs_all_checks(self):
+        self.scope(CHECKS, EVENT_NAME="workflow_dispatch", BASE_SHA="", HEAD_SHA="")
 
     def test_invalid_or_missing_refs_and_unknown_events_fail(self):
         for env in ({"BASE_SHA": "missing-ref"}, {"HEAD_SHA": "missing-ref"},
@@ -156,10 +199,36 @@ class X86WorkflowTests(unittest.TestCase):
             self.assertIn(f"          {variable}: ${{{{ {expression} }}}}\n", job("build-and-test"))
         self.assertIn("    needs: scope\n", job("x86-tests"))
         self.assertIn("    if: needs.scope.outputs.required == 'true'\n", job("x86-tests"))
-        self.assertIn("      required: ${{ steps.scope.outputs.required }}\n", job("scope"))
+        self.assertIn("      required: ${{ steps.scope.outputs.x86 }}\n", job("scope"))
         self.assertIn("          fetch-depth: 0\n", job("scope"))
         self.assertIn("run: python3 -m unittest discover -s test -p 'test_x86_workflow.py'",
                       job("scope"))
+
+    def test_workflows_use_shared_selector_and_guard_expensive_jobs(self):
+        self.assertIn("run: python3 scripts/pr-validation-scope.py", job("scope"))
+        self.assertIn("run: python3 scripts/pr-validation-scope.py", job("policy-audit", PR_WORKFLOW))
+        self.assertIn("  workflow_dispatch:\n", PR_WORKFLOW.split("\npermissions:", 1)[0])
+        for name, output in (
+            ("docs", "docs"), ("frontend-build", "frontend"),
+            ("agent-windows-routing", "agent"), ("format-check", "format"),
+            ("cppcheck", "cppcheck"),
+        ):
+            with self.subTest(name=name):
+                block = job(name, PR_WORKFLOW)
+                self.assertIn("    needs: policy-audit\n", block)
+                self.assertIn(f"    if: needs.policy-audit.outputs.{output} == 'true'\n", block)
+                self.assertIn(f"      {output}: ${{{{ steps.audit.outputs.{output} }}}}",
+                              job("policy-audit", PR_WORKFLOW))
+        validation = job("validation-tools", PR_WORKFLOW)
+        self.assertIn("    needs: policy-audit\n", validation)
+        for name, output in (
+            ("Test scenario benchmark tooling", "scenario"),
+            ("Test offline accuracy comparison", "offline"),
+            ("Test agent-assisted workflow safety boundaries", "agent"),
+            ("Test measured model-conversion workflow", "agent"),
+            ("Test task-scoped interactive remote access", "agent"),
+        ):
+            self.assertIn(f"- name: {name}\n        if: needs.policy-audit.outputs.{output} == 'true'", validation)
 
 
 if __name__ == "__main__":

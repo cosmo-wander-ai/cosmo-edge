@@ -20,7 +20,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      required: ${{ steps.scope.outputs.required }}
+      required: ${{ steps.scope.outputs.x86 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,38 +36,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          case "$EVENT_NAME" in
-            workflow_dispatch)
-              echo "required=true" >> "$GITHUB_OUTPUT"
-              exit 0
-              ;;
-            pull_request)
-              : "${BASE_SHA:?Missing PR base SHA}"
-              : "${HEAD_SHA:?Missing PR head SHA}"
-              ;;
-            *)
-              echo "Unsupported event: $EVENT_NAME" >&2
-              exit 1
-              ;;
-          esac
-
-          changed_files="$(mktemp)"
-          trap 'rm -f "$changed_files"' EXIT
-          # Match the PR diff, including both sides of renames and deletions.
-          # Capture git's exit code before reading its NUL-delimited output.
-          git diff --name-only --no-renames -z "$BASE_SHA...$HEAD_SHA" -- > "$changed_files"
-          required=false
-          while IFS= read -r -d '' file; do
-            case "$file" in
-              src/*|test/*|cmake/*|3rd/*|prebuild/ffmpeg/x86_64/*|toolchains/*|CMakeLists.txt|scripts/build_cpu_test.sh|scripts/build_cpu_cache.sh|tools/test_watchdog_driver.py|.github/workflows/ci-build-and-test.yml)
-                required=true
-                break
-                ;;
-            esac
-          done < "$changed_files"
-          echo "required=$required" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/pr-validation-scope.py
 
   x86-tests:
     needs: scope
