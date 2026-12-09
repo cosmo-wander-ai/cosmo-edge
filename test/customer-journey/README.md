@@ -20,9 +20,9 @@ OBB 旋转框图片检测由 ALG-38874 专项覆盖，检查模板及配置版�
 
 `suite.json` 由 XLSX 编译生成，提交它是为了在 GitHub 查看文字差异，不手工维护。`coverage.json` 仅为早期源码盘点参考，不参与执行；新增功能需同步工作簿内用例及覆盖表。每轮冻结 `casebook.snapshot.xlsx` 和 `suite.snapshot.json`，并记录 SHA-256。历史结果始终对应当时版本。
 
-`resources.example.json` 是不带凭据的通用资源格式。实际账号、密码和路径只放在 ignored 的 `output/agent-runs/` 私有配置。用户每轮只需给目标设备登录信息；固定摄像机、NVR、服务器和素材配置可复用。默认配置路径见技能。允许明文不代表允许将配置提交到开源仓库。
+`resources.example.json` 是不带凭据的通用资源格式。实际账号、密码和路径保存在私有配置。运行根默认为 Git 已忽略的 `output/agent-runs/`，也可用绝对路径 `COSMO_AGENT_RUNS_ROOT` 指向仓库外的私有目录。用户每轮只需给目标设备登录信息，固定摄像机、NVR、服务器和素材配置可复用。默认配置路径见技能。私有配置禁止提交到仓库。
 
-支持可迁移私有资源包：包内 `resources.private.json` 使用相对路径，`manifest.json` 保存素材大小和 SHA-256。新电脑复制整个包，在仓库根运行一次 `python <资源包根目录>/kit.py configure`，即可保存本机根目录；后续不必逐项修改素材路径。也可用 `COSMO_JOURNEY_RESOURCE_ROOT` 临时覆盖根目录。新电脑需要 Python 3 和本仓库；包内携带配套工具，仍读取仓库内的正式 XLSX，不另建用例主库。
+可迁移私有资源包的 `resources.private.json` 使用相对路径，`manifest.json` 保存素材大小和 SHA-256。新电脑复制整个包，在仓库根运行一次 `python tools/customer_journey.py configure-resources --root <资源包根目录>`，即可将资源包位置保存到运行根。`COSMO_JOURNEY_RESOURCE_ROOT` 可直接指定资源包位置并优先使用。新电脑需要 Python 3 和本仓库。资源包携带配套工具，仍读取仓库内的正式 XLSX。
 
 启动前运行 `python <资源包根目录>/kit.py check --full --network`；首次迁移使用完整哈希检查，日常可省略 `--full`，只检查文件存在性和大小。`--network` 仅探测配置中的 TCP 端口，不登录、不修改设备，也不证明协议认证或算法通过。检查列出缺口及受影响用例，保留用户已确认的不适用项；缺口不会把整轮用例统一阻塞。`init` 会自动执行本地资源预检。资源检查报告默认写入包内 `checks/latest.json`；配置损坏返回错误，资源缺口作为报告数据交由 Codex 按用例处理。
 
@@ -55,4 +55,4 @@ python -m unittest discover -s test/customer-journey -p "test_*.py"
 npm run docs:verify
 ```
 
-Windows 终端使用 UTF-8（例如 PowerShell 设置 `$env:PYTHONUTF8='1'`）。提交范围为本目录、`tools/customer_journey*.py`、`tools/customer_journey_xlsx.mjs` 及入口说明；不要提交 `output/agent-runs/` 中的账号、个人素材和实测报告。
+Windows 终端使用 UTF-8（例如 PowerShell 设置 `$env:PYTHONUTF8='1'`）。提交范围为本目录、`tools/customer_journey*.py`、`tools/customer_journey_xlsx.mjs` 及入口说明。账号、个人素材和实测报告留在私有运行目录或资源包中。

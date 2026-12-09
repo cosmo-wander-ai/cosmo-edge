@@ -40,41 +40,23 @@ if [[ ! "${BUILD_JOBS}" =~ ^[1-9][0-9]*$ ]]; then
     exit 1
 fi
 
-clean_external_project() {
-    local name="$1"
-    rm -rf "${BUILD_DIR}/${name}-prefix"
-    rm -rf "${BUILD_DIR}/CMakeFiles/${name}.dir"
-}
+source "$(dirname -- "${BASH_SOURCE[0]}")/build_cpu_cache.sh"
+prepare_cpu_openssl_cache "$BUILD_DIR"
 
-clean_external_project openssl_external
-
-
-
-
-
-if [ -d ${INSTALL_DIR} ]
+if [ -d "${INSTALL_DIR}" ]
 then
-    rm -rf ${INSTALL_DIR}
+    rm -rf -- "${INSTALL_DIR}"
 fi
 
-mkdir -p ${BUILD_DIR}
-
-OPENSSL_SSL_LIB="${BUILD_DIR}/thirdparty_install/openssl/lib/libssl.so"
-if [ -f "${OPENSSL_SSL_LIB}" ] && ! file "${OPENSSL_SSL_LIB}" | grep -q "x86-64"; then
-    echo "Removing non-x86_64 OpenSSL from CPU build cache: ${OPENSSL_SSL_LIB}"
-    rm -rf "${BUILD_DIR}/thirdparty_install/openssl"
-    clean_external_project openssl_external
-    clean_external_project curl_external
-    clean_external_project event_external
-fi
+mkdir -p "${BUILD_DIR}"
 
 if [ -d "${BUILD_DIR}/tokenizers_source" ] &&
    [ ! -f "${BUILD_DIR}/thirdparty_install/tokenizers/lib/libtokenizers_c.a" ]; then
     echo "Removing stale tokenizers build cache from CPU build directory"
-    clean_external_project tokenizers_external
+    clean_cpu_external_project "$BUILD_DIR" tokenizers_external
 fi
 
-cd ${BUILD_DIR}
+cd "${BUILD_DIR}"
 
 echo "Dev mode: ${DEV_MODE}"
 echo "Backend: CPU (ONNX Runtime)"
@@ -84,7 +66,7 @@ echo "Requires: pkg-config and openh264 development package (for x86 realtime OS
 echo "Configuring..."
 cmake   -DCMAKE_BUILD_TYPE=Release \
         -U CMAKE_TOOLCHAIN_FILE \
-        -DCMAKE_INSTALL_PREFIX=${INSTALL_DIR} \
+        -DCMAKE_INSTALL_PREFIX="${INSTALL_DIR}" \
         -DCOSMO_TARGET_ARCH=x86_64 \
         -DCOSMO_NN_USE_SOPHON_BACKEND=OFF \
         -DCOSMO_NN_USE_CPU_BACKEND=ON \
