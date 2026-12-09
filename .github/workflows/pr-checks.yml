@@ -144,7 +144,6 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install clang-format
         run: |

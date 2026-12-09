@@ -230,6 +230,14 @@ class X86WorkflowTests(unittest.TestCase):
         ):
             self.assertIn(f"- name: {name}\n        if: needs.policy-audit.outputs.{output} == 'true'", validation)
 
+    def test_static_checks_each_checkout_the_pr_head_once(self):
+        for name in ("format-check", "cppcheck"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    re.findall(r"(?m)^          ref: (.+)$", job(name, PR_WORKFLOW)),
+                    ["${{ github.event.pull_request.head.sha || github.sha }}"],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
