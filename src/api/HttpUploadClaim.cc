@@ -59,4 +59,21 @@ util::ErrorEnum ClaimHttpUpload(const RequestDispatchContext& context, const std
     return error;
 }
 
+util::ErrorEnum ClaimHttpUpload(const RequestDispatchContext& context, const std::string& upload_id,
+                                const std::string& candidate_path, service::UploadPurpose purpose,
+                                service::StagedFileLease& lease) {
+    if (context.transport != RequestTransport::kHttp || context.principal.empty()) {
+        return util::ErrorEnum::InvalidParam;
+    }
+
+    auto error = upload_id.empty()
+                     ? ClaimHttpUpload(context, candidate_path, purpose, lease)
+                     : service::ServiceRegistry::Instance().Get<service::IUploadStagingService>().Consume(
+                           context.principal, upload_id, purpose, lease);
+    if (error == util::ErrorEnum::Success && !lease.Revalidate()) {
+        return util::ErrorEnum::FileAnalysisFailed;
+    }
+    return error;
+}
+
 }  // namespace cosmo::detail
