@@ -234,7 +234,7 @@ service::VisualDecisionResult VisualJudgment::Decide(const std::string& frameId,
         }
     }
     auto unknown = [&](const std::string& reason) {
-        service::VisualDecisionResult result{identity, visual::Failure(identity, reason)};
+        service::VisualDecisionResult result{identity, visual::Failure(identity, reason), {}};
         auto& registry = service::ServiceRegistry::Instance();
         if (registry.Has<service::IVisualAuditService>()) {
             auto& audit  = registry.Get<service::IVisualAuditService>();
@@ -257,10 +257,7 @@ service::VisualDecisionResult VisualJudgment::Decide(const std::string& frameId,
         const auto& prepared = prepared_.get();
         if (!prepared.ready)
             return unknown(prepared.reason);
-        service::VisualDecisionRequest request{frameId, roiId, {}};
-        request.mode                  = mode_;
-        request.policyId              = policyId_;
-        request.qualificationRevision = qualificationRevision_;
+        service::VisualDecisionRequest request{frameId, roiId, {}, mode_, policyId_, qualificationRevision_};
         for (const auto& id : *ids) {
             auto ref = std::find_if(prepared.questions.begin(), prepared.questions.end(),
                                     [&](const auto& q) { return q.itemId == id; });

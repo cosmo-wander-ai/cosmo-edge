@@ -297,7 +297,7 @@ util::ErrorEnum PQwen3VLWorker::HandPic(AlgDataPtr alg_data) {
             return util::ErrorEnum::ActionStop;
         if (alg_data->visualFrameId.empty())
             alg_data->visualFrameId = util::GenerateUUID();
-        VisualDecisionAudit audit{visual->Run(), {}};
+        VisualDecisionAudit audit{visual->Run(), {}, {}};
         std::vector<AiDetectRstEl> retained;
         bool qualifiedFilter = false;
         for (const auto& roi : PrepareVisualRois(*alg_data, areas, has_upstream_targets_, true)) {
@@ -337,7 +337,8 @@ util::ErrorEnum PQwen3VLWorker::HandPic(AlgDataPtr alg_data) {
                     target.targetId     = roi.source_target_id;
                     target.trackIdInfo  = roi.source_track_id;
                     target.trackId      = roi.source_track_index;
-                    target.classifyRst.push_back({decision.value("verdict", "unknown"), "", 1.0f});
+                    target.classifyRst.push_back(
+                        {decision.value("verdict", "unknown"), "", 1.0f, AiAnnotationSource::Unknown, {}});
                 }
                 target.bLogicResult = true;
                 target.areaSign.areas.clear();
