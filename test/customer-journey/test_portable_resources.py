@@ -16,8 +16,9 @@ import customer_journey_resources as kit
 
 class PortableResourcesTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=REPO / 'output/agent-runs', prefix='portable-unit-')
-        self.base = Path(self.tmp.name)
+        self.tmp = tempfile.TemporaryDirectory(prefix='portable-unit-')
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
         self.root = self.base / 'old-root'
         self.asset = self.root / 'assets/people/image.dat'
         self.asset.parent.mkdir(parents=True)
@@ -36,12 +37,51 @@ class PortableResourcesTests(unittest.TestCase):
             'FACE-ZIP': {'kind': 'file', 'title': 'Face'},
             'PEOPLE-MEDIA': {'kind': 'directory', 'title': 'People'}}
         self.cases = [{'id': 'MEDIA-001', 'requires': ['FACE-ZIP', 'PEOPLE-MEDIA']}]
-        self.env = patch.dict(os.environ, {'COSMO_JOURNEY_RESOURCE_ROOT': ''})
-        self.env.start()
+        env = patch.dict(os.environ, COSMO_JOURNEY_RESOURCE_ROOT='')
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('COSMO_AGENT_RUNS_ROOT', None)
 
-    def tearDown(self):
-        self.env.stop()
-        self.tmp.cleanup()
+    def test_external_runs_root_controls_pointer_and_default_profile(self):
+        repo = self.base / 'repo'
+        runs = self.base / 'private-runs'
+        settings = runs / 'cosmoedge-test-kit'
+        with patch.dict(os.environ, COSMO_AGENT_RUNS_ROOT=str(runs)):
+            self.assertEqual(settings / kit.PROFILE, kit.default_profile(repo))
+            kit.configure(repo, self.root)
+            self.assertEqual(str(self.root), kit.read(settings / kit.POINTER)['root'])
+            self.assertEqual(self.root / kit.PROFILE, kit.default_profile(repo))
+            with patch.dict(os.environ, COSMO_JOURNEY_RESOURCE_ROOT=str(self.base / 'override-kit')):
+                self.assertEqual(self.base / 'override-kit' / kit.PROFILE, kit.default_profile(repo))
+        self.assertFalse((repo / 'output').exists())
+
+    def test_run_root_rejects_relative_configuration_root_and_outside_paths(self):
+        repo = self.base / 'repo'
+        runs = self.base / 'private-runs'
+        with patch.object(journey, 'ROOT', repo):
+            for value in ('', 'relative/runs'):
+                with self.subTest(value=value), patch.dict(os.environ, COSMO_AGENT_RUNS_ROOT=value):
+                    with self.assertRaisesRegex(ValueError, 'must be an absolute directory'):
+                        journey.private_run(runs / 'run')
+            with patch.dict(os.environ, COSMO_AGENT_RUNS_ROOT=str(runs)):
+                self.assertEqual((runs / 'run').resolve(), journey.private_run(runs / 'run'))
+                for path in (runs, runs / '..' / 'outside', repo / 'output/agent-runs/run'):
+                    with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'private run root'):
+                        journey.private_run(path)
+        self.assertFalse((repo / 'output').exists())
+
+    @unittest.skipUnless(os.name == 'posix', 'requires directory symlinks')
+    def test_private_runs_and_settings_reject_symlink_escape(self):
+        runs = self.base / 'private-runs'
+        runs.mkdir()
+        (runs / 'linked').symlink_to(self.root, target_is_directory=True)
+        (runs / 'cosmoedge-test-kit').symlink_to(self.root, target_is_directory=True)
+        with patch.dict(os.environ, COSMO_AGENT_RUNS_ROOT=str(runs)):
+            with self.assertRaisesRegex(ValueError, 'private run root'):
+                journey.private_run(runs / 'linked' / 'run')
+            with self.assertRaisesRegex(ValueError, 'escapes its root'):
+                kit.configure(self.base / 'repo', self.root)
+        self.assertFalse((self.root / kit.POINTER).exists())
 
     def test_copy_to_new_root_requires_only_root_configuration(self):
         moved = self.base / 'new machine/中文资源包'

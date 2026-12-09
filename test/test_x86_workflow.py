@@ -83,7 +83,8 @@ class X86WorkflowTests(unittest.TestCase):
             "src/top.cc", "src/nested/with space\nand newline.h", "test/test_case.py",
             "cmake/config.cmake", "3rd/dependency.h", "prebuild/ffmpeg/x86_64/lib/library.so",
             "toolchains/x86.cmake", "CMakeLists.txt", "scripts/build_cpu_test.sh",
-            "tools/test_watchdog_driver.py", ".github/workflows/ci-build-and-test.yml",
+            "scripts/build_cpu_cache.sh", "tools/test_watchdog_driver.py",
+            ".github/workflows/ci-build-and-test.yml",
         ):
             with self.subTest(path=path):
                 self.base = self.git("rev-parse", "HEAD")

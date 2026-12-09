@@ -30,7 +30,6 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SUITE = ROOT / 'test/customer-journey/CosmoEdge-客户旅程测试用例.xlsx'
 GENERATED_SUITE = ROOT / 'test/customer-journey/suite.json'
-DEFAULT_PROFILE = ROOT / 'output/agent-runs/cosmoedge-test-kit/resources.private.json'
 LABELS = {'PASS': '通过', 'FAIL': '失败', 'BLOCKED': '阻塞',
           'PARTIAL': '部分完成', 'NOT_EXECUTED': '未执行', 'NOT_APPLICABLE': '不适用'}
 REASONS = {'PRODUCT_DEFECT', 'RESOURCE_MISSING', 'RESOURCE_INVALID', 'CONFIGURATION',
@@ -73,9 +72,8 @@ def digest(value):
 
 def private_run(path):
     path = Path(path).resolve()
-    base = (ROOT / 'output/agent-runs').resolve()
-    if path == base or base not in path.parents:
-        raise ValueError('Run directory must be inside ignored output/agent-runs/')
+    if resource_kit.runs_root(ROOT) not in path.parents:
+        raise ValueError('Run path must be inside the private run root (COSMO_AGENT_RUNS_ROOT or output/agent-runs/)')
     return path
 
 
@@ -448,7 +446,7 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('validate'); p.add_argument('--suite', default=str(DEFAULT_SUITE))
     p = sub.add_parser('compile'); p.add_argument('--workbook', default=str(DEFAULT_SUITE)); p.add_argument('--output', default=str(GENERATED_SUITE)); p.add_argument('--check', action='store_true')
-    p = sub.add_parser('init'); p.add_argument('--run', required=True); p.add_argument('--suite', default=str(DEFAULT_SUITE)); p.add_argument('--profile', default=str(resource_kit.default_profile(ROOT)))
+    p = sub.add_parser('init'); p.add_argument('--run', required=True); p.add_argument('--suite', default=str(DEFAULT_SUITE)); p.add_argument('--profile')
     p = sub.add_parser('configure-resources'); p.add_argument('--root', required=True)
     p = sub.add_parser('check-resources'); p.add_argument('--root'); p.add_argument('--suite', default=str(DEFAULT_SUITE)); p.add_argument('--full', action='store_true'); p.add_argument('--network', action='store_true'); p.add_argument('--output')
     p = sub.add_parser('set-version'); p.add_argument('--run', required=True); p.add_argument('--version', required=True); p.add_argument('--evidence', required=True)
@@ -485,7 +483,9 @@ def main():
         write(output, checked)
         out = {'resourceCount': len(checked['resources']), 'gaps': checked['gaps'],
                'integrity': checked['integrity'], 'network': checked['network'], 'savedTo': str(output)}
-    elif args.command == 'init': out = init_run(args.run, args.suite, args.profile)
+    elif args.command == 'init':
+        profile = resource_kit.default_profile(ROOT) if args.profile is None else args.profile
+        out = init_run(args.run, args.suite, profile)
     elif args.command == 'set-version': out = set_device_version(args.run, args.version, args.evidence)
     elif args.command == 'preflight':
         checked = preflight(args.run, args.full, args.network)

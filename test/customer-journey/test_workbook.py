@@ -1,5 +1,6 @@
 """XLSX contract tests. ZIP mutations below are synthetic reader test fixtures."""
 import copy
+import os
 import pathlib
 import re
 import subprocess
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -57,15 +59,18 @@ def mutate(source, target, sheet_name, changes=None, swap=False, append=False):
 
 class WorkbookTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='journey-xlsx-unit-', dir=ROOT / 'output/agent-runs')
+        self.tmp = tempfile.TemporaryDirectory(prefix='journey-xlsx-unit-')
+        self.addCleanup(self.tmp.cleanup)
         self.base = pathlib.Path(self.tmp.name)
+        env = patch.dict(os.environ, COSMO_AGENT_RUNS_ROOT=str(self.base), COSMO_JOURNEY_RESOURCE_ROOT='')
+        env.start()
+        self.addCleanup(env.stop)
         self.book = self.base / 'cases.xlsx'
         self.profile = self.base / 'profile.json'
         detail = w.workbook_cells(j.DEFAULT_SUITE)['详细用例']
         self.appendrow = max(n for n, r in detail.items() if n > 4 and r.get(1, {}).get('value')) + 1
         self.casecount = len(j.load_suite(j.DEFAULT_SUITE)['cases'])
         j.write(self.profile, {'resources': {'DUT': {'host': 'example.test', 'username': 'fixture', 'password': 'fixture-secret'}}})
-    def tearDown(self): self.tmp.cleanup()
     def test_edit_and_append_read_from_xlsx(self):
         mutate(j.DEFAULT_SUITE, self.book, '详细用例', {'E5': 'Edited title', 'H5': '1. First action\n2. Second action', f'A{self.appendrow}': 'REG-999'}, append=self.appendrow)
         suite = j.load_suite(self.book)

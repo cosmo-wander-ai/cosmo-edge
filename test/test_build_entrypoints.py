@@ -68,7 +68,8 @@ class BuildEntrypointTests(unittest.TestCase):
             (self.root / directory).mkdir(parents=True, exist_ok=True)
         for script in ('build.sh', 'build_sophon_package.sh', 'build_rknn.sh',
                        'build_rockchip_package.sh', 'verify_package_contents.py',
-                       'verify_model_guard_v2_sdk.py'):
+                       'verify_model_guard_v2_sdk.py', 'build_cpu.sh', 'build_cpu_test.sh',
+                       'build_cpu_cache.sh'):
             shutil.copy2(REPOSITORY / 'scripts' / script, self.root / 'scripts' / script)
         for chip in ('bm1688', 'cv186x', 'x86'):
             (self.root / 'data/resource' / ('aiboxresource_' + chip)).mkdir(parents=True)
@@ -191,6 +192,44 @@ class BuildEntrypointTests(unittest.TestCase):
         checksum, name = (output / 'SHA256SUMS').read_text().strip().split('  ', 1)
         self.assertEqual(name, archives[0].name)
         self.assertEqual(checksum, hashlib.sha256(archives[0].read_bytes()).hexdigest())
+
+    def test_cpu_entrypoints_preserve_only_valid_openssl_cache(self):
+        x86_elf = REPOSITORY / 'prebuild/ffmpeg/x86_64/lib/libopenh264.so.2.6.0'
+        arm_elf = REPOSITORY / 'prebuild/model-guard-v2/lib/libcosmo_model_guard.so.2.0.0'
+        build = self.root / 'build_cpu'
+        openssl = build / 'thirdparty_install/openssl'
+        ssl = openssl / 'lib/libssl.so'
+        versioned = ssl.with_name('libssl.so.3')
+        self.env.update(COSMO_BUILD_JOBS='1', FAIL_STAGE='configure')
+
+        for script in ('build_cpu_test.sh', 'build_cpu.sh'):
+            for state in ('valid', 'wrong-architecture', 'missing', 'dangling', 'corrupt'):
+                with self.subTest(script=script, state=state):
+                    shutil.rmtree(build, ignore_errors=True)
+                    self.log.unlink(missing_ok=True)
+                    ssl.parent.mkdir(parents=True)
+                    if state in ('valid', 'wrong-architecture'):
+                        shutil.copyfile(x86_elf if state == 'valid' else arm_elf, versioned)
+                    elif state == 'corrupt':
+                        versioned.write_text('corrupt x86-64 library')
+                    if state != 'missing':
+                        ssl.symlink_to(versioned.name)
+
+                    for project in ('openssl_external', 'curl_external', 'event_external'):
+                        (build / f'{project}-prefix').mkdir()
+                        (build / 'CMakeFiles' / f'{project}.dir').mkdir(parents=True)
+                    result = self.run_script(script, success=False)
+                    # Stop at the CMake double after observing cache preparation.
+                    self.assertEqual(41, result.returncode, result.stdout + result.stderr)
+                    self.assertEqual('cmake', self.calls()[0]['tool'])
+                    self.assertEqual(state == 'valid', openssl.exists())
+                    for project in ('openssl_external', 'curl_external', 'event_external'):
+                        keep_stamp = state == 'valid' and project != 'openssl_external'
+                        self.assertEqual(keep_stamp, (build / f'{project}-prefix').exists())
+                        self.assertEqual(keep_stamp, (build / 'CMakeFiles' / f'{project}.dir').exists())
+                    if state == 'valid':
+                        self.assertTrue(ssl.is_symlink())
+                        self.assertEqual(versioned.name, os.readlink(ssl))
 
     def test_sophon_targets_profiles_arguments_and_exports(self):
         for chip in ('bm1688', 'cv186x'):
