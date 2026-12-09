@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -308,6 +309,40 @@ TEST_CASE("TaskBase aggregation retains shared instances until the last task is 
     task_base.ActionInfo(infos);
     CHECK(statuses.empty());
     CHECK(infos.empty());
+}
+
+TEST_CASE("Task start releases all active actions after a worker launch throws", "[task-status][lifecycle]") {
+    class LaunchProbe final : public AlgActionBase {
+    public:
+        LaunchProbe(ActionNode& node, bool fail)
+            : AlgActionBase(AlgActionType::AlgActionNone, node), fail_(fail) {}
+        bool Start() override {
+            if (fail_)
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            active = true;
+            return true;
+        }
+        void Stop() override {
+            active = false;
+        }
+        bool active{false};
+
+    private:
+        bool fail_;
+    };
+
+    TaskBase tasks;
+    ActionNode node;
+    auto first                              = std::make_shared<LaunchProbe>(node, false);
+    auto second                             = std::make_shared<LaunchProbe>(node, true);
+    auto task                               = std::make_shared<TaskElement>();
+    task->actions.emplace_back().actionInst = first;
+    task->actions.emplace_back().actionInst = second;
+    CHECK_FALSE(tasks.TaskStart(task));
+    CHECK_FALSE(task->is_started.load());
+    CHECK_FALSE(first->active);
+    CHECK(first->GetActiveTaskCount() == 0);
+    CHECK(second->GetActiveTaskCount() == 0);
 }
 
 }  // namespace cosmo

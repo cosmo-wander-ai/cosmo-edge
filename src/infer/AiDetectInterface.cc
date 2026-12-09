@@ -31,7 +31,7 @@ util::ErrorEnum AiDetectInterface::Detect(const VideoFramePtr& image,
         return util::ErrorEnum::SysErr;
     }
 
-    auto inst = reuse_obj_->GetInst(alg_code_, cfg_path_, model_path_);
+    auto inst = reuse_obj_->Borrow(alg_code_, cfg_path_, model_path_);
     if (!inst) {
         LOG_WARN("{}", "AiDetectReuseInterface reuse instance failed");
         return util::ErrorEnum::NotInit;
@@ -40,7 +40,6 @@ util::ErrorEnum AiDetectInterface::Detect(const VideoFramePtr& image,
     std::vector<std::vector<AiDetectRstEl>> rsts;
     images.push_back(image);
     auto ret = inst->Detect(images, conf_thres, rsts);
-    reuse_obj_->ReturnInst(inst);
     if (!rsts.empty()) {
         rst = rsts[0];
     }

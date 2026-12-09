@@ -32,16 +32,13 @@ util::ErrorEnum AiRecognizerInterface::Recognize(VideoFramePtr image, std::vecto
         return util::ErrorEnum::SysErr;
     }
 
-    auto inst = reuse_obj_->GetInst(alg_code_, cfg_path_, model_path_);
+    auto inst = reuse_obj_->Borrow(alg_code_, cfg_path_, model_path_);
     if (!inst) {
         LOG_WARN("{}", "AiRecognizerInterface reuse instance failed");
         return util::ErrorEnum::NotInit;
     }
 
-    auto ret = inst->Extract(image, io_puts, use_box, native_buffer);
-    reuse_obj_->ReturnInst(inst);
-
-    return ret;
+    return inst->Extract(image, io_puts, use_box, native_buffer);
 }
 
 float AiRecognizerInterface::CompareFeature(const AiFeature& feature1, const AiFeature& feature2) {
@@ -50,27 +47,23 @@ float AiRecognizerInterface::CompareFeature(const AiFeature& feature1, const AiF
         return -1.0f;
     }
 
-    auto inst = reuse_obj_->GetInst(alg_code_, cfg_path_, model_path_);
+    auto inst = reuse_obj_->Borrow(alg_code_, cfg_path_, model_path_);
     if (!inst) {
         LOG_WARN("{}", "AiRecognizerInterface reuse instance failed");
         return -1.0f;
     }
 
-    float ret = inst->CompareFeature(feature1, feature2);
-    reuse_obj_->ReturnInst(inst);
-
-    return ret;
+    return inst->CompareFeature(feature1, feature2);
 }
 
 util::ErrorEnum AiRecognizerInterface::ComparePairFeatures(const AiFeature& left, const AiFeature& right,
                                                            bool face, double& score) {
     if (!reuse_obj_)
         return util::ErrorEnum::NotInit;
-    auto inst = reuse_obj_->GetInst(alg_code_, cfg_path_, model_path_);
+    auto inst = reuse_obj_->Borrow(alg_code_, cfg_path_, model_path_);
     if (!inst)
         return util::ErrorEnum::NotInit;
     const auto levels = inst->GetScoreLevel();
-    reuse_obj_->ReturnInst(inst);
     return util::ComparePictureFeatures(left.feature, right.feature, levels, face, score);
 }
 

@@ -147,40 +147,40 @@ bool TaskBase::TaskStart(TaskElementPtr task) {
         }
     }
 
-    size_t started_action_count = 0;
-    for (auto& taNode : task->actions) {
-        LOG_DEBUG("[{}-{} {}] {} root:{} task:{}", task->channelId, task->taskId, task->GetAlgName(),
-                  taNode.action.actionName, task->flowActionId, taNode.action.flowActionId);
-        taNode.actionInst->AddActiveTask();
-        LOG_INFO("[{}-{} {}] Start {} (activeTaskCount={})", task->channelId, task->taskId,
-                 task->GetAlgName(), taNode.action.actionName, taNode.actionInst->GetActiveTaskCount());
-        if (!taNode.actionInst->Start()) {
-            LOG_ERRO("[{}-{} {}] Start {} failed, rolling back {} actions", task->channelId, task->taskId,
-                     task->GetAlgName(), taNode.action.actionName, started_action_count);
-            taNode.actionInst->RemoveActiveTask();
-            for (size_t rollback_index = started_action_count; rollback_index > 0; --rollback_index) {
-                auto& started_node = task->actions[rollback_index - 1];
-                started_node.actionInst->RemoveActiveTask();
-                if (started_node.actionInst->GetActiveTaskCount() <= 0) {
-                    started_node.actionInst->Stop();
-                }
+    size_t active_actions = 0;
+    bool registering      = false;
+    auto rollback         = [&] {
+        if (registering)
+            TaskUnRegist(task);
+        while (active_actions > 0) {
+            auto& action = task->actions[--active_actions].actionInst;
+            action->RemoveActiveTask();
+            if (action->GetActiveTaskCount() == 0)
+                action->Stop();
+        }
+    };
+    try {
+        for (auto& node : task->actions) {
+            node.actionInst->AddActiveTask();
+            ++active_actions;
+            if (!node.actionInst->Start()) {
+                LOG_ERRO("[{}-{}] Failed to start {}", task->channelId, task->taskId, node.action.actionName);
+                rollback();
+                return false;
             }
+        }
+        registering = true;
+        if (!TaskRegist(task)) {
+            rollback();
             return false;
         }
-        ++started_action_count;
-    }
-    if (!TaskRegist(task)) {
-        // Remove any queues registered before the failing edge, then undo the
-        // active-task references and workers in reverse start order.
-        TaskUnRegist(task);
-        for (size_t rollback_index = started_action_count; rollback_index > 0; --rollback_index) {
-            auto& started_node = task->actions[rollback_index - 1];
-            started_node.actionInst->RemoveActiveTask();
-            if (started_node.actionInst->GetActiveTaskCount() <= 0) {
-                started_node.actionInst->Stop();
-            }
-        }
+    } catch (const std::exception& error) {
+        rollback();
+        LOG_ERRO("[{}-{}] Task start failed: {}", task->channelId, task->taskId, error.what());
         return false;
+    } catch (...) {
+        rollback();
+        throw;
     }
     task->is_started.store(true, std::memory_order_release);
     return true;

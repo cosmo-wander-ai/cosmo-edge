@@ -314,8 +314,8 @@ void AiDetector::HandFrames(std::vector<AlgDataPtr> alg_datas) {
     action_status = detector_->Detect(images, native_buffers, confThres, detRsts);
     native_buffers.clear();
     if (util::ErrorEnum::Success != action_status) {
-        LOG_ERRO("{}[{} {}] Detect Failed. Ret:{} images:{} confThres:{}", kTag, name_, uuid, action_status,
-                 images.size(), confThres.size());
+        LOG_ERRO("{}[{} {}] Detect Failed. Ret:{} images:{} confThres:{}", kTag, name_, uuid,
+                 action_status.load(), images.size(), confThres.size());
         return;
     }
     if (detRsts.size() > activeAlgDatas.size()) {
