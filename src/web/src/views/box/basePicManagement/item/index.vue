@@ -6,12 +6,12 @@
       <div class="template-list">
         <div class="list-header">
           <span class="title">{{ t('basePic.allItemLibs') }}</span>
-          <el-icon v-if="runMode != 1" @click="handleAdd"><Plus /></el-icon>
+          <el-icon @click="handleAdd"><Plus /></el-icon>
         </div>
         <div class="list-content">
           <div v-for="item in thingsLibList" :key="item.id" class="template-item" :class="{ active: currenPersonLib.id === item.id }" @click="handleSelectPersonLib(item)">
             <div class="item-name">{{ item.name }}</div>
-            <div v-if="runMode != 1" class="item-actions">
+            <div class="item-actions">
               <el-button link class="ui-action" @click.stop="handleEdit(item)"><el-icon><EditPen /></el-icon>{{ t('action.edit') }}</el-button>
               <el-button link class="ui-action danger-text" @click.stop="handleDelete(item)"><el-icon><Delete /></el-icon>{{ t('action.delete') }}</el-button>
             </div>
@@ -29,7 +29,7 @@
               </span>
               <span class="template-num">{{ t('basePic.itemCount', { n: pageData.total }) }}</span>
             </div>
-            <div v-if="runMode != 1" class="header-right">
+            <div class="header-right">
               <div class="operation-tools">
                 <el-button type="primary" @click="handleCaptureAdd" size="small" :disabled="thingsLibList.length === 0" style="padding: 8px 16px;">{{ t('basePic.captureAdd') }}</el-button>
                 <el-button type="primary" @click="handleManualAdd" class="ui-secondary-button" size="small" :disabled="thingsLibList.length === 0" style="padding: 8px 16px;">{{ t('basePic.manualAdd') }}</el-button>
@@ -46,7 +46,7 @@
                 </div>
                 <div class="grid-content">
                   <el-image :src="item.pictureUrl" fit="contain" class="grid-image" @click="proxy.$imgView([item.pictureUrl])"></el-image>
-                  <div v-if="runMode != 1" class="grid-actions">
+                  <div class="grid-actions">
                     <div class="operation-tools">
                       <el-button link class="danger-text ui-action ui-action-delete" @click="handleDeleteWorkCloth([item.id])">{{ t('action.delete') }}</el-button>
                     </div>
@@ -116,7 +116,6 @@ defineOptions({
 const personFormRef = ref(null)
 
 // Reactive data
-const runMode = 0 // 0 单机版 1 联网版
 const topBarData = {
   formList: [
     {
@@ -404,383 +403,8 @@ onMounted(() => {
 
 <style lang="scss" scoped>
 @use "../library-layout.scss" as library;
-.people-management {
-  height: 100%;
-  box-sizing: border-box;
-  background: var(--bg-primary);
-}
 
-.template-container {
-  display: flex;
-  height: 100%;
-  background: var(--theme-surface, #fff);
-  border-radius: 8px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
-  overflow: hidden;
-}
-
-.template-list {
-  min-width: 240px;
-  border-right: 1px solid var(--border-color);
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-primary);
-
-  .list-header {
-    padding: 20px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    border-bottom: 1px solid var(--border-color);
-    background: var(--theme-surface, #fff);
-
-    .title {
-      font-size: 16px;
-      font-weight: 600;
-      color: var(--text-primary);
-    }
-
-    .el-icon {
-      font-size: 20px;
-      color: var(--primary-color);
-      cursor: pointer;
-      padding: 4px;
-      border-radius: 4px;
-      transition: all 0.3s;
-
-      &:hover {
-        background: var(--el-color-primary-light-9);
-        color: var(--primary-dark);
-      }
-    }
-  }
-
-  .list-content {
-    flex: 1;
-    overflow-y: auto;
-    padding: 12px;
-  }
-
-  .template-item {
-    font-size: 14px;
-    padding: 12px 16px;
-    border-radius: 6px;
-    cursor: pointer;
-    transition: all 0.3s;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 8px;
-    border: 1px solid transparent;
-
-    &:hover {
-      background: var(--el-color-primary-light-9);
-      border-color: var(--el-color-primary-light-7);
-    }
-
-    &.active {
-      background: var(--bg-secondary);
-      color: var(--text-primary);
-      border-color: var(--primary-color);
-      box-shadow: 0 0 0 2px rgba(88, 82, 223, 0.3), 0 6px 16px rgba(88, 82, 223, 0.15);
-      transform: scale(1.02);
-
-      .item-actions .el-icon {
-        color: var(--primary-color);
-      }
-    }
-
-    .item-name {
-      max-width: 140px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-weight: 500;
-    }
-
-    .item-actions {
-      display: flex;
-      gap: 8px;
-
-      .el-icon {
-        color: var(--primary-color);
-        cursor: pointer;
-        padding: 6px;
-        border-radius: 4px;
-        transition: all 0.3s;
-        font-size: 26px;
-
-        &:hover {
-          background: var(--theme-accent-soft, rgba(88, 82, 223, 0.1));
-          transform: scale(1.1);
-        }
-      }
-    }
-  }
-}
-
-.template-body {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--theme-surface, #fff);
-}
-
-.search-result-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  padding: 16px;
-  overflow: hidden;
-}
-
-.search-result-header {
-  flex-shrink: 0;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 20px;
-  padding: 16px 20px;
-  background: var(--bg-secondary);
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-
-  .header-left {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-
-    .title {
-      font-size: 18px;
-      font-weight: 600;
-      color: var(--text-primary);
-
-      .title-tip {
-        font-size: 12px;
-        color: var(--text-secondary);
-        font-weight: normal;
-      }
-    }
-
-    .template-num {
-      font-size: 14px;
-      color: var(--text-secondary);
-      background: var(--theme-surface-soft, #f0f2f5);
-      padding: 4px 12px;
-      border-radius: 12px;
-      align-self: flex-start;
-    }
-  }
-
-  .header-right {
-    .operation-tools {
-      display: flex;
-      gap: 12px;
-
-      .el-button {
-        border-radius: 6px;
-        font-weight: 500;
-        transition: all 0.3s;
-
-        &:hover {
-          transform: translateY(-1px);
-          box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-        }
-      }
-    }
-  }
-}
-
-.search-result-container {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  grid-auto-rows: max-content;
-  align-content: start;
-  gap: 16px;
-  overflow-y: auto;
-  padding: 2px;
-
-  .grid-item {
-    position: relative;
-    min-width: 0;
-    border: 1px solid var(--border-color);
-    border-radius: 8px;
-    overflow: hidden;
-    box-shadow: var(--shadow-sm);
-    transition: border-color 0.15s;
-
-    &:hover {
-      border-color: var(--theme-border, #c5c9d4);
-    }
-
-    &-selected {
-      border-color: var(--primary-color);
-      box-shadow: 0 0 0 1px var(--primary-color);
-    }
-
-    .grid-checkbox {
-      .el-checkbox {
-        position: absolute;
-        top: 12px;
-        left: 12px;
-        z-index: 2;
-        background: transparent;
-        padding: 0;
-      }
-
-      :deep(.el-checkbox__inner) {
-        width: 18px;
-        height: 18px;
-        border-radius: 4px;
-        border: 1px solid var(--primary-color);
-        background-color: var(--theme-surface, #fff);
-      }
-
-      :deep(.is-checked .el-checkbox__inner) {
-        background-color: var(--primary-color);
-      }
-    }
-
-    :deep(.el-card__body) {
-      padding: 0;
-      height: auto;
-    }
-
-    // Image, metadata and actions are distinct rows. Nothing overlays the
-    // thumbnail except its existing selection control.
-    .grid-content {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-
-      .grid-image {
-        display: block;
-        flex: 0 0 220px;
-        width: 100%;
-        height: 220px;
-        object-fit: contain;
-        background: var(--bg-primary);
-        cursor: pointer;
-      }
-
-      .grid-info {
-        position: static;
-        padding: 12px;
-        color: var(--text-primary);
-        background: var(--theme-surface, #fff);
-        border-top: 1px solid var(--border-light);
-
-        .info-item {
-          display: flex;
-          align-items: center;
-          min-width: 0;
-          gap: 4px;
-          font-size: 13px;
-          line-height: 22px;
-
-          .label {
-            color: var(--text-secondary);
-            flex-shrink: 0;
-            font-weight: 400;
-          }
-
-          span:not(.label) {
-            flex: 1;
-            min-width: 0;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            color: var(--text-primary);
-          }
-        }
-      }
-
-      .grid-actions {
-        position: static;
-        opacity: 1;
-        margin-top: auto;
-        padding: 8px 12px;
-        background: var(--theme-surface, #fff);
-        border-top: 1px solid var(--border-light);
-
-        .operation-tools {
-          display: flex;
-          flex-direction: row;
-          flex-wrap: wrap;
-          justify-content: flex-end;
-          gap: 8px;
-
-          .el-button {
-            margin: 0;
-            background: transparent;
-            border: 0;
-            box-shadow: none;
-            font-size: 13px;
-          }
-        }
-      }
-    }
-  }
-}
-
-.pagination-container {
-  flex-shrink: 0;
-  padding: 20px;
-  text-align: center;
-  background: var(--bg-primary);
-  border-top: 1px solid var(--border-color);
-  border-radius: 0 0 8px 8px;
-}
-
-.form-content {
-  width: calc(100% - 60px);
-}
-
-.empty-block {
-  grid-column: 1 / -1;
-  height: 100%;
-  min-height: 300px;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  background: var(--bg-secondary);
-  border-radius: 8px;
-  border: 2px dashed var(--theme-border, #dee2e6);
-}
-
-.operation-tools {
-  .el-button {
-    padding: 0;
-    margin-left: 0;
-    font-weight: 500;
-    transition: all 0.3s;
-
-    &:hover {
-      transform: translateY(-1px);
-    }
-  }
-}
-
-.danger-text {
-  color: var(--el-color-danger) !important;
-
-  &:hover {
-    color: var(--danger-color) !important;
-  }
-}
-
-.primary-text {
-  color: var(--el-color-primary) !important;
-
-  &:hover {
-    color: var(--primary-dark) !important;
-  }
-}
+@include library.library-layout;
 
 @include library.refined-library;
 </style>
