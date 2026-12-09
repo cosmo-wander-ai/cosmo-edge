@@ -17,14 +17,18 @@ This page collects the quality-check entry points that already exist in the repo
 
 | Layer | Check | Suggested Trigger |
 | --- | --- | --- |
-| Documentation site | `npm ci`, `npm run docs:verify` | Pull request |
-| Frontend | `npm ci`, `npm test`, `npm run build`, `npm run resource-i18n:check` | Pull request / push |
-| C++ formatting | `scripts/format_check.sh --check` | Pull request / push |
-| C++ static analysis | `scripts/static_analysis.sh --cppcheck`, `scripts/static_analysis.sh --clang-tidy` | Periodic / manual / self-hosted |
-| CPU test build | `scripts/build_cpu_test.sh`, `build_cpu/cosmo-tests` | Pull request / manual |
+| Documentation site | `npm ci`, `npm run docs:verify` | PRs that change site inputs / manual |
+| Frontend | `npm ci`, `npm test`, `npm run build` | PRs that change frontend inputs / manual |
+| C++ formatting | clang-format 18 | PRs that add or modify C++ files / manual |
+| C++ static analysis | `scripts/static_analysis.sh --cppcheck` | PRs that change analysis inputs or tooling / manual |
+| CPU test build | `scripts/build_cpu_test.sh`, `build_cpu/cosmo-tests` | PRs that change x86 build or test inputs / manual |
 | x86 Docker | [Build and start for the host environment](../guide/build.md#x86-docker-development-runtime) | Manual / before release |
 | Sophon release package | [Select BM1688 / CV186X and the host entry](../guide/build.md#sophon-artifacts) | Manual / self-hosted |
 | Rockchip release package | [Select RK3576 / RV1126B](../guide/build.md#rockchip-artifacts) | Daily at 02:12 Beijing Time / manual |
+
+PR routing compares paths from the merge base and accounts for deletions and both sides of renames. Changes that span modules run the checks relevant to all of them. Tool suites follow their own inputs, and the Windows check follows agent workflow changes. Unclassified paths trigger the module validation suites. Formatting and static analysis follow their own inputs.
+
+`build-and-test` reports a result on every PR. It passes when routing succeeds and the x86 build either passes or is intentionally skipped. Run **PR Checks** or **Build and Test (x86)** manually to run all checks in that workflow.
 
 ## Documentation Site Checks
 
@@ -51,8 +55,7 @@ npm run docs:preview
 
 Notes:
 
-- The `docs` job in `.github/workflows/pr-checks.yml` runs the same `npm run docs:verify` command on pull
-  requests.
+- Site inputs include README synchronization files, benchmark report generators, and the ScenarioBench files whose digests appear in the release manifest. The `docs` job runs the same `npm run docs:verify` command for applicable PRs.
 - VitePress compiles tutorials and checks internal links. Dedicated scripts no longer constrain
   fixed pages' titles, H1 headings, navigation, image alt text, or frontmatter rendering.
 - Full benchmark validation already checks sources, so `--source-only` is not repeated before the build.

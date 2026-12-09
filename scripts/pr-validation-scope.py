@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Select PR checks from the complete base-to-head Git diff."""
+
+from fnmatch import fnmatchcase
+import os
+import subprocess
+
+
+# Several check suites read inputs outside their own directory.
+INPUTS = {
+    "x86": (
+        "CMakeLists.txt", "cmake/*", "toolchains/*", "3rd/*",
+        "prebuild/ffmpeg/x86_64/*", "scripts/build_cpu*.sh", "data/resource/aiboxresource_x86/*",
+        "tools/test_watchdog_driver.py", "test/watchdog/*", "test/support/*",
+        "test/mock/*", "test/catch2/*", "test/cmake/*", "test/*.cmake",
+        "test/*.cc", "test/*.cpp", "test/*.h", "test/*.hpp", "test/*.inl",
+    ),
+    "docs": (
+        "docs/*", "package.json", "package-lock.json",
+        "scripts/generate-gitee-readme.mjs", "scripts/copy-static-benchmark-assets.mjs",
+        "scripts/generate-v1.1-benchmark-pages.mjs",
+        "scripts/validate-public-v1.1-multistream-benchmark.mjs",
+        "tools/scenario-bench/package-lock.json", "tools/scenario-bench/src/cli.js",
+        "tools/scenario-bench/src/step-evaluator.js", "tools/scenario-bench/src/metrics-sampler.js",
+        "tools/scenario-bench/src/report-writer.js", "tools/scenario-bench/src/vlm-readiness.js",
+        "tools/scenario-bench/src/scenario-package.js", "tools/scenario-bench/src/task-runner.js",
+    ),
+    "frontend": (
+        "src/web/*", "data/resource/*", "cmake/web_frontend.cmake",
+        "scripts/build_npm_dependencies.sh",
+    ),
+    "scenario": ("tools/scenario-bench/*", "scripts/verify-v1.1-vlm-private.mjs"),
+    "offline": ("tools/offline_accuracy_compare.py", "test/test_offline_accuracy_compare.py"),
+    "agent": (
+        "test/agent/*", "tools/agent_workflow.py", "tools/remote_access.py",
+        "tools/source_toolchain.py", "tools/check_onnx_model.py", "tools/conversion*.py",
+        "tools/model_conversion_workflow.py", "tools/model_package_validation.py",
+        "tools/rknn/*", "src/util/NnBackendConstants.h", "data/resource/*",
+        "config/rknn/platforms/*", "docs/tutorials/05-model-porting/model-porting.md",
+    ),
+}
+CPPCHECK_INPUTS = (
+    ".cppcheck-suppressions", "scripts/static_analysis.sh",
+    "tools/cppcheck/*", "test/test_static_analysis.py",
+)
+# The runtime supervisor is exercised by the optional build-contract workflow.
+OPTIONAL_CONTRACT_INPUTS = {"scripts/runtime_supervisor.py", "test/test_runtime_supervisor.py"}
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def select_checks(base, head):
+    checks = set()
+    diff = git("diff", "--name-status", "--no-renames", "-z", base, head, "--")
+    fields = diff.split(b"\0")
+    # --no-renames gives exactly one path per status. Paths may contain whitespace.
+    for status, raw_path in zip(fields[::2], fields[1::2]):
+        path = os.fsdecode(raw_path)
+        path_checks = {check for check, patterns in INPUTS.items()
+                       if any(fnmatchcase(path, pattern) for pattern in patterns)}
+        if "/" not in path and path.endswith(".md"):
+            path_checks.add("docs")
+        if path.startswith("src/") and not path.startswith("src/web/"):
+            path_checks.add("x86")
+        analyzer_input = any(fnmatchcase(path, pattern) for pattern in CPPCHECK_INPUTS)
+        if analyzer_input:
+            path_checks.add("cppcheck")
+        # Unknown inputs and workflow edits conservatively run the routed suites.
+        if not path_checks and path not in OPTIONAL_CONTRACT_INPUTS:
+            path_checks.update(INPUTS)
+        if status in (b"A", b"M") and path.endswith((".cc", ".h")):
+            if not {"3rd", "prebuild", "node_modules"}.intersection(path.split("/")[:-1]):
+                path_checks.add("format")
+            if path.startswith(("src/", "test/")):
+                path_checks.add("cppcheck")
+        checks.update(path_checks)
+    return checks
+
+
+def main():
+    event = os.environ["EVENT_NAME"]
+    if event == "workflow_dispatch":
+        base = ""
+        checks = set(INPUTS) | {"format", "cppcheck"}
+    elif event == "pull_request":
+        base_ref, head_ref = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
+        if not base_ref or not head_ref:
+            raise SystemExit("Missing PR base or head SHA")
+        base_tip, head = (
+            git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").decode().strip()
+            for ref in (base_ref, head_ref)
+        )
+        base = git("merge-base", base_tip, head).decode().strip()
+        checks = select_checks(base, head)
+    else:
+        raise SystemExit(f"Unsupported event: {event}")
+
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print(f"base={base}", file=output)
+        for check in (*INPUTS, "format", "cppcheck"):
+            print(f"{check}={str(check in checks).lower()}", file=output)
+    print("Checks selected: " + (", ".join(sorted(checks)) or "none"))
+
+
+if __name__ == "__main__":
+    main()

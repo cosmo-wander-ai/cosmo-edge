@@ -3,6 +3,7 @@ name: PR Checks
 on:
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,101 +13,82 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # ── Change-scope summary and frontend-build trigger ────────────────
   policy-audit:
     name: policy-audit
     runs-on: ubuntu-latest
     outputs:
-      frontend_changed: ${{ steps.audit.outputs.frontend_changed }}
+      base: ${{ steps.audit.outputs.base }}
+      docs: ${{ steps.audit.outputs.docs }}
+      frontend: ${{ steps.audit.outputs.frontend }}
+      scenario: ${{ steps.audit.outputs.scenario }}
+      offline: ${{ steps.audit.outputs.offline }}
+      agent: ${{ steps.audit.outputs.agent }}
+      format: ${{ steps.audit.outputs.format }}
+      cppcheck: ${{ steps.audit.outputs.cppcheck }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Identify affected validation
         id: audit
         env:
+          EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-
-          changed_paths=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
-          if grep -Eq '^src/web/' <<< "$changed_paths"; then
-            echo "frontend_changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "frontend_changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-          risk_notes=()
-          if grep -Eq '^(src/api/|src/network/)' <<< "$changed_paths"; then
-            risk_notes+=("API/network changes: verify affected authentication, invalid-input, error-response, and lifecycle behavior.")
-          fi
-          if grep -Eq '^(src/media/|src/service/media/|src/web/.*(whep|flv|bigScreen))' <<< "$changed_paths"; then
-            risk_notes+=("Media changes: verify affected ownership, first-frame, switching, overlay, and sustained-playback behavior.")
-          fi
-          if grep -Eq '^(src/infer/|src/nn/|src/flow/)' <<< "$changed_paths"; then
-            risk_notes+=("Inference and flow changes: test the affected backend; use a matching device for hardware-dependent behavior.")
-          fi
-          if grep -Eq '^src/web/' <<< "$changed_paths"; then
-            risk_notes+=("Frontend changes: run the Docker production build and verify affected UI behavior.")
-          fi
-          if grep -Eq '(^|/)(CMakeLists[.]txt|docker-compose[.]sophon[.]yml)$|^(cmake/|data/resource/|scripts/build)' <<< "$changed_paths"; then
-            risk_notes+=("Build/resource changes: validate affected targets; for packaged deliverables, verify contents, target, and checksums.")
-          fi
-
-          {
-            echo "## PR validation scope"
-            echo
-            echo "Checks below are suggested from changed paths; run the checks relevant to the actual change."
-            if (( ${#risk_notes[@]} > 0 )); then
-              echo
-              echo "### Affected checks"
-              for note in "${risk_notes[@]}"; do
-                echo "- $note"
-              done
-            else
-              echo "No additional path-specific checks identified."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/pr-validation-scope.py >> "$GITHUB_STEP_SUMMARY"
 
   # ── Platform-neutral validation tools ─────────────────────────────
   validation-tools:
+    needs: policy-audit
+    if: >-
+      needs.policy-audit.outputs.scenario == 'true' ||
+      needs.policy-audit.outputs.offline == 'true' ||
+      needs.policy-audit.outputs.agent == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7
+        if: needs.policy-audit.outputs.scenario == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: tools/scenario-bench/package-lock.json
 
       - uses: actions/setup-python@v7
+        if: needs.policy-audit.outputs.offline == 'true' || needs.policy-audit.outputs.agent == 'true'
         with:
           python-version: '3.12'
 
       - name: Test scenario benchmark tooling
+        if: needs.policy-audit.outputs.scenario == 'true'
         working-directory: tools/scenario-bench
         run: |
           npm ci
           npm test
 
       - name: Test offline accuracy comparison
+        if: needs.policy-audit.outputs.offline == 'true'
         run: python -m unittest discover -s test -p 'test_offline_accuracy_compare.py'
 
       - name: Test agent-assisted workflow safety boundaries
+        if: needs.policy-audit.outputs.agent == 'true'
         run: python -m unittest discover -s test/agent -p 'test_agent_workflow.py'
 
       - name: Test measured model-conversion workflow
+        if: needs.policy-audit.outputs.agent == 'true'
         run: python -m unittest discover -s test/agent -p 'test_model_conversion_workflow.py'
 
       - name: Test task-scoped interactive remote access
+        if: needs.policy-audit.outputs.agent == 'true'
         run: python -m unittest discover -s test/agent -p 'test_remote_access.py'
 
   # ── Windows remains an orchestration, assessment, and SSH entry ───
   agent-windows-routing:
+    needs: policy-audit
+    if: needs.policy-audit.outputs.agent == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -131,6 +113,8 @@ jobs:
 
   # ── Documentation structure, links, build, and rendered smoke ─────
   docs:
+    needs: policy-audit
+    if: needs.policy-audit.outputs.docs == 'true'
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/cosmo-wander-ai/cosmo_edge-build-env_x86:v1
@@ -152,48 +136,43 @@ jobs:
   # ── C++ format check via clang-format ──────────────────────────────
   # Only checks files changed in the PR (not the entire codebase)
   format-check:
+    needs: policy-audit
+    if: needs.policy-audit.outputs.format == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0  # fetch all history for diff against base
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install clang-format
         run: |
           sudo apt-get update
           sudo apt-get install -y clang-format-18
 
-      - name: Check C++ formatting (changed files only)
+      - name: Check C++ formatting
+        env:
+          BASE: ${{ needs.policy-audit.outputs.base }}
         run: |
-          clang-format-18 --version
-          BASE=$(git merge-base HEAD origin/main)
-          echo "merge-base: $BASE"
-          CHANGED=$(git diff --name-only --diff-filter=ACMR "$BASE" HEAD -- \
-            '*.cc' '*.h' | grep -vE '(^|/)(3rd|prebuild|node_modules)/' || true)
-          if [ -z "$CHANGED" ]; then
-            echo "No C++ files changed."
-            exit 0
+          set -euo pipefail
+          if [[ -z "$BASE" ]]; then
+            CLANG_FORMAT=clang-format-18 bash scripts/format_check.sh --check
+            exit
           fi
-          echo "Checking $(echo "$CHANGED" | wc -l) changed file(s)..."
-          FAIL=0
-          for f in $CHANGED; do
-            if ! diff <(clang-format-18 "$f") "$f" > /dev/null 2>&1; then
-              echo "  ❌ $f"
-              FAIL=1
-            fi
-          done
-          if [ $FAIL -eq 0 ]; then
-            echo "✅ All changed files are properly formatted."
-          else
-            echo ""
-            echo "Run 'scripts/format_check.sh --fix' locally to auto-fix."
-            exit 1
-          fi
+          changed_files="$(mktemp)"
+          trap 'rm -f "$changed_files"' EXIT
+          git diff --name-only --no-renames --diff-filter=AM -z "$BASE" HEAD -- '*.cc' '*.h' > "$changed_files"
+          status=0
+          while IFS= read -r -d '' file; do
+            case "/$file/" in */3rd/*|*/prebuild/*|*/node_modules/*) continue ;; esac
+            clang-format-18 --dry-run --Werror -- "$file" || status=1
+          done < "$changed_files"
+          exit "$status"
 
   # ── Vue 3 behavior tests and build (includes i18n via prebuild) ──
   frontend-build:
     needs: policy-audit
-    if: needs.policy-audit.outputs.frontend_changed == 'true'
+    if: needs.policy-audit.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/cosmo-wander-ai/cosmo_edge-build-env_x86:v1
@@ -224,21 +203,29 @@ jobs:
 
   # ── cppcheck static analysis (changed files only) ───────────────────
   cppcheck:
+    needs: policy-audit
+    if: needs.policy-audit.outputs.cppcheck == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install cppcheck
         run: |
           sudo apt-get update
           sudo apt-get install -y cppcheck
 
-      - name: Run cppcheck (changed files only)
+      - name: Run cppcheck
+        env:
+          BASE: ${{ needs.policy-audit.outputs.base }}
         run: |
-          BASE=$(git merge-base HEAD origin/main)
-          bash scripts/static_analysis.sh --cppcheck --profile commit --base-ref "$BASE"
+          args=(--cppcheck --profile commit)
+          if [[ -n "$BASE" ]]; then
+            args+=(--base-ref "$BASE")
+          fi
+          bash scripts/static_analysis.sh "${args[@]}"
 
       - name: Test static analysis entrypoint
         run: python3 -m unittest discover -s test -p 'test_static_analysis.py'
