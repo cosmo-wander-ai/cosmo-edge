@@ -9,8 +9,8 @@
 #include <fstream>
 #include <limits>
 
+#include "db/DbTypes.h"
 #include "flow/face/FacePic.h"
-#include "flow/face/FaceRegLib.h"
 #include "flow/face/Person.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/face/IFaceFeature.h"
