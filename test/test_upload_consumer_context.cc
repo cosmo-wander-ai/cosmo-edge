@@ -668,8 +668,8 @@ TEST_CASE("ApiRouter returns matching JSON for camera routes with and without di
         TempDirectory temp;
         service::UploadStagingServiceImpl staging(MakeConfig(temp.Path() / "sessions"));
         test::ScopedServiceOverride<service::IUploadStagingService> registration(staging);
-        const auto upload =
-            StageFile(staging, temp.Path(), "valid", service::UploadPurpose::kVideo, "clip.mp4", "video");
+        const auto upload  = StageFile(staging, temp.Path(), mocks.authSvc.account,
+                                       service::UploadPurpose::kVideo, "clip.mp4", "video");
         const auto payload = nlohmann::json{{"uploadId", upload.upload_id}, {"channelName", "camera"}}.dump();
 
         std::string id;
