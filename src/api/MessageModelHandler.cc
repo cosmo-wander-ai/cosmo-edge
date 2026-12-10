@@ -162,23 +162,10 @@ Model::MsgUploadSend MessageModelHandler::Handle(Model::MsgUploadRecv&& data,
                                                  const RequestDispatchContext& context,
                                                  std::error_condition& errc) const {
     Model::MsgUploadSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty()) {
-        errc = util::ErrorEnum::InvalidParam;
-        return result;
-    }
-
     service::StagedFileLease lease;
-    if (!data.uploadId.empty()) {
-        errc = service::ServiceRegistry::Instance().Get<service::IUploadStagingService>().Consume(
-            context.principal, data.uploadId, service::UploadPurpose::kModelArchive, lease);
-    } else {
-        errc = detail::ClaimHttpUpload(context, data.filePath, service::UploadPurpose::kModelArchive, lease);
-    }
+    errc = detail::ClaimHttpUpload(context, data.uploadId, data.filePath,
+                                   service::UploadPurpose::kModelArchive, lease);
     if (errc) {
-        return result;
-    }
-    if (!lease.Revalidate()) {
-        errc = util::ErrorEnum::FileAnalysisFailed;
         return result;
     }
     data.filePath = lease.Path();
@@ -483,23 +470,10 @@ Model::MsgImportModelSend MessageModelHandler::Handle(Model::MsgImportModelRecv&
                                                       const RequestDispatchContext& context,
                                                       std::error_condition& errc) const {
     Model::MsgImportModelSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty()) {
-        errc = util::ErrorEnum::InvalidParam;
-        return result;
-    }
-
     service::StagedFileLease lease;
-    if (!data.uploadId.empty()) {
-        errc = service::ServiceRegistry::Instance().Get<service::IUploadStagingService>().Consume(
-            context.principal, data.uploadId, service::UploadPurpose::kModelArchive, lease);
-    } else {
-        errc = detail::ClaimHttpUpload(context, data.filePath, service::UploadPurpose::kModelArchive, lease);
-    }
+    errc = detail::ClaimHttpUpload(context, data.uploadId, data.filePath,
+                                   service::UploadPurpose::kModelArchive, lease);
     if (errc) {
-        return result;
-    }
-    if (!lease.Revalidate()) {
-        errc = util::ErrorEnum::FileAnalysisFailed;
         return result;
     }
     data.filePath = lease.Path();

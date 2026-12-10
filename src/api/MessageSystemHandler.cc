@@ -9,7 +9,6 @@
 #include "media/VideoDecoder.h"
 #include "media/VideoEncoder.h"
 #include "nn/core/inference_pipeline_metrics.h"
-#include "service/detail/ServiceRegistry.h"
 #include "service/modelguard/IModelAuthorizationService.h"
 #include "service/path/IUploadStagingService.h"
 #include "service/system/IConfigReadService.h"
@@ -559,22 +558,11 @@ System::MsgInstallModelAuthorizationSend MessageSystemHandler::Handle(
     System::MsgInstallModelAuthorizationRecv&& data, const RequestDispatchContext& context,
     std::error_condition& errc) {
     System::MsgInstallModelAuthorizationSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty()) {
-        errc = util::ErrorEnum::InvalidParam;
-        return result;
-    }
     service::StagedFileLease lease;
-    if (!data.uploadId.empty()) {
-        errc = service::ServiceRegistry::Instance().Get<service::IUploadStagingService>().Consume(
-            context.principal, data.uploadId, service::UploadPurpose::kModelAuthorizationCertificate, lease);
-    } else {
-        errc = detail::ClaimHttpUpload(context, data.filePath,
-                                       service::UploadPurpose::kModelAuthorizationCertificate, lease);
-    }
-    if (!errc && lease.Revalidate()) {
+    errc = detail::ClaimHttpUpload(context, data.uploadId, data.filePath,
+                                   service::UploadPurpose::kModelAuthorizationCertificate, lease);
+    if (!errc) {
         errc = model_authorization_.InstallCertificate(lease.Path());
-    } else if (!errc) {
-        errc = util::ErrorEnum::FileAnalysisFailed;
     }
     return result;
 }
@@ -583,23 +571,10 @@ System::MsgUpgradeSend MessageSystemHandler::Handle(System::MsgUpgradeRecv&& dat
                                                     const RequestDispatchContext& context,
                                                     std::error_condition& errc) {
     System::MsgUpgradeSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty()) {
-        errc = util::ErrorEnum::InvalidParam;
-        return result;
-    }
-
     service::StagedFileLease lease;
-    if (!data.uploadId.empty()) {
-        errc = service::ServiceRegistry::Instance().Get<service::IUploadStagingService>().Consume(
-            context.principal, data.uploadId, service::UploadPurpose::kUpgrade, lease);
-    } else {
-        errc = detail::ClaimHttpUpload(context, data.filePath, service::UploadPurpose::kUpgrade, lease);
-    }
+    errc = detail::ClaimHttpUpload(context, data.uploadId, data.filePath, service::UploadPurpose::kUpgrade,
+                                   lease);
     if (errc) {
-        return result;
-    }
-    if (!lease.Revalidate()) {
-        errc = util::ErrorEnum::FileAnalysisFailed;
         return result;
     }
     data.filePath = lease.Path();
