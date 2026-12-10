@@ -75,6 +75,7 @@ public:
 private:
     bool CredentialValid(RequestDispatchContext& context, InterfaceMsgAuthType interface_auth_type);
 
+    bool DispatchRestricted(const RequestDispatchContext&, const std::string&, std::string&);
     void RegisterManagementRoutes();
     void RegisterCoreRoutes();
     void RegisterNetworkRoutes();

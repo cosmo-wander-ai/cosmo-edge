@@ -129,6 +129,10 @@ export default [
     section: 'system',
     children: [
       {
+        index: '/systemManagement/users',
+        titleKey: 'users.title'
+      },
+      {
         index: '/systemManagement/systemConfig',
         titleKey: 'nav.systemSettings'
       },

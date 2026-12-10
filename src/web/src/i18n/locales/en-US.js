@@ -1,4 +1,26 @@
 export default {
+  users: {
+    "title": "User management",
+    "mine": "My permissions",
+    "search": "Search name or account",
+    "add": "Add user",
+    "account": "Account",
+    "name": "Display name",
+    "role": "Role",
+    "pages": "Page access",
+    "channels": "Visible channels",
+    "view": "View",
+    "edit": "Edit user",
+    "password": "Initial password",
+    "reset": "Reset password (leave blank to keep)",
+    "full": "Administrators have full access",
+    "events": "Event center menus",
+    "admin": "Administrator",
+    "normal": "User",
+    "invalid": "Enter a valid account, display name and initial password. Use letters, numbers and underscores for the account.",
+    "confirmDelete": "Delete {name} and their permissions?",
+    "none": "Unassigned"
+},
   appearance: {
     switch: 'Appearance',
     light: 'Light',

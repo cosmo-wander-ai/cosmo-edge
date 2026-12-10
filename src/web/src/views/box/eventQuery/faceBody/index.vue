@@ -8,7 +8,7 @@
     <div class="table-container" ref="tableContainerRef">
       <div class="table-header">
         <div class="table-tools">
-          <el-button v-if="runMode != 1" type="primary" size="small" @click="handleBatchDelete"
+          <el-button v-if="profile?.account === 'admin' && runMode != 1" type="primary" size="small" @click="handleBatchDelete"
             :loading="deleting" :disabled="multipleSelections.length === 0 || deleting" class="ui-secondary-button">{{ t('action.bulkDelete') }}</el-button>
           <EventMediaDownload :rows="tableData" :selected-ids="multipleSelections" :disabled="deleting" size="small" />
           <span v-if="multipleSelections.length">{{ t('event.selectedCount', { n: multipleSelections.length }) }}</span>
@@ -107,7 +107,7 @@
             <div class="operation-tools">
               <el-button link class="primary-text ui-action ui-action-view" @click="handleDetail(scope.row)">{{ t('action.details') }}</el-button>
               <el-button link class="primary-text ui-action ui-action-play" v-if="scope.row.video" @click="onCheckVideo(scope.row, 1)">{{ t('event.videoPlayback') }}</el-button>
-              <el-button link class="danger-text ui-action ui-action-delete" v-if="runMode != 1" :disabled="deleting" @click="handleDelete(scope.row)">{{ t('action.delete') }}</el-button>
+              <el-button link class="danger-text ui-action ui-action-delete" v-if="profile?.account === 'admin' && runMode != 1" :disabled="deleting" @click="handleDelete(scope.row)">{{ t('action.delete') }}</el-button>
             </div>
           </template>
         </el-table-column>
@@ -133,6 +133,7 @@
 </template>
 
 <script setup>
+import { profile } from '@/utils/accountAccess'
 import EventMediaDownload from '../components/EventMediaDownload.vue'
 import { ref, reactive, getCurrentInstance, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import TopBar from '@/components/TopBar.vue'

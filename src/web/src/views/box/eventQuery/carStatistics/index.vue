@@ -16,7 +16,7 @@
       <div class="table-header">
         <div class="table-tools">
           <el-button
-            v-if="runMode != 1" 
+            v-if="profile?.account === 'admin' && runMode != 1"
             type="primary" 
             size="small" 
             @click="handleBatchDelete"
@@ -128,7 +128,7 @@
             <div class="operation-tools">
               <el-button link class="primary-text ui-action ui-action-view" @click="handleDetail(row)">{{ t('action.details') }}</el-button>
               <el-button link class="primary-text ui-action ui-action-play" v-if="row.video" @click="onCheckVideo(row, 1)">{{ t('event.videoPlayback') }}</el-button>
-              <el-button link class="danger-text ui-action ui-action-delete" v-if="runMode != 1" :disabled="deleting" @click="handleDelete(row)">{{ t('action.delete') }}</el-button>
+              <el-button link class="danger-text ui-action ui-action-delete" v-if="profile?.account === 'admin' && runMode != 1" :disabled="deleting" @click="handleDelete(row)">{{ t('action.delete') }}</el-button>
             </div>
           </template>
         </el-table-column>
@@ -168,6 +168,7 @@
 </template>
 
 <script setup>
+import { profile } from '@/utils/accountAccess'
 import EventMediaDownload from '../components/EventMediaDownload.vue'
 import { ref, reactive, onMounted, getCurrentInstance } from 'vue'
 import TopBar from '@/components/TopBar.vue'

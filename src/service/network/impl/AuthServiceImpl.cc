@@ -39,6 +39,7 @@ void AuthServiceImpl::Load() {
     }
 
     std::lock_guard<std::shared_mutex> lock(mtx_);
+    profiles_    = std::move(data.profiles);
     user_passwd_ = std::move(data.userPasswd);
     token_user_.clear();
     token_time_.clear();
@@ -52,6 +53,7 @@ void AuthServiceImpl::Load() {
 
 bool AuthServiceImpl::Save() {
     PersistData data;
+    data.profiles   = profiles_;
     data.userPasswd = user_passwd_;
 
     auto path = (std::filesystem::path(cosmo::path::GetCfgPath()) / config_name_).string();
@@ -189,6 +191,67 @@ bool AuthServiceImpl::ResolvePrincipal(const std::string& token, std::string& pr
     return true;
 }
 
+AccountPermissions AuthServiceImpl::Permissions(const std::string& account) const {
+    std::shared_lock<std::shared_mutex> lock(mtx_);
+    auto it = profiles_.find(account);
+    return it == profiles_.end() ? AccountPermissions{account, account, {}, {}} : it->second;
+}
+
+nlohmann::json AuthServiceImpl::Accounts(const std::string& actor, const std::string& action,
+                                         const nlohmann::json& body) {
+    if (actor != "admin")
+        throw std::invalid_argument("需要管理员权限");
+    std::lock_guard<std::shared_mutex> lock(mtx_);
+    if (action == "list") {
+        auto result = nlohmann::json::array();
+        for (const auto& entry : user_passwd_) {
+            const auto& id = entry.first;
+            result.push_back(profiles_.count(id) ? profiles_.at(id) : AccountPermissions{id, id, {}, {}});
+        }
+        return result;
+    }
+    auto id = body.at("account").get<std::string>();
+    if (id.empty() || id.size() > 32 ||
+        id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") !=
+            std::string::npos ||
+        util::ToUpper(id) == "ADMIN")
+        throw std::invalid_argument("无效的普通用户账号");
+    bool exists = user_passwd_.count(id) != 0;
+    if (action == "create" && exists)
+        throw std::invalid_argument("账号已存在");
+    if (action != "create" && !exists)
+        throw std::invalid_argument("账号不存在");
+    auto passwords = user_passwd_;
+    auto profiles  = profiles_;
+    if (action == "delete") {
+        passwords.erase(id);
+        profiles.erase(id);
+    } else {
+        if (action != "create" && action != "update")
+            throw std::invalid_argument("未知操作");
+        auto profile = body.get<AccountPermissions>();
+        if (profile.name.empty() || profile.name.size() > 128 || profile.pages.size() > 64 ||
+            profile.channels.size() > 1024)
+            throw std::invalid_argument("用户信息超出范围");
+        auto hash = util::ToUpper(body.value("pwd", std::string{}));
+        if (action == "create" || !hash.empty()) {
+            if (hash.size() != 32 || hash.find_first_not_of("0123456789ABCDEF") != std::string::npos)
+                throw std::invalid_argument("无效的密码");
+            passwords[id] = hash;
+        }
+        profiles[id] = std::move(profile);
+    }
+    profiles_.swap(profiles);
+    user_passwd_.swap(passwords);
+    if (!Save()) {
+        profiles_.swap(profiles);
+        user_passwd_.swap(passwords);
+        throw std::runtime_error("用户信息保存失败");
+    }
+    RevokeUserTokens(id);
+    return nlohmann::json::object();
+}
+
 bool AuthServiceImpl::IsDefaultPassword() const {
     std::shared_lock<std::shared_mutex> lock(mtx_);
     for (const auto& [user, hash] : user_passwd_) {
@@ -208,6 +271,7 @@ bool AuthServiceImpl::IsDefaultPassword() const {
 // Auto-generated JSON serialization
 namespace cosmo::service {
 void to_json(nlohmann::json& j, const AuthServiceImpl::PersistData& v) {
+    j["profiles"]   = v.profiles;
     j["userPasswd"] = v.userPasswd;
 }
 
@@ -215,6 +279,8 @@ void from_json(const nlohmann::json& j, AuthServiceImpl::PersistData& v) {
     v.had_legacy_token = j.contains("token");
     if (j.contains("userPasswd") && !j["userPasswd"].is_null())
         j.at("userPasswd").get_to(v.userPasswd);
+    if (j.contains("profiles"))
+        j.at("profiles").get_to(v.profiles);
 }
 
 }  // namespace cosmo::service

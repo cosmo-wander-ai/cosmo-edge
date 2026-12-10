@@ -22,6 +22,8 @@ struct MsgConditionDuration {
 };
 
 struct MsgConditionEvent : public MsgConditionPage, public MsgConditionDuration {
+    // Set by authenticated dispatch only, never decoded from a request.
+    std::vector<std::string> allowedChannels;
     std::vector<std::string> algorithmCodes;
     std::vector<std::string> categorys;
     std::string videoChannelName;  // Channel name

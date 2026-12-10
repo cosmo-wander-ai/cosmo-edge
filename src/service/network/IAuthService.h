@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "service/network/AccountPermissions.h"
 #include "util/ErrorCode.h"
 
 namespace cosmo::service {
@@ -15,6 +16,13 @@ namespace cosmo::service {
 class IAuthService {
 public:
     virtual ~IAuthService() = default;
+
+    virtual AccountPermissions Permissions(const std::string& account) const {
+        return {account, account, {}, {}};
+    }
+    virtual nlohmann::json Accounts(const std::string&, const std::string&, const nlohmann::json&) {
+        throw std::invalid_argument("User management unavailable");
+    }
 
     /// Authenticate a user and issue a session token.
     /// @param user      Username.

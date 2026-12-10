@@ -272,6 +272,7 @@ std::vector<cosmo::MsgEventUnit> AlarmRecordServiceImpl::QueryEvents(cosmo::MsgC
                                                                      int64_t& total) {
     std::vector<cosmo::MsgEventUnit> events;
     cosmo::db::QueryTaskEventCondition condition_db;
+    condition_db.camera_ids      = condition.allowedChannels;
     condition_db.time_begin      = condition.timeBegin;
     condition_db.time_end        = condition.timeEnd;
     condition_db.algorithm_codes = condition.algorithmCodes;

@@ -1,4 +1,26 @@
 export default {
+  users: {
+    "title": "用户管理",
+    "mine": "我的权限",
+    "search": "搜索姓名或登录账号",
+    "add": "新增用户",
+    "account": "登录账号",
+    "name": "显示名称",
+    "role": "角色",
+    "pages": "页面权限",
+    "channels": "可见通道",
+    "view": "查看",
+    "edit": "编辑用户",
+    "password": "初始密码",
+    "reset": "重置密码（留空保留原密码）",
+    "full": "管理员拥有全部权限",
+    "events": "事件中心子菜单",
+    "admin": "管理员",
+    "normal": "普通用户",
+    "invalid": "请填写有效账号、显示名称和初始密码。账号仅支持字母、数字和下划线。",
+    "confirmDelete": "确认删除用户「{name}」及其权限？",
+    "none": "尚未分配"
+},
   appearance: {
     switch: '外观设置',
     light: '浅色',

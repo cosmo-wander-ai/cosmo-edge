@@ -373,6 +373,8 @@ RequestAdmission ApiRouter::InspectRequest(RequestDispatchContext& context, bool
     if (!CredentialValid(context, auth_type)) {
         return RequestAdmission::kUnauthorized;
     }
+    if (!require_known_route && context.principal != "admin")
+        return RequestAdmission::kUnauthorized;
     return RequestAdmission::kAllowed;
 }
 
@@ -398,6 +400,11 @@ bool ApiRouter::DispatchRequest(const RequestDispatchContext& context, const std
         errc     = util::ErrorEnum::OperationNotSupport;
         response = detail::ErroResult("Host management is disabled in isolated runtime", errc);
         return false;
+    }
+    if (context.transport == RequestTransport::kHttp && !authorized_context.principal.empty() &&
+        authorized_context.principal != "admin" &&
+        DispatchRestricted(authorized_context, message, response)) {
+        return true;
     }
     auto it = url_map_.find(route);
     if (it->second.context_func) {

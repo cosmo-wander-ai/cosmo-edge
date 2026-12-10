@@ -7,7 +7,7 @@
       </div>
       <div class="event-heading-actions">
         <el-button @click="layaEventId = ''; layaVisible = true">{{ t('visualReview.title') }}</el-button>
-        <el-button v-if="runMode != 1" class="ui-secondary-button" :loading="deleting"
+        <el-button v-if="profile?.account === 'admin' && runMode != 1" class="ui-secondary-button" :loading="deleting"
           :disabled="!multipleSelections.length || deleting" @click="handleBatchDelete">{{ t('action.bulkDelete') }}</el-button>
         <EventMediaDownload :rows="tableData" :selected-ids="multipleSelections" :disabled="deleting" />
         <el-button @click="handleExport" :disabled="tableData.length === 0">{{ t('event.dataExport') }}</el-button>
@@ -66,9 +66,9 @@
             <div class="operation-btns">
               <el-button link class="ui-action ui-action-view" @click="layaEventId = row.id; layaVisible = true">{{ t('visualReview.review') }}</el-button>
               <el-button link @click="handleDetail(row)" class="ui-action ui-action-view">{{ t('action.details') }}</el-button>
-              <el-button link class="ui-action ui-action-upload" v-if="runMode != 1 && checkRuku(row)" @click="handleRuku(row)">{{ t('event.captureImageStorage') }}</el-button>
+              <el-button link class="ui-action ui-action-upload" v-if="profile?.account === 'admin' && runMode != 1 && checkRuku(row)" @click="handleRuku(row)">{{ t('event.captureImageStorage') }}</el-button>
               <el-button v-if="row.video" link class="ui-action ui-action-play" @click="onCheckVideo(row, 1)">{{ t('event.videoPlayback') }}</el-button>
-              <el-button v-if="runMode != 1" link style="color:red;" :disabled="deleting" @click="handleDelete(row)" class="ui-action ui-action-delete">{{ t('action.delete') }}</el-button>
+              <el-button v-if="profile?.account === 'admin' && runMode != 1" link style="color:red;" :disabled="deleting" @click="handleDelete(row)" class="ui-action ui-action-delete">{{ t('action.delete') }}</el-button>
             </div>
           </template>
         </el-table-column>
@@ -105,7 +105,7 @@
                 <el-button link class="primary-text ui-action ui-action-view" @click="handleDetail(item)">{{ t('action.details') }}</el-button>
                 <el-button link class="ui-action ui-action-upload" v-if="checkRuku(item)" @click="handleRuku(item)">{{ t('event.captureImageStorage') }}</el-button>
                 <el-button link class="ui-action ui-action-play" v-if="item.video" @click="onCheckVideo(item, 1)">{{ t('event.videoPlayback') }}</el-button>
-                <el-button v-if="runMode != 1" link class="danger-text ui-action ui-action-delete" :disabled="deleting" @click="handleDelete(item)">{{ t('action.delete') }}</el-button>
+                <el-button v-if="profile?.account === 'admin' && runMode != 1" link class="danger-text ui-action ui-action-delete" :disabled="deleting" @click="handleDelete(item)">{{ t('action.delete') }}</el-button>
               </div>
             </div>
           </el-card>
@@ -128,6 +128,7 @@
 </template>
 
 <script setup>
+import { profile } from '@/utils/accountAccess'
 import EventMediaDownload from '../components/EventMediaDownload.vue'
 import { ref, reactive, watch, onMounted, getCurrentInstance } from 'vue'
 import LayaReviewDialog from '../components/LayaReviewDialog.vue'

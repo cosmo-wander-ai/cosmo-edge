@@ -198,3 +198,27 @@ TEST_CASE("AuthServiceImpl: Password change revokes every session for that user"
     REQUIRE_FALSE(sut.IsValidToken(admin_token_b));
     REQUIRE(sut.IsValidToken(operator_token));
 }
+
+TEST_CASE("Managed accounts keep permissions and revoke stale sessions", "[auth-service]") {
+    IsolatedAuthEnv env;
+    AuthServiceImpl auth;
+    nlohmann::json user = AccountPermissions{"operator", "Duty operator", {"/eventQuery/faceBody"}, {"gate"}};
+    user["pwd"]         = Md5Upper("test-password");
+    REQUIRE_THROWS(auth.Accounts("operator", "create", user));
+    auth.Accounts("admin", "create", user);
+    REQUIRE_THROWS(auth.Accounts("admin", "create", user));
+    REQUIRE_FALSE(auth.Accounts("admin", "list", {}).at(1).contains("pwd"));
+    AuthServiceImpl restarted;
+    auto access = restarted.Permissions("operator");
+    CHECK(access.HasChannel("gate"));
+    CHECK_FALSE(access.HasChannel("yard"));
+    CHECK_FALSE(access.HasPage("/eventQuery/carStatistics"));
+    auto token = restarted.Login("operator", Md5Upper("test-password")).first;
+    REQUIRE_FALSE(token.empty());
+    user["channels"] = nlohmann::json::array();
+    restarted.Accounts("admin", "update", user);
+    CHECK_FALSE(restarted.IsValidToken(token));
+    restarted.Accounts("admin", "delete", user);
+    CHECK(restarted.Login("operator", Md5Upper("test-password")).first.empty());
+    REQUIRE_THROWS(restarted.Accounts("admin", "delete", {{"account", "admin"}}));
+}

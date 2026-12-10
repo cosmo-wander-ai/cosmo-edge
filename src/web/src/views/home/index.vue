@@ -560,6 +560,7 @@ const connectEventWs = () => {
     const wsUrl = proxy.$API.bigScreenWs()
     if (!wsUrl) return
     eventWs = new WebSocket(wsUrl)
+    eventWs.onopen = () => eventWs.send(JSON.stringify({token:localStorage.getItem('token')}))
     eventWs.onmessage = (e) => {
       try {
         const data = JSON.parse(e.data)

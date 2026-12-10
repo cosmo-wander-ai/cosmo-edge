@@ -1,5 +1,6 @@
 add_library(cosmo_api OBJECT
     ApiRouter.cc                    ApiRouter.h
+    ApiRouterPermissions.cc
     ApiRouterInternal.h
     ApiRouterManagement.cc
     ApiRouterRoutes.cc

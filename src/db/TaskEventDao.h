@@ -12,6 +12,7 @@ namespace cosmo::db {
 struct QueryTaskEventCondition {
     int64_t time_begin{0};
     int64_t time_end{0};
+    std::vector<std::string> camera_ids;
     std::string camera_name;
     std::string area_id;
     std::string track_id;                      // UUID (min 128 bytes)

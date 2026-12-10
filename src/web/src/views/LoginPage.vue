@@ -192,6 +192,12 @@ const handleLogin = async () => {
 
     localStorage.setItem('runMode', '0')
 
+    if (params.account !== 'admin') {
+      localStorage.removeItem('onboarding_active')
+      await router.replace('/account')
+      return
+    }
+
     // Check onboarding status before navigating to home
     try {
       const onboardingRes = await proxy.$API.queryOnboardingStatus({})

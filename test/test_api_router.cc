@@ -482,3 +482,21 @@ TEST_CASE("ApiRouter refuses isolated host operations before invoking services",
         CHECK(router.InspectRequest(context, true) == RequestAdmission::kAllowed);
     }
 }
+
+TEST_CASE("Restricted sessions see only their own account and empty channel scope",
+          "[ApiRouter][permissions]") {
+    cosmo::test::ApiRouterTestDependencies mocks;
+    mocks.authSvc.account = "operator";
+    ALLOW_CALL(mocks.authSvc, IsValidToken("session")).RETURN(true);
+    ApiRouter router(MessageFromType::MessageFromHttp);
+    auto request = [&](const char* uri, const char* body) {
+        std::string response;
+        REQUIRE(router.DispatchRequest(uri, "session", body, response));
+        return nlohmann::json::parse(response);
+    };
+    CHECK(request("/gtw/cwai/users/me", "{}")["resData"]["account"] == "operator");
+    CHECK(request("/gtw/cwai/users/list", "{}")["resCode"] == 0);
+    CHECK(request("/gtw/cwai/users/update", "{}")["resCode"] == 0);
+    CHECK(request("/gtw/cwai/LiveStream/RequestLiveStream", R"({"channelId":"gate"})")["resCode"] == 0);
+    CHECK(request("/gtw/cwai/event/page", "{}")["resData"]["total"] == 0);
+}

@@ -15,6 +15,8 @@ import menuData from './menu.js'
 import md5 from 'js-md5'
 import { currentLocale, localeOptions, setLocale, t, tShort } from '@/i18n'
 
+import { canVisit, managementPath, profile } from '@/utils/accountAccess'
+
 const router = useRouter()
 const route = useRoute()
 const { proxy } = getCurrentInstance()
@@ -22,7 +24,7 @@ const { proxy } = getCurrentInstance()
 const isCollapse = ref(false)
 const activeMenu = ref('/home')
 const openedMenus = ref([])
-const username = computed(() => localStorage.getItem('account') || t('common.admin'))
+const username = computed(() => profile.value?.name || profile.value?.account)
 const userMenuOpen = ref(false)
 const changePwdVisible = ref(false)
 const changePwdForm = ref({
@@ -48,11 +50,15 @@ let rebootTimer = null
 // 按 section 分组菜单
 const sectionLabels = { core: '', display: 'nav.sectionDisplay', task: 'nav.sectionTask', resource: 'nav.sectionResource', system: 'nav.sectionSystem' }
 const sectionOrder = ['core', 'display', 'task', 'resource', 'system']
-const sectionedMenu = sectionOrder.map(section => ({
+const sectionedMenu = computed(() => sectionOrder.map(section => ({
   section,
   label: sectionLabels[section],
-  items: menuData.filter(item => (item.section || 'core') === section)
-}))
+  items: menuData.filter(item => (item.section || 'core') === section).flatMap(item => {
+    if (!item.children) return canVisit(item.index) ? [item] : []
+    const children = item.children.filter(child => !child.hidden && canVisit(child.index))
+    return children.length ? [{ ...item, children }] : []
+  })
+})).filter(group => group.items.length))
 
 const currentLanguage = currentLocale
 const changeLanguage = (locale) => {
@@ -403,7 +409,7 @@ const handleReboot = () => {
         </div>
         <div class="header-right">
           <ThemeSwitcher />
-          <button class="header-btn" @click="handleReboot">
+          <button v-if="profile?.account === 'admin'" class="header-btn" @click="handleReboot">
               <el-icon><SwitchButton /></el-icon>
           </button>
           <el-select
@@ -430,8 +436,10 @@ const handleReboot = () => {
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
             </svg>
             <div v-if="userMenuOpen" class="user-dropdown" @click.stop>
+              <div class="dropdown-item" @click="userMenuOpen = false; router.push('/account')">{{ t('users.mine') }}</div>
+              <div v-if="canVisit(managementPath)" class="dropdown-item" @click="userMenuOpen = false; router.push(managementPath)">{{ t('users.title') }}</div>
               <div class="dropdown-item" @click="openChangePwd">{{ t('action.changePassword') }}</div>
-              <div class="dropdown-item" @click="handleResetOnboarding">{{ t('action.resetOnboarding') }}</div>
+              <div v-if="profile?.account === 'admin'" class="dropdown-item" @click="handleResetOnboarding">{{ t('action.resetOnboarding') }}</div>
               <div class="dropdown-divider"></div>
               <div class="dropdown-item danger" @click="handleLogout">{{ t('action.logout') }}</div>
             </div>
@@ -446,7 +454,7 @@ const handleReboot = () => {
           </keep-alive>
         </router-view>
         <!-- Onboarding guide overlay -->
-        <OnboardingGuide ref="onboardingGuideRef" />
+        <OnboardingGuide v-if="profile?.account === 'admin'" ref="onboardingGuideRef" />
       </main>
       <div v-if="rebooting" class="reboot-mask">
         <div class="reboot-dialog">

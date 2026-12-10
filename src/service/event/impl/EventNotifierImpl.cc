@@ -5,6 +5,8 @@
 #include <future>
 
 #include "App.h"
+#include "service/detail/ServiceRegistry.h"
+#include "service/network/IAuthService.h"
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
 #include "util/RuntimeIsolation.h"
@@ -127,39 +129,46 @@ bool EventNotifierImpl::StartServer(const std::string& ip, int port) {
 }
 
 void EventNotifierImpl::InitWebSocketServer(const std::function<void(std::string_view)>& onMessage) {
-    http_app_->ws<int>(
-        "/*",
-        {uWS::DISABLED, kMaxPayloadLength, kIdleTimeoutSec, kMaxBackpressure,
-         // open
-         [this](auto ws, auto req) {
-             LOG_INFO("Recv a websocket request, host: {}", req->getHeader("host"));
-             ws_connections_[cosmo::util::ToLower(req->getUrl())].push_back(ws);
-             ++ws_connection_count_;
-             has_ws_connection_.store(true, std::memory_order_release);
-         },
-         // message
-         [onMessage](auto* /*ws*/, std::string_view message, uWS::OpCode /*opCode*/) { onMessage(message); },
-         // drain
-         [](auto*) { LOG_INFO("{}", "Websocket message - DRAIN"); },
-         // ping
-         [](auto*) { LOG_INFO("{}", "Websocket message - PING"); },
-         // pong
-         [](auto*) { LOG_INFO("{}", "Websocket message - PONG"); },
-         // close
-         [this](auto* closed_ws, int code, std::string_view message) {
-             LOG_INFO("A websocket disconnect, code:{}, message: \"{}\"", code,
-                      message.data() ? message : std::string_view{});
-             for (auto& it_map : ws_connections_) {
-                 auto it_vec = find(it_map.second.begin(), it_map.second.end(), closed_ws);
-                 if (it_vec != it_map.second.end()) {
-                     it_map.second.erase(it_vec);
-                     --ws_connection_count_;
-                     has_ws_connection_.store(ws_connection_count_ != 0, std::memory_order_release);
-                     LOG_INFO("{}", "Remove a websocket connection");
-                     break;
-                 }
-             }
-         }});
+    http_app_->ws<std::string>(
+        "/*", {uWS::DISABLED, kMaxPayloadLength, kIdleTimeoutSec, kMaxBackpressure,
+               // open
+               [this](auto ws, auto req) {
+                   LOG_INFO("Recv a websocket request, host: {}", req->getHeader("host"));
+                   ws_connections_[cosmo::util::ToLower(req->getUrl())].push_back(ws);
+                   ++ws_connection_count_;
+                   has_ws_connection_.store(true, std::memory_order_release);
+               },
+               // message
+               [onMessage](auto* ws, std::string_view message, uWS::OpCode /*opCode*/) {
+                   auto input  = nlohmann::json::parse(message, nullptr, false);
+                   auto& token = *static_cast<std::string*>(ws->getUserData());
+                   token.clear();
+                   if (input.is_object() && input.contains("token") && input["token"].is_string()) {
+                       token = input["token"].get<std::string>();
+                   }
+                   onMessage(message);
+               },
+               // drain
+               [](auto*) { LOG_INFO("{}", "Websocket message - DRAIN"); },
+               // ping
+               [](auto*) { LOG_INFO("{}", "Websocket message - PING"); },
+               // pong
+               [](auto*) { LOG_INFO("{}", "Websocket message - PONG"); },
+               // close
+               [this](auto* closed_ws, int code, std::string_view message) {
+                   LOG_INFO("A websocket disconnect, code:{}, message: \"{}\"", code,
+                            message.data() ? message : std::string_view{});
+                   for (auto& it_map : ws_connections_) {
+                       auto it_vec = find(it_map.second.begin(), it_map.second.end(), closed_ws);
+                       if (it_vec != it_map.second.end()) {
+                           it_map.second.erase(it_vec);
+                           --ws_connection_count_;
+                           has_ws_connection_.store(ws_connection_count_ != 0, std::memory_order_release);
+                           LOG_INFO("{}", "Remove a websocket connection");
+                           break;
+                       }
+                   }
+               }});
 }
 
 void EventNotifierImpl::StopServer() {
@@ -218,7 +227,33 @@ void EventNotifierImpl::SendWebSocketMsg(std::string_view url, std::string_view 
 void EventNotifierImpl::SendWebSocketMsgOnLoop(std::string_view url, std::string_view msg) {
     auto it_map = ws_connections_.find(cosmo::util::ToLower(url));
     if (it_map != ws_connections_.end()) {
+        auto& registry = ServiceRegistry::Instance();
+        if (!registry.Has<IAuthService>())
+            return;
+        auto& auth = registry.Get<IAuthService>();
+        auto event = nlohmann::json::parse(msg, nullptr, false);
+        if (!event.is_object())
+            return;
+        const auto channel  = event.value("videoChannelId", std::string{});
+        const auto category = event.value("category", std::string{});
+        std::string menu;
+        if (category == "1")
+            menu = "/eventQuery/faceBody";
+        if (category == "10")
+            menu = "/eventQuery/carStatistics";
+        if (category == "2" || category == "3")
+            menu = "/eventQuery/alarmRecord";
         for (auto& ws : it_map->second) {
+            const auto& token = *static_cast<std::string*>(ws->getUserData());
+            std::string account;
+            if (token.empty() || !auth.ResolvePrincipal(token, account))
+                continue;
+            if (account != "admin") {
+                const auto access = auth.Permissions(account);
+                if ((!access.HasPage("/bigScreen/warnningScreen") && !access.HasPage("/home")) ||
+                    menu.empty() || !access.HasPage(menu) || !access.HasChannel(channel))
+                    continue;
+            }
             if (!ws->send(msg, uWS::OpCode::TEXT)) {
                 LOG_ERRO("Send a websocket msg failed, ws point address [{}]", static_cast<const void*>(ws));
             }

@@ -25,7 +25,7 @@ Auth::MsgDoLoginSend MessageAuthHandler::Handle(Auth::MsgDoLoginRecv&& data,
     // Signal the front-end to force a password change when the factory-default
     // password ("admin") is still in use.
     if (!ret.first.empty()) {
-        retData.resData.passwordChangeRequired = auth_svc_.IsDefaultPassword();
+        retData.resData.passwordChangeRequired = data.account == "admin" && auth_svc_.IsDefaultPassword();
     }
 
     return retData;

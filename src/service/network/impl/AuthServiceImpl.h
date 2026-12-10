@@ -25,6 +25,9 @@ public:
                                         const std::string& passwdMd5New) override;
     bool IsValidToken(const std::string& token) override;
     bool ResolvePrincipal(const std::string& token, std::string& principal) override;
+    AccountPermissions Permissions(const std::string& account) const override;
+    nlohmann::json Accounts(const std::string& actor, const std::string& action,
+                            const nlohmann::json& body) override;
     bool IsDefaultPassword() const override;
 
 private:
@@ -40,6 +43,7 @@ public:
     // ── Persistent data structures (public for JSON serialization friend access) ──
     struct PersistData {
         std::map<std::string, std::string> userPasswd;
+        std::map<std::string, AccountPermissions> profiles;
         bool had_legacy_token{false};
 
         friend void to_json(nlohmann::json& j, const PersistData& v);
@@ -63,6 +67,7 @@ private:
     // Used by IsDefaultPassword() to detect unchanged credentials.
     static constexpr const char* kDefaultAdminPasswordHash = "21232F297A57A5A743894A0E4A801FC3";
 
+    std::map<std::string, AccountPermissions> profiles_;
     mutable std::shared_mutex mtx_;
     std::string config_name_{"auth.json"};
     std::map<std::string, std::string> user_passwd_;    // user → password(MD5, upper)

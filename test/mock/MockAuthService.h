@@ -12,6 +12,11 @@ namespace cosmo::test {
 
 class MockAuthService : public cosmo::service::IAuthService {
 public:
+    std::string account{"admin"};
+    bool ResolvePrincipal(const std::string& token, std::string& principal) override {
+        principal = IsValidToken(token) ? account : std::string{};
+        return !principal.empty();
+    }
     MAKE_MOCK2(Login,
                (std::pair<std::string, cosmo::util::ErrorEnum>)(const std::string&, const std::string&),
                override);

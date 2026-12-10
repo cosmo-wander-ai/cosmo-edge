@@ -2,6 +2,8 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 import LoginPage from '../views/LoginPage.vue'
 import MainLayout from '../views/main/index.vue'
 
+import { canVisit, loadProfile, managementPath, pageOptions } from '@/utils/accountAccess'
+
 const routes = [
   {
     path: '/boxLogin',
@@ -19,6 +21,14 @@ const routes = [
     component: MainLayout,
     redirect: '/home',
     children: [
+      {
+        path: managementPath,
+        component: () => import('../views/box/systemManagement/UserManagement.vue')
+      },
+      {
+        path: '/account',
+        component: () => import('../views/box/systemManagement/AccountDetails.vue')
+      },
       {
         path: '/home',
         name: 'Home',
@@ -166,7 +176,7 @@ const router = createRouter({
 })
 
 // 添加路由守卫
-router.beforeEach((to, from, next) => {
+router.beforeEach(async (to, from, next) => {
   console.log('路由跳转:', from.path, '->', to.path)
 
   const token = localStorage.getItem('token')
@@ -188,7 +198,16 @@ router.beforeEach((to, from, next) => {
     return
   }
 
-  // 有 token，正常访问
+  try {
+    await loadProfile(token)
+  } catch {
+    localStorage.removeItem('token')
+    localStorage.removeItem('mtk')
+    return next('/boxLogin')
+  }
+  if (to.path !== '/account' && !canVisit(to.path)) {
+    return next(pageOptions.find(item => canVisit(item.index))?.index || '/account')
+  }
   next()
 })
 

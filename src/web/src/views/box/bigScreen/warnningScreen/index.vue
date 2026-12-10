@@ -68,7 +68,8 @@
       <div class="time">{{ currentTime }}</div>
       <div class="right-tools">
         <ThemeSwitcher />
-        <button type="button" class="header-btn" @click="handleSettingClick"><el-icon><Setting /></el-icon>{{ t('action.settings') }}</button>
+        <button class="header-btn" @click="proxy.$router.push('/account')">{{ profile?.name || profile?.account }}</button>
+        <button type="button" v-if="profile?.account === 'admin'" class="header-btn" @click="handleSettingClick"><el-icon><Setting /></el-icon>{{ t('action.settings') }}</button>
         <button type="button" class="header-btn" @click="toggleFullScreen"><el-icon><FullScreen /></el-icon>{{ isFullScreen ? t('event.exitFullscreen') : t('event.fullscreen') }}</button>
         <button type="button" class="header-btn" @click="exitFullScreen"><el-icon><Back /></el-icon>{{ t('action.goBack') }}</button>
       </div>
@@ -269,6 +270,7 @@
   </div>
 </template>
 <script setup>
+import { profile } from '@/utils/accountAccess'
 import { computed, ref, watch, onMounted, onBeforeUnmount, getCurrentInstance } from 'vue'
 import beepOgg from '@/assets/beep.ogg'
 import { Search, Setting, FullScreen, Back, Refresh, ArrowLeft, ArrowRight, VideoCamera, Monitor, Bell } from '@element-plus/icons-vue'
@@ -798,6 +800,7 @@ const initsocketUrl = () => {
 }
 
 const openSocket = () => {
+  socket.value?.send(JSON.stringify({ token: localStorage.getItem('token') }))
   socketTimer.value = setInterval(() => {
     const params = {
       token: localStorage.getItem('token')
