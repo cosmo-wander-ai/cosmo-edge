@@ -101,6 +101,30 @@ TEST_CASE("TaskEventDao: Query with no conditions returns all", "[task-event-dao
     REQUIRE(result.behavior_list.size() == 3);
 }
 
+TEST_CASE("TaskEventDao: channel and event grants constrain totals before pagination",
+          "[task-event-dao][permissions]") {
+    auto database = MakeTestDb();
+    db::TaskEventDao dao(database);
+    auto visible           = MakeEvent("visible");
+    auto other_camera      = MakeEvent("other-camera");
+    other_camera.camera_id = "cam-id-2";  // The display name can be identical.
+    auto other_menu        = MakeEvent("other-menu");
+    other_menu.category    = "10";
+    REQUIRE(dao.Insert(visible));
+    REQUIRE(dao.Insert(other_camera));
+    REQUIRE(dao.Insert(other_menu));
+    db::QueryTaskEventCondition query;
+    query.camera_ids = {visible.camera_id};
+    query.categories = {visible.category};
+    query.page_size  = 1;
+    auto page        = dao.Query(query);
+    REQUIRE(page.total_count == 1);
+    REQUIRE(page.behavior_list.size() == 1);
+    CHECK(page.behavior_list.front().id == visible.id);
+    query.page_num = 2;
+    CHECK(dao.Query(query).behavior_list.empty());
+}
+
 TEST_CASE("TaskEventDao: Query filters by area_id", "[task-event-dao]") {
     auto db = MakeTestDb();
     db::TaskEventDao dao(db);
