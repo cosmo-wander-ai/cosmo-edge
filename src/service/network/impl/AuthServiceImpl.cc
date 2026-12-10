@@ -254,12 +254,8 @@ nlohmann::json AuthServiceImpl::Accounts(const std::string& actor, const std::st
 
 bool AuthServiceImpl::IsDefaultPassword() const {
     std::shared_lock<std::shared_mutex> lock(mtx_);
-    for (const auto& [user, hash] : user_passwd_) {
-        if (hash == kDefaultAdminPasswordHash) {
-            return true;
-        }
-    }
-    return false;
+    const auto admin = user_passwd_.find("admin");
+    return admin != user_passwd_.end() && admin->second == kDefaultAdminPasswordHash;
 }
 
 }  // namespace cosmo::service
