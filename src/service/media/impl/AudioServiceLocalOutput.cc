@@ -71,7 +71,7 @@ void AudioServiceImpl::LoadLocalAudioOut() {
                                              path::PathEntryType::kRegularFile, resolved) ||
         !util::LoadStructFromJsonFile(resolved, settings) || !path::IsSafePathComponent(settings.fileId)) {
         local_audio_error_ = "configInvalid";
-        LOG_WARN("Invalid local Audio Out configuration");
+        LOG_WARN("{}", "Invalid local Audio Out configuration");
         return;
     }
     local_audio_enabled_ = settings.enabled;

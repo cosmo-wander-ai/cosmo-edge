@@ -206,14 +206,14 @@ namespace {
                         return false;
                     uint32_t code_point = 0;
                     for (size_t i = 0; i < digits; ++i) {
-                        const char digit = raw[position++];
-                        const int value  = digit >= '0' && digit <= '9'   ? digit - '0'
-                                           : digit >= 'a' && digit <= 'f' ? digit - 'a' + 10
-                                           : digit >= 'A' && digit <= 'F' ? digit - 'A' + 10
-                                                                          : -1;
-                        if (value < 0)
+                        const char digit    = raw[position++];
+                        const int hex_value = digit >= '0' && digit <= '9'   ? digit - '0'
+                                              : digit >= 'a' && digit <= 'f' ? digit - 'a' + 10
+                                              : digit >= 'A' && digit <= 'F' ? digit - 'A' + 10
+                                                                             : -1;
+                        if (hex_value < 0)
                             return false;
-                        code_point = (code_point << 4) | static_cast<uint32_t>(value);
+                        code_point = (code_point << 4) | static_cast<uint32_t>(hex_value);
                     }
                     if (code_point > 0x10ffff ||
                         (escape == 'U' && code_point >= 0xd800 && code_point <= 0xdfff))
