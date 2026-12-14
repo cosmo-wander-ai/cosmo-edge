@@ -22,7 +22,9 @@ std::vector<uint8_t> HevcConfig() {
     for (unsigned type : {32u, 33u, 34u}) {
         const std::array<uint8_t, 8> array{static_cast<uint8_t>(type),      0, 1,   0, 3,
                                            static_cast<uint8_t>(type << 1), 1, 0x80};
-        data.insert(data.end(), array.begin(), array.end());
+        for (uint8_t byte : array) {
+            data.push_back(byte);
+        }
     }
     return data;
 }
