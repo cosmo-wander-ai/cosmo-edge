@@ -26,7 +26,11 @@ next:
 | Sophon 发布包 | [选择 BM1688 / CV186X 和宿主入口](../guide/build.md#sophon-构建产物) | 手动 / self-hosted |
 | Rockchip 发布包 | [选择 RK3576 / RV1126B](../guide/build.md#rockchip-构建产物) | 每日 02:12（北京时间）/ 手动 |
 
-PR 路由从合并基点比较路径，覆盖删除与跨目录重命名。混合改动执行各自适用的检查。工具检查跟随各自的输入，Windows 检查随 agent 工作流触发。无法分类的路径会触发各模块的验证套件，格式和静态分析仍按各自输入触发。
+PR 从合并基点比较路径，覆盖删除和重命名的两端。混合改动执行各路径所需检查的并集。工作流改动和无法分类的路径会触发全部六组检查，格式与静态分析仍按各自输入触发。
+
+- 仅修改现有 PR 模板或已列入 `scripts/pr-validation-scope.py` 的 Issue 表单及配置时，保留路由和结果汇总，跳过六组检查。新增模板仍按未知路径处理。
+- 已识别的模型二进制文件和 RKNN 模型许可证不触发前端检查，仍按平台触发 agent 和适用的 x86 检查。资源模板、配置和翻译仍触发前端检查。
+- Linux 的 agent 作业自动发现 `test/agent/test_*.py`。仅当触发 agent 的文件都属于 `tools/rknn/`、已列出的 RKNN 专属测试或上述 RKNN 产物时，才跳过 Windows 路由测试。共享入口、平台配置、远程访问和未知输入仍触发 Windows 测试。
 
 `build-and-test` 在每个 PR 上报告结果。路由成功后，x86 构建通过或按范围跳过时，该检查通过。可手动运行 **PR Checks** 或 **Build and Test (x86)** 执行各自的全部检查。
 
@@ -111,9 +115,9 @@ bash scripts/format_check.sh --fix
 
 说明：
 
-- 脚本检查 `src` 和 `test` 下的 `.h` / `.cc` 文件。
-- 需要本机安装 `clang-format`。
-- `3rd`、`build` 等目录会被排除。
+- 手动全量检查覆盖 `src` 与 `test` 下的 `.h` 和 `.cc` 文件，排除构建目录。
+- 提交钩子用 `--staged` 选取暂存文件。PR 用 `bash scripts/format_check.sh --base-ref REF --check` 检查合并基点 REF 到 HEAD 新增或修改的文件。两种模式互斥，均排除删除项和 `3rd`、`prebuild`、`node_modules` 目录。
+- 需要 clang-format 18。Git 查询失败时检查失败，成功查询但没有符合条件的文件时直接通过。
 
 ## C++ 静态分析
 

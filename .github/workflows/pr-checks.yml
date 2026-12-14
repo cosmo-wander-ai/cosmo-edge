@@ -23,6 +23,7 @@ jobs:
       scenario: ${{ steps.audit.outputs.scenario }}
       offline: ${{ steps.audit.outputs.offline }}
       agent: ${{ steps.audit.outputs.agent }}
+      agent_windows: ${{ steps.audit.outputs.agent_windows }}
       format: ${{ steps.audit.outputs.format }}
       cppcheck: ${{ steps.audit.outputs.cppcheck }}
     steps:
@@ -73,22 +74,14 @@ jobs:
         if: needs.policy-audit.outputs.offline == 'true'
         run: python -m unittest discover -s test -p 'test_offline_accuracy_compare.py'
 
-      - name: Test agent-assisted workflow safety boundaries
+      - name: Test agent workflows and model tooling
         if: needs.policy-audit.outputs.agent == 'true'
-        run: python -m unittest discover -s test/agent -p 'test_agent_workflow.py'
-
-      - name: Test measured model-conversion workflow
-        if: needs.policy-audit.outputs.agent == 'true'
-        run: python -m unittest discover -s test/agent -p 'test_model_conversion_workflow.py'
-
-      - name: Test task-scoped interactive remote access
-        if: needs.policy-audit.outputs.agent == 'true'
-        run: python -m unittest discover -s test/agent -p 'test_remote_access.py'
+        run: python -m unittest discover -s test/agent -p 'test_*.py'
 
   # ── Windows remains an orchestration, assessment, and SSH entry ───
   agent-windows-routing:
     needs: policy-audit
-    if: needs.policy-audit.outputs.agent == 'true'
+    if: needs.policy-audit.outputs.agent_windows == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -153,21 +146,13 @@ jobs:
       - name: Check C++ formatting
         env:
           BASE: ${{ needs.policy-audit.outputs.base }}
+          CLANG_FORMAT: clang-format-18
         run: |
-          set -euo pipefail
-          if [[ -z "$BASE" ]]; then
-            CLANG_FORMAT=clang-format-18 bash scripts/format_check.sh --check
-            exit
+          args=(--check)
+          if [[ -n "$BASE" ]]; then
+            args+=(--base-ref "$BASE")
           fi
-          changed_files="$(mktemp)"
-          trap 'rm -f "$changed_files"' EXIT
-          git diff --name-only --no-renames --diff-filter=AM -z "$BASE" HEAD -- '*.cc' '*.h' > "$changed_files"
-          status=0
-          while IFS= read -r -d '' file; do
-            case "/$file/" in */3rd/*|*/prebuild/*|*/node_modules/*) continue ;; esac
-            clang-format-18 --dry-run --Werror -- "$file" || status=1
-          done < "$changed_files"
-          exit "$status"
+          bash scripts/format_check.sh "${args[@]}"
 
   # ── Vue 3 behavior tests and build (includes i18n via prebuild) ──
   frontend-build:

@@ -198,7 +198,7 @@ python3 tools/agent_workflow.py assess --contract output/agent-runs/<run-id>/tas
 | 模型转换 | [模型适配指南](/tutorials/05-model-porting/model-porting)、ONNX 预检、转换与证据脚本、模型模板、实例索引 | BM1688/F16 是首个优选的深度路径；其他芯片需要独立映射和证据 |
 | HTTP 告警联调 | `test/push-test-service`、[HTTP Webhook 参考](/reference/webhook) 和相关接口代码 | 可用通用开发流程；首版没有同等级专项执行器和实测实例 |
 | 前端二次开发 | `src/web/`、既有组件与构建命令 | 按用户任务修改和构建，不套用模型流程 |
-| 核心引擎 | `src/`、构建脚本和 Catch2 测试 | 准备提交上游的核心改动仍遵循 Issue、评审和对应硬件证据要求 |
+| 核心引擎 | `src/`、构建脚本和 Catch2 测试 | 上游核心改动可选关联 Issue，仍须经过评审并按受影响的平台提供硬件验证证据 |
 
 模型转换实例晋级机制目前为 **Beta**。是否已经完成官方晋级，以
 `test/agent/examples/model-conversion/index.json` 中实际存在、状态为 `conversion-verified`、生命周期
