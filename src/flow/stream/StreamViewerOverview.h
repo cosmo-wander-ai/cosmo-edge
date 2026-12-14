@@ -123,9 +123,6 @@ public:
     MsgOverviewDebugInfo GetProcInfo() {
         return debug_info_;
     }
-    void SetEncodeDuration(const util::DurationStatInfo& info) {
-        encode_duration_ = info;
-    }
 
 private:
     class AttrLines;
@@ -219,10 +216,6 @@ private:
     // Duration statistics also drive the adaptive overlay matching window.
     int64_t last_duration_update_ms_{0};
     std::vector<std::pair<std::string, util::DurationStatInfo>> cache_durations_;
-    util::DurationStatInfo encode_duration_;
-    util::DurationStatInfo cache_encode_duration_;
-    util::DurationStatInfo osd_duration_;
-    util::DurationStatInfo cache_osd_duration_;
 
     // ── Box EMA smoothing ──
     struct SmoothedBox {

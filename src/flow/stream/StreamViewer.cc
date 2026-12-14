@@ -312,9 +312,6 @@ void StreamViewer::HandleFrame(VideoFramePtr frame) {
 #endif
 
     if (overviewer_) {
-        if (encoder_) {
-            overviewer_->SetEncodeDuration(encoder_->GetDurationInfo());
-        }
         auto outFrame = overviewer_->HandFrame(frame);
         if (VideoFrameValid(outFrame) && EncoderReady()) {
             encoder_->HandFrame(outFrame);
