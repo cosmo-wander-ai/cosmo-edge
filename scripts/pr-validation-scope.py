@@ -3,6 +3,7 @@
 
 from fnmatch import fnmatchcase
 import os
+from pathlib import PurePosixPath
 import subprocess
 
 
@@ -43,8 +44,34 @@ CPPCHECK_INPUTS = (
     ".cppcheck-suppressions", "scripts/static_analysis.sh",
     "tools/cppcheck/*", "test/test_static_analysis.py",
 )
-# The runtime supervisor is exercised by the optional build-contract workflow.
-OPTIONAL_CONTRACT_INPUTS = {"scripts/runtime_supervisor.py", "test/test_runtime_supervisor.py"}
+# Keep unfamiliar .github files on the conservative fallback.
+NO_SUITE_INPUTS = {
+    ".github/pull_request_template.md",
+    ".github/ISSUE_TEMPLATE/benchmark_report.yml",
+    ".github/ISSUE_TEMPLATE/bug_report.yml",
+    ".github/ISSUE_TEMPLATE/community_task.yml",
+    ".github/ISSUE_TEMPLATE/config.yml",
+    ".github/ISSUE_TEMPLATE/documentation.yml",
+    ".github/ISSUE_TEMPLATE/feature_request.yml",
+    ".github/ISSUE_TEMPLATE/model_adapter.yml",
+    ".github/ISSUE_TEMPLATE/scenario_template.yml",
+    # Exercised by the optional build-contract workflow.
+    "scripts/runtime_supervisor.py", "test/test_runtime_supervisor.py",
+}
+
+# Match whole path components so adjacent templates and metadata still run the UI tests.
+RKNN_ARTIFACTS = (
+    "/data/resource/aiboxresource_rknn/models/*/model.rknn",
+    "/data/resource/aiboxresource_rknn/model-artifacts/rv1126b/*/model.rknn",
+    "/data/resource/aiboxresource_rknn/model-artifacts/LICENSES/AGPL-3.0.txt",
+)
+MODEL_BINARIES = (
+    "/data/resource/aiboxresource_bm1688/models/*/model.nn",
+    "/data/resource/aiboxresource_cv186x/models/*/model.nn",
+    "/data/resource/aiboxresource_x86/models/*/model.onnx",
+)
+RKNN_TESTS = {"test/agent/test_rknn_agent_conversion_workflow.py",
+              "test/agent/test_rknn_media_sysroot_lock.py"}
 
 
 def git(*args):
@@ -58,6 +85,8 @@ def select_checks(base, head):
     # --no-renames gives exactly one path per status. Paths may contain whitespace.
     for status, raw_path in zip(fields[::2], fields[1::2]):
         path = os.fsdecode(raw_path)
+        if path in NO_SUITE_INPUTS:
+            continue
         path_checks = {check for check, patterns in INPUTS.items()
                        if any(fnmatchcase(path, pattern) for pattern in patterns)}
         if "/" not in path and path.endswith(".md"):
@@ -68,8 +97,16 @@ def select_checks(base, head):
         if analyzer_input:
             path_checks.add("cppcheck")
         # Unknown inputs and workflow edits conservatively run the routed suites.
-        if not path_checks and path not in OPTIONAL_CONTRACT_INPUTS:
+        if not path_checks:
             path_checks.update(INPUTS)
+        if "agent" in path_checks:
+            resource = PurePosixPath("/", path)
+            rknn_artifact = any(resource.match(pattern) for pattern in RKNN_ARTIFACTS)
+            if rknn_artifact or any(resource.match(pattern) for pattern in MODEL_BINARIES):
+                path_checks.discard("frontend")
+            # Platform JSON is also read by the shared compatibility probe.
+            if not (rknn_artifact or path.startswith("tools/rknn/") or path in RKNN_TESTS):
+                path_checks.add("agent_windows")
         if status in (b"A", b"M") and path.endswith((".cc", ".h")):
             if not {"3rd", "prebuild", "node_modules"}.intersection(path.split("/")[:-1]):
                 path_checks.add("format")
@@ -83,7 +120,7 @@ def main():
     event = os.environ["EVENT_NAME"]
     if event == "workflow_dispatch":
         base = ""
-        checks = set(INPUTS) | {"format", "cppcheck"}
+        checks = set(INPUTS) | {"agent_windows", "format", "cppcheck"}
     elif event == "pull_request":
         base_ref, head_ref = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
         if not base_ref or not head_ref:
@@ -99,7 +136,7 @@ def main():
 
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print(f"base={base}", file=output)
-        for check in (*INPUTS, "format", "cppcheck"):
+        for check in (*INPUTS, "agent_windows", "format", "cppcheck"):
             print(f"{check}={str(check in checks).lower()}", file=output)
     print("Checks selected: " + (", ".join(sorted(checks)) or "none"))
 

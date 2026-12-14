@@ -3,6 +3,8 @@ import itertools
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,19 +15,25 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = (ROOT / ".github/workflows/ci-build-and-test.yml").read_text()
 PR_WORKFLOW = (ROOT / ".github/workflows/pr-checks.yml").read_text()
-SUITES = {"x86", "docs", "frontend", "scenario", "offline", "agent"}
+AGENT = {"agent", "agent_windows"}
+SUITES = {"x86", "docs", "frontend", "scenario", "offline"} | AGENT
 CHECKS = SUITES | {"format", "cppcheck"}
 
 
 def job(name, workflow=WORKFLOW):
-    return re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [\w-]+:|\Z)",
-                     workflow.split("\njobs:\n", 1)[1], re.MULTILINE | re.DOTALL)[1]
+    jobs = textwrap.dedent(workflow.split("\njobs:\n", 1)[1])
+    block = re.search(rf"^{re.escape(name)}:\n(.*?)(?=^(?:[\w-]+:|#)|\Z)", jobs, re.MULTILINE | re.DOTALL)
+    return textwrap.dedent(block[1])
+
+
+def steps(block):
+    return re.split(r"(?m)^ +- ", block.split("steps:\n", 1)[1])[1:]
 
 
 def step_script(job_name, step_id):
-    for step in re.split(r"(?m)^      - ", job(job_name)):
-        if f"        id: {step_id}\n" in step:
-            return textwrap.dedent(step.split("        run: |\n", 1)[1])
+    for step in steps(job(job_name)):
+        if re.search(rf"(?m)^ *id: {step_id}$", step):
+            return textwrap.dedent(step.split("run: |\n", 1)[1])
     raise AssertionError(f"Missing workflow step {job_name}/{step_id}")
 
 
@@ -89,16 +97,31 @@ class X86WorkflowTests(unittest.TestCase):
             ("src/web/src/App.vue", {"frontend"}),
             ("src/web/package-lock.json", {"frontend"}),
             ("scripts/build_npm_dependencies.sh", {"frontend"}),
-            ("test/agent/test_agent_workflow.py", {"agent"}),
-            ("tools/source_toolchain.py", {"agent"}),
+            (".github/pull_request_template.md", set()),
+            (".github/ISSUE_TEMPLATE/bug_report.yml", set()),
+            (".github/ISSUE_TEMPLATE/new_form.yml", SUITES),
+            ("tools/source_toolchain.py", AGENT),
+            ("tools/remote_access.py", AGENT),
+            ("tools/conversion_workflow_dispatch.py", AGENT),
+            ("tools/rknn/agent_conversion_workflow.py", {"agent"}),
+            ("config/rknn/platforms/rk3576.json", AGENT),
             ("tools/offline_accuracy_compare.py", {"offline"}),
             ("tools/scenario-bench/test/example.test.js", {"scenario"}),
             ("scripts/verify-v1.1-vlm-private.mjs", {"scenario"}),
             ("tools/scenario-bench/src/report-writer.js", {"docs", "scenario"}),
-            ("docs/tutorials/05-model-porting/model-porting.md", {"docs", "agent"}),
-            ("data/resource/aiboxresource_bm1688/model_template/yolov8_det.json", {"frontend", "agent"}),
-            ("data/resource/aiboxresource_x86/layout/actions.json", {"x86", "frontend", "agent"}),
-            ("src/util/NnBackendConstants.h", {"x86", "agent", "format", "cppcheck"}),
+            ("docs/tutorials/05-model-porting/model-porting.md", {"docs"} | AGENT),
+            ("data/resource/aiboxresource_bm1688/model_template/yolov8_det.json", {"frontend"} | AGENT),
+            ("data/resource/aiboxresource_x86/layout/actions.json", {"x86", "frontend"} | AGENT),
+            ("data/resource/aiboxresource_bm1688/i18n/resource.en-US.json", {"frontend"} | AGENT),
+            ("data/resource/aiboxresource_cv186x/models/pkg/model.nn", AGENT),
+            ("data/resource/aiboxresource_x86/models/pkg/model.onnx", {"x86"} | AGENT),
+            ("data/resource/aiboxresource_rknn/models/pkg/model.rknn", {"agent"}),
+            ("data/resource/aiboxresource_rknn/model-artifacts/rv1126b/pkg/model.rknn", {"agent"}),
+            ("data/resource/aiboxresource_rknn/model-artifacts/LICENSES/AGPL-3.0.txt", {"agent"}),
+            ("data/resource/aiboxresource_rknn/model-artifacts/LICENSES/new.txt", {"frontend"} | AGENT),
+            ("data/resource/aiboxresource_x86/models/pkg/config.json", {"x86", "frontend"} | AGENT),
+            ("data/resource/new/models/pkg/model.onnx", {"frontend"} | AGENT),
+            ("src/util/NnBackendConstants.h", {"x86", "format", "cppcheck"} | AGENT),
             ("src/nested/with space\nand newline.h", {"x86", "format", "cppcheck"}),
             ("test/test_video_util.cc", {"x86", "format", "cppcheck"}),
             ("test/watchdog/WatchDogStandaloneTest.cc", {"x86", "format", "cppcheck"}),
@@ -133,7 +156,41 @@ class X86WorkflowTests(unittest.TestCase):
         for path in ("docs/guide/build.md", "src/web/src/App.vue", "src/app/main.cc", "test/agent/test_agent_workflow.py"):
             self.write(path)
         self.commit()
-        self.scope({"docs", "frontend", "x86", "format", "cppcheck", "agent"})
+        self.scope({"docs", "frontend", "x86", "format", "cppcheck"} | AGENT)
+
+    def test_templates_do_not_mask_other_changes(self):
+        template = ".github/pull_request_template.md"
+        self.write(template)
+        self.write("src/app/app_init.cc")
+        self.commit()
+        self.scope({"x86", "format", "cppcheck"})
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("rm", template)
+        self.commit()
+        self.scope(set())
+
+    def test_model_rename_keeps_both_domains(self):
+        path = "data/resource/aiboxresource_bm1688/models/pkg/model.nn"
+        self.write(path)
+        self.base = self.commit()
+        self.git("mv", path, "README.md")
+        self.commit()
+        self.scope({"docs"} | AGENT)
+
+    def test_each_agent_module_and_shared_changes(self):
+        for module in sorted((ROOT / "test/agent").glob("test_*.py")):
+            with self.subTest(module=module.name):
+                self.base = self.git("rev-parse", "HEAD")
+                self.write(f"test/agent/{module.name}")
+                self.commit()
+                rknn = module.stem in ("test_rknn_agent_conversion_workflow", "test_rknn_media_sysroot_lock")
+                self.scope({"agent"} if rknn else AGENT)
+        for shared in ("tools/agent_workflow.py", "tools/remote_access.py", "unknown.txt"):
+            self.base = self.git("rev-parse", "HEAD")
+            self.write("tools/rknn/" + Path(shared).name)
+            self.write(shared)
+            self.commit()
+            self.scope(SUITES if shared == "unknown.txt" else AGENT)
 
     def test_deleted_build_input_requires_compilation(self):
         self.write("src/removed.cc")
@@ -184,59 +241,108 @@ class X86WorkflowTests(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, allowed, result.stdout + result.stderr)
 
     def test_workflow_always_reports_the_existing_required_check(self):
-        triggers = WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
-        self.assertIn("  pull_request:\n    branches: [main]\n", triggers)
-        self.assertIn("  workflow_dispatch:\n", triggers)
-        self.assertNotRegex(triggers, r"(?m)^\s+paths(?:-ignore)?:")
-        self.assertNotRegex(job("build-and-test"), r"(?m)^    name:")
-        self.assertIn("    if: always()\n", job("build-and-test"))
-        self.assertIn("    needs: [scope, x86-tests]\n", job("build-and-test"))
+        for workflow in (WORKFLOW, PR_WORKFLOW):
+            triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+            self.assertRegex(triggers, r"pull_request:\s+branches: \[main\]")
+            self.assertIn("workflow_dispatch:", triggers)
+            self.assertNotRegex(triggers, r"(?m)^\s+paths(?:-ignore)?:")
+        result = job("build-and-test")
+        self.assertNotRegex(result, r"(?m)^name:")
+        self.assertIn("if: always()", result)
+        self.assertIn("needs: [scope, x86-tests]", result)
         for variable, expression in (
             ("SCOPE_RESULT", "needs.scope.result"),
             ("BUILD_REQUIRED", "needs.scope.outputs.required"),
             ("BUILD_RESULT", "needs.x86-tests.result"),
         ):
-            self.assertIn(f"          {variable}: ${{{{ {expression} }}}}\n", job("build-and-test"))
-        self.assertIn("    needs: scope\n", job("x86-tests"))
-        self.assertIn("    if: needs.scope.outputs.required == 'true'\n", job("x86-tests"))
-        self.assertIn("      required: ${{ steps.scope.outputs.x86 }}\n", job("scope"))
-        self.assertIn("          fetch-depth: 0\n", job("scope"))
+            self.assertIn(f"{variable}: ${{{{ {expression} }}}}", result)
+        self.assertIn("needs: scope", job("x86-tests"))
+        self.assertIn("if: needs.scope.outputs.required == 'true'", job("x86-tests"))
+        self.assertIn("required: ${{ steps.scope.outputs.x86 }}", job("scope"))
+        self.assertIn("fetch-depth: 0", job("scope"))
         self.assertIn("run: python3 -m unittest discover -s test -p 'test_x86_workflow.py'",
                       job("scope"))
 
     def test_workflows_use_shared_selector_and_guard_expensive_jobs(self):
-        self.assertIn("run: python3 scripts/pr-validation-scope.py", job("scope"))
-        self.assertIn("run: python3 scripts/pr-validation-scope.py", job("policy-audit", PR_WORKFLOW))
-        self.assertIn("  workflow_dispatch:\n", PR_WORKFLOW.split("\npermissions:", 1)[0])
+        audit = job("policy-audit", PR_WORKFLOW)
+        for block in (job("scope"), audit):
+            self.assertIn("run: python3 scripts/pr-validation-scope.py", block)
+        for output in CHECKS - {"x86"}:
+            self.assertIn(f"{output}: ${{{{ steps.audit.outputs.{output} }}}}", audit)
         for name, output in (
             ("docs", "docs"), ("frontend-build", "frontend"),
-            ("agent-windows-routing", "agent"), ("format-check", "format"),
+            ("agent-windows-routing", "agent_windows"), ("format-check", "format"),
             ("cppcheck", "cppcheck"),
         ):
             with self.subTest(name=name):
                 block = job(name, PR_WORKFLOW)
-                self.assertIn("    needs: policy-audit\n", block)
-                self.assertIn(f"    if: needs.policy-audit.outputs.{output} == 'true'\n", block)
-                self.assertIn(f"      {output}: ${{{{ steps.audit.outputs.{output} }}}}",
-                              job("policy-audit", PR_WORKFLOW))
+                self.assertIn("needs: policy-audit", block)
+                self.assertIn(f"if: needs.policy-audit.outputs.{output} == 'true'", block)
+
         validation = job("validation-tools", PR_WORKFLOW)
-        self.assertIn("    needs: policy-audit\n", validation)
-        for name, output in (
-            ("Test scenario benchmark tooling", "scenario"),
-            ("Test offline accuracy comparison", "offline"),
-            ("Test agent-assisted workflow safety boundaries", "agent"),
-            ("Test measured model-conversion workflow", "agent"),
-            ("Test task-scoped interactive remote access", "agent"),
+        self.assertIn("needs: policy-audit", validation)
+        for output, command in (
+            ("scenario", "npm test"),
+            ("offline", "test_offline_accuracy_compare.py"),
+            ("agent", "unittest discover -s test/agent"),
         ):
-            self.assertIn(f"- name: {name}\n        if: needs.policy-audit.outputs.{output} == 'true'", validation)
+            condition = f"needs.policy-audit.outputs.{output} == 'true'"
+            self.assertIn(condition, validation.split("steps:")[0])
+            matches = [step for step in steps(validation) if command in step.partition("run:")[2]]
+            self.assertEqual(len(matches), 1)
+            self.assertIn(f"if: {condition}", matches[0])
+            if output == "agent":
+                self.assertEqual(shlex.split(matches[0].split("run:", 1)[1], comments=True),
+                                 ["python", "-m", "unittest", "discover", "-s", "test/agent", "-p", "test_*.py"])
 
     def test_static_checks_each_checkout_the_pr_head_once(self):
         for name in ("format-check", "cppcheck"):
             with self.subTest(name=name):
                 self.assertEqual(
-                    re.findall(r"(?m)^          ref: (.+)$", job(name, PR_WORKFLOW)),
+                    re.findall(r"(?m)^ +ref: (.+)$", job(name, PR_WORKFLOW)),
                     ["${{ github.event.pull_request.head.sha || github.sha }}"],
                 )
+
+    def test_format_selection_and_failures(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        checker = scripts / "format_check.sh"
+        shutil.copy2(ROOT / "scripts/format_check.sh", checker)
+        formatter = scripts / "formatter"
+        formatter.write_text("""#!/bin/bash
+if [[ "$1" == --version ]]; then echo 'clang-format version 18.0.0'; exit 0; fi
+printf '%s\\0' "${!#}" >> "$CALLS"
+exit "${FORMAT_EXIT:-0}"
+""")
+        formatter.chmod(0o755)
+        log = self.root.parent / "calls"
+
+        def check(*args, expected=(), fails=False, **env):
+            log.write_bytes(b"")
+            result = subprocess.run([checker, "--check", *args], cwd=self.root, capture_output=True,
+                                    env=dict(os.environ, CLANG_FORMAT=str(formatter), CALLS=str(log), **env))
+            self.assertEqual(result.returncode != 0, fails, result.stdout + result.stderr)
+            self.assertEqual(log.read_bytes(), b"".join(os.fsencode(self.root / p) + b"\0" for p in expected))
+
+        check("--staged")
+        self.write("old.cc")
+        self.write("removed.h")
+        self.base = self.commit()
+        renamed = "space and\nnewline.cc"
+        self.git("mv", "old.cc", renamed)
+        self.git("rm", "removed.h")
+        for path in ("3rd/foo.cc", "nested/prebuild/foo.h", "node_modules/foo.h", "skip.cpp"):
+            self.write(path)
+        self.commit()
+        self.write("staged.h")
+        self.git("add", "staged.h")
+        check("--staged", expected=["staged.h"])
+        check("--base-ref", self.base, expected=[renamed])
+        check("--base-ref", "HEAD")
+        check("--base-ref", "missing", fails=True)
+        check("--staged", "--base-ref", self.base, fails=True)
+        check("--staged", fails=True, GIT_DIR=str(self.root / "missing"))
+        check("--staged", expected=["staged.h"], fails=True, FORMAT_EXIT="1")
 
 
 if __name__ == "__main__":

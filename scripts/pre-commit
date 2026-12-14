@@ -20,27 +20,10 @@ fi
 
 FORMAT_CHECK="$PROJECT_ROOT/scripts/format_check.sh"
 
-# ── Quick bail-out: skip if no staged .h/.cc files ──────────────────
-STAGED_CPP=$(git diff --cached --name-only --diff-filter=ACMR | grep -cE '\.(h|cc)$' || true)
-
-if [[ "$STAGED_CPP" -eq 0 ]]; then
-    exit 0
-fi
-
-# ── Verify format_check.sh exists ───────────────────────────────────
-if [[ ! -x "$FORMAT_CHECK" ]]; then
-    echo "⚠️  scripts/format_check.sh not found or not executable, skipping format check."
-    exit 0
-fi
-
-# ── Run format check on staged files ────────────────────────────────
-echo "🔍 Pre-commit: checking $STAGED_CPP staged C++ file(s)..."
-echo ""
-
 if ! "$FORMAT_CHECK" --staged --check; then
     echo ""
     echo "╔══════════════════════════════════════════════════════════╗"
-    echo "║  Commit blocked: code formatting issues detected.       ║"
+    echo "║  Commit blocked: C++ formatting check failed.           ║"
     echo "║                                                         ║"
     echo "║  To fix automatically, run:                             ║"
     echo "║    scripts/format_check.sh --staged --fix               ║"

@@ -229,7 +229,7 @@ rotation control the remaining conversation-retention risk.
 | Model conversion | [Model Porting Guide](/en/tutorials/05-model-porting/model-porting), ONNX preflight, conversion/evidence scripts, model templates, and the example index | BM1688/F16 is the first preferred deep path; every other chip needs independent mapping and evidence |
 | HTTP alarm integration | `test/push-test-service`, [HTTP Webhook Reference](/en/reference/webhook), and related API code | Available through the general workflow; no equally deep executor or measured example in the first version |
 | Frontend development | `src/web/`, existing components, and build commands | Follow the requested UI task; do not route it through model conversion |
-| Core engine | `src/`, build scripts, and Catch2 tests | Upstream core changes still follow issue, review, and hardware-evidence requirements |
+| Core engine | `src/`, build scripts, and Catch2 tests | Linking an issue is optional. Upstream core changes still require review and applicable hardware evidence. |
 
 Model-conversion example promotion is currently **Beta**. Official promotion is represented only by an
 actual entry in `test/agent/examples/model-conversion/index.json` whose status is `conversion-verified`,

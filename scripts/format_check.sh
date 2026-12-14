@@ -8,6 +8,7 @@
 #   scripts/format_check.sh --diff           # Show detailed diff for each non-compliant file
 #   scripts/format_check.sh --staged --check # Check only git-staged files
 #   scripts/format_check.sh --staged --fix   # Fix only git-staged files
+#   scripts/format_check.sh --base-ref REF --check # Check changes from REF to HEAD
 
 set -euo pipefail
 
@@ -22,19 +23,21 @@ NC='\033[0m'  # No Color
 # ── Defaults ────────────────────────────────────────────────────────
 MODE=""
 STAGED_ONLY=false
+BASE_REF=""
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CLANG_FORMAT="${CLANG_FORMAT:-clang-format}"
 REQUIRED_CLANG_FORMAT_MAJOR=18
 
 # ── Parse arguments ─────────────────────────────────────────────────
 usage() {
-    echo "Usage: $0 [--staged] <--check|--fix|--diff>"
+    echo "Usage: $0 [--staged|--base-ref REF] <--check|--fix|--diff>"
     echo ""
     echo "Options:"
     echo "  --check    Check files, list non-compliant ones (exit code 1 if any found)"
     echo "  --fix      Auto-format all non-compliant files in place"
     echo "  --diff     Show detailed diff for each non-compliant file"
     echo "  --staged   Only process git-staged .h/.cc files"
+    echo "  --base-ref REF  Only process .h/.cc files changed between REF and HEAD"
     echo "  -h|--help  Show this help"
     exit 1
 }
@@ -45,6 +48,10 @@ while [[ $# -gt 0 ]]; do
         --fix)    MODE="fix";    shift ;;
         --diff)   MODE="diff";   shift ;;
         --staged) STAGED_ONLY=true; shift ;;
+        --base-ref)
+            [[ -n "${2:-}" ]] || usage
+            BASE_REF="$2"
+            shift 2 ;;
         -h|--help) usage ;;
         *)
             echo -e "${RED}Error: Unknown option '$1'${NC}"
@@ -53,31 +60,36 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ -z "$MODE" ]]; then
-    echo -e "${RED}Error: Must specify --check, --fix, or --diff${NC}"
+if [[ -z "$MODE" || ( "$STAGED_ONLY" == true && -n "$BASE_REF" ) ]]; then
     usage
 fi
 
 # ── Collect files ───────────────────────────────────────────────────
-collect_files() {
-    if [[ "$STAGED_ONLY" == true ]]; then
-        git -C "$PROJECT_ROOT" diff --cached --name-only --diff-filter=ACMR \
-            | grep -E '\.(h|cc)$' \
-            | grep -vE '(^|/)(3rd|prebuild)/' \
-            | while read -r f; do echo "$PROJECT_ROOT/$f"; done
+collect_files() (
+    cd "$PROJECT_ROOT"
+    if [[ "$STAGED_ONLY" == true || -n "$BASE_REF" ]]; then
+        range=(--cached)
+        if [[ -n "$BASE_REF" ]]; then
+            base=$(git rev-parse --verify --end-of-options "${BASE_REF}^{commit}")
+            range=("$base" HEAD)
+        fi
+        git diff "${range[@]}" --name-only --no-renames --diff-filter=AM -z -- '*.h' '*.cc'
     else
-        find "$PROJECT_ROOT/src" "$PROJECT_ROOT/test" \
+        find src test \
             -type f \( -name '*.h' -o -name '*.cc' \) \
-            ! -path '*/3rd/*' \
-            ! -path '*/build/*' \
-            | sort
+            ! -path '*/build/*' -print0 | sort -z
     fi
-}
+)
 
+# A failed Git query must not look like an empty selection.
+file_list=$(mktemp)
+trap 'rm -f "$file_list"' EXIT
+collect_files > "$file_list"
 FILES=()
-while IFS= read -r line; do
-    [[ -n "$line" ]] && FILES+=("$line")
-done < <(collect_files)
+while IFS= read -r -d '' path; do
+    case "/$path/" in */3rd/*|*/prebuild/*|*/node_modules/*) continue ;; esac
+    FILES+=("$PROJECT_ROOT/$path")
+done < "$file_list"
 
 TOTAL=${#FILES[@]}
 
@@ -117,15 +129,17 @@ FIXED=()
 for filepath in "${FILES[@]}"; do
     relpath="${filepath#$PROJECT_ROOT/}"
 
-    if ! diff <("$CLANG_FORMAT" "$filepath") "$filepath" > /dev/null 2>&1; then
+    if [[ "$MODE" == check ]]; then
+        "$CLANG_FORMAT" --dry-run --Werror -- "$filepath" || NON_COMPLIANT+=("$relpath")
+        continue
+    fi
+    "$CLANG_FORMAT" "$filepath" > "$file_list"
+    if ! diff "$file_list" "$filepath" > /dev/null; then
         case "$MODE" in
-            check)
-                NON_COMPLIANT+=("$relpath")
-                ;;
             diff)
                 NON_COMPLIANT+=("$relpath")
                 echo -e "${YELLOW}── ${relpath} ──${NC}"
-                diff <("$CLANG_FORMAT" "$filepath") "$filepath" || true
+                diff "$file_list" "$filepath" || true
                 echo ""
                 ;;
             fix)
