@@ -195,24 +195,6 @@ std::vector<cosmo::AudioDeviceInfo> AudioServiceImpl::QueryAudioDevices(int& tot
     return audio_list;
 }
 
-bool AudioServiceImpl::DeviceIpExist(const std::string& ip) {
-    std::shared_lock<std::shared_mutex> lock(device_mtx_);
-    return std::any_of(device_info_list_.begin(), device_info_list_.end(),
-                       [&ip](const auto& audio) { return audio.ip == ip; });
-}
-
-bool AudioServiceImpl::DeviceNameExist(const std::string& name) {
-    std::shared_lock<std::shared_mutex> lock(device_mtx_);
-    return std::any_of(device_info_list_.begin(), device_info_list_.end(),
-                       [&name](const auto& audio) { return audio.name == name; });
-}
-
-bool AudioServiceImpl::DeviceIdExist(const std::string& id) {
-    std::shared_lock<std::shared_mutex> lock(device_mtx_);
-    return std::any_of(device_info_list_.begin(), device_info_list_.end(),
-                       [&id](const auto& audio) { return audio.id == id; });
-}
-
 bool AudioServiceImpl::GetAudioDevice(const std::string& id, cosmo::AudioDeviceInfo& info) {
     std::shared_lock<std::shared_mutex> lock(device_mtx_);
     auto it = std::find_if(device_info_list_.begin(), device_info_list_.end(),
