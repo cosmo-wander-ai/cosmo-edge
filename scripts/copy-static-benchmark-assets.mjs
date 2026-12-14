@@ -9,6 +9,13 @@ const copied = [];
 
 // v1.1 has a canonical-data-only source layout and its static/public artifacts
 // are emitted by generate-v1.1-benchmark-pages.mjs after VitePress completes.
+// The standalone RK3588 README pages link to their local results.json.
+// Only this public file belongs here. Its generated reports live under v1.1.
+const extensionData = 'rk3588/results.json';
+fs.mkdirSync(path.join(outputRoot, 'rk3588'), { recursive: true });
+fs.copyFileSync(path.join(sourceRoot, extensionData), path.join(outputRoot, extensionData));
+copied.push(extensionData);
+
 for (const version of ['v1.0', 'current']) {
   const source = path.join(sourceRoot, version);
   if (!fs.existsSync(source)) continue;
