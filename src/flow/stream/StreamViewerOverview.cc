@@ -96,8 +96,6 @@ VideoFramePtr StreamViewerOverview::HandFrame(VideoFramePtr frame) {
     auto osdEnd = std::chrono::steady_clock::now();
     const auto osd_nanoseconds =
         std::chrono::duration_cast<std::chrono::nanoseconds>(osdEnd - osdStart).count();
-    osd_duration_.duration_ns += osd_nanoseconds;
-    osd_duration_.count += 1;
     media::GetPreviewPipelineMetrics().RecordOsdFrame(static_cast<uint64_t>(osd_nanoseconds));
     media::GetPreviewPipelineMetrics().RecordTimedOsd(timed_preview_token_,
                                                       static_cast<uint64_t>(osd_nanoseconds));

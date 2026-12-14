@@ -20,6 +20,7 @@
 #include "media/Color.h"
 #include "media/IOsdTextRenderer.h"
 #include "media/PixelFormat.h"
+#include "media/PreviewPipelineMetrics.h"
 #include "media/VideoFrame.h"
 #include "mem/AllocatorCpu.h"
 #include "mem/MemoryPoolMng.h"
@@ -420,11 +421,14 @@ TEST_CASE("Live OSD keeps area geometry and timing adaptation without drawing di
     auto frame = std::make_shared<media::VideoFrame>(width, height, media::PixelFormat::PIXEL_I420, 2, 5000);
     REQUIRE(VideoFrameValid(frame));
     frame->SetStreamIndex(1);
-    StreamViewerOverview viewer("camera", "algorithm");
-    viewer.width_                          = width;
-    viewer.height_                         = height;
-    viewer.hand_data_count_                = 1;  // Keep the directly prepared test data.
-    viewer.fresh_frame_identity_.timestamp = 5000;
+    auto& metrics     = media::GetPreviewPipelineMetrics();
+    const auto before = metrics.Snapshot();
+    const auto token  = metrics.BeginTimedPreview("camera", "algorithm");
+    metrics.MarkTimedPreviewReady(token);
+    StreamViewerOverview viewer("camera", "algorithm", token);
+    viewer.width_           = width;
+    viewer.height_          = height;
+    viewer.hand_data_count_ = 1;  // Keep the directly prepared test data.
     StreamOverviewEl oldResult;
     oldResult.streamIndex = 1;
     oldResult.index       = 2;
@@ -433,10 +437,13 @@ TEST_CASE("Live OSD keeps area geometry and timing adaptation without drawing di
     MsgTaskArea area;
     area.points = {{0.1, 0.1}, {0.8, 0.1}, {0.8, 0.8}, {0.1, 0.8}};
     viewer.params_.areas.push_back(area);
-    viewer.osd_duration_.duration_ns = 9000000;
-    viewer.osd_duration_.count       = 1;
 
-    viewer.HandLiveOverview(frame);
+    const auto output = viewer.HandFrame(frame);
+    const auto timed  = metrics.TimedPreview("camera", "algorithm");
+    metrics.EndTimedPreview(token);
+    REQUIRE(VideoFrameValid(output));
+    CHECK(metrics.Snapshot().osd_frames == before.osd_frames + 1);
+    CHECK(timed.osd.count == 1);
     CHECK(osd.begins == 1);
     CHECK(osd.ends == 1);
     CHECK(osd.texts.empty());
@@ -454,8 +461,6 @@ TEST_CASE("Live OSD keeps area geometry and timing adaptation without drawing di
     CHECK(polygon.segments[0].second.y == 36);
     CHECK(viewer.cache_durations_.size() == 2);
     CHECK(viewer.frame_duration_ == 500);  // max(observed latency, 1.5 * detection duration)
-    CHECK(viewer.cache_osd_duration_.count == 1);
-    CHECK(viewer.osd_duration_.count == 0);
 }
 
 TEST_CASE("Live preview survives OSD exceptions and releases its session for later frames",

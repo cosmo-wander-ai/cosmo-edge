@@ -808,9 +808,6 @@ void StreamViewerOverview::UpdateActionDuration(VideoFramePtr frame) {
         cache_durations_ =
             service::ServiceRegistry::Instance().Get<service::ITaskQuery>().GetTaskActionDurations(task_id_,
                                                                                                    5000);
-        cache_encode_duration_ = encode_duration_;
-        cache_osd_duration_    = osd_duration_;
-        osd_duration_          = {};  // reset accumulator
 
         // adaptively adjust OSD buffer window
         // only accumulate AI layer duration, skip business logic (alarm, sensitivity, etc.)
