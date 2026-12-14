@@ -559,6 +559,11 @@ add_subdirectory(src/service)
 
 add_subdirectory(src/flow)
 
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    target_precompile_headers(cosmo_service PRIVATE <nlohmann/json.hpp>)
+    target_precompile_headers(cosmo_flow PRIVATE <nlohmann/json.hpp>)
+endif()
+
 #-- - Layer 3 : Interface -- -
 add_subdirectory(src/api)
 
