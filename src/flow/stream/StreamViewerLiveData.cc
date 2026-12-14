@@ -20,18 +20,6 @@ namespace cosmo {
 void StreamViewerOverview::AddTextToLocal(int64_t streamIndex, uint64_t index, int64_t timestamp,
                                           util::Point pos, StreamOverviewTextEl& text,
                                           std::optional<util::Box> targetBox, int targetTrackId) {
-    // data is expired (VOD strictly aligns frame sequence; live preview does not discard by frame seq,
-    // otherwise inference frame number lags behind OSD frame, boxes never enter cache)
-    if (!live_stream_) {
-        if ((streamIndex < frame_identity_.streamIndex) || (index < frame_identity_.index)) {
-            return;
-        }
-    } else {
-        // Match decode frame: some detection paths do not write streamIndex (default 0),
-        // while demuxer video track stream_idx is often 1, causing all boxes to be discarded.
-        streamIndex = frame_identity_.streamIndex;
-    }
-
     auto overviewIt = std::find_if(
         infos_.overviews.begin(), infos_.overviews.end(), [streamIndex, index](const auto& overview) {
             return (streamIndex == overview.streamIndex) && (index == overview.index);
@@ -121,13 +109,6 @@ void StreamViewerOverview::AddTextToLocal(int64_t streamIndex, uint64_t index, i
 
 void StreamViewerOverview::AddLineToLocal(int64_t streamIndex, uint64_t index, int64_t timestamp,
                                           const StreamOverviewLine& line) {
-    if (!live_stream_) {
-        if ((streamIndex < frame_identity_.streamIndex) || (index < frame_identity_.index)) {
-            return;
-        }
-    } else {
-        streamIndex = frame_identity_.streamIndex;
-    }
     auto it = std::find_if(infos_.overviews.begin(), infos_.overviews.end(),
                            [streamIndex, index](const auto& overview) {
                                return (streamIndex == overview.streamIndex) && (index == overview.index);
@@ -159,8 +140,7 @@ void StreamViewerOverview::AddLineToLocal(int64_t streamIndex, uint64_t index, i
 
 // Alarm processing methods — moved to StreamViewerAlarm.cc
 
-void StreamViewerOverview::LiveDataHandTarget(int64_t streamIndex, uint64_t index, int64_t timestamp,
-                                              MsgTarget& target) {
+void StreamViewerOverview::LiveDataHandTarget(uint64_t index, int64_t timestamp, MsgTarget& target) {
     // skip invalid targets in tracker LOSS state (confidence = -1 is tracker internal sentinel)
     bool hasValidConfidence = std::any_of(target.confidence.begin(), target.confidence.end(),
                                           [](const auto& conf) { return conf.confidence >= 0; });
@@ -211,7 +191,9 @@ void StreamViewerOverview::LiveDataHandTarget(int64_t streamIndex, uint64_t inde
     util::Point pointTR(drawX + drawW, drawY);
     util::Point pointBR(drawX + drawW, drawY + drawH);
     util::Point pointBL(drawX, drawY + drawH);
-    const auto addStroke = [&](VideoOverviewAttrPriority style, util::Point from, util::Point to) {
+    // Inference can lag behind decoding and omit the stream ID. Bind lines and labels to the decoded stream.
+    const auto streamIndex = frame_identity_.streamIndex;
+    const auto addStroke   = [&](VideoOverviewAttrPriority style, util::Point from, util::Point to) {
         AddLineToLocal(streamIndex, index, timestamp, {style, {from, to}, boxColor});
     };
     const int minSide = std::min(drawW, drawH);
@@ -304,7 +286,7 @@ void StreamViewerOverview::LiveDataHandTarget(int64_t streamIndex, uint64_t inde
 void StreamViewerOverview::LiveDataAiFrameToLocal(std::vector<MsgAiDetFrame>& aiDatas) {
     for (auto& aiData : aiDatas) {
         for (auto& target : aiData.targets) {
-            LiveDataHandTarget(aiData.streamIndex, aiData.index, aiData.timestamp, target);
+            LiveDataHandTarget(aiData.index, aiData.timestamp, target);
         }
     }
 }

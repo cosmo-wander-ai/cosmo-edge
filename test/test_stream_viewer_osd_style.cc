@@ -218,11 +218,6 @@ public:
 
 TEST_CASE("Live labels fit measured UTF-8 text and retain score near the image edge",
           "[stream][osd][text-layout]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> taskRegistration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     WidthRenderer renderer;
@@ -265,11 +260,6 @@ TEST_CASE("Live labels fit measured UTF-8 text and retain score near the image e
 
 TEST_CASE("Live OSD sends every target segment when a color exceeds the backend batch limit",
           "[stream][osd][batching]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> taskRegistration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     StreamViewerOverview viewer("camera", "algorithm");
@@ -297,11 +287,6 @@ TEST_CASE("Live OSD sends every target segment when a color exceeds the backend 
 
 TEST_CASE("Live target label pairs original labels and aligned scores within a bounded panel",
           "[stream][osd][target-panel]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> taskRegistration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     WidthRenderer renderer;
@@ -393,9 +378,6 @@ TEST_CASE("Live target label pairs original labels and aligned scores within a b
 TEST_CASE("Live OSD keeps area geometry and timing adaptation without drawing diagnostics",
           "[stream][osd][timing]") {
     test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
     util::DurationStatInfo detect;
     detect.duration_ns = 200000000;
     detect.count       = 1;
@@ -466,9 +448,6 @@ TEST_CASE("Live OSD keeps area geometry and timing adaptation without drawing di
 TEST_CASE("Live preview survives OSD exceptions and releases its session for later frames",
           "[stream][osd][exceptions]") {
     test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
     const std::vector<std::pair<std::string, util::DurationStatInfo>> durations;
     ALLOW_CALL(tasks, GetTaskActionDurations(trompeloeil::_, trompeloeil::_)).LR_RETURN(durations);
     test::ScopedServiceOverride<service::ITaskQuery> taskRegistration(tasks);
@@ -576,16 +555,11 @@ TEST_CASE("Live OSD displays only measured, valid confidence scores", "[stream][
     CHECK_FALSE(decoded.jointAttribute);
     CHECK(decoded.confidence == Catch::Approx(0.92F));
 
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     StreamViewerOverview viewer("camera", "algorithm");
     viewer.width_                      = 640;
     viewer.height_                     = 360;
     viewer.frame_identity_.streamIndex = 1;
-    viewer.LiveDataHandTarget(1, 8, 1000, liveTarget);
+    viewer.LiveDataHandTarget(8, 1000, liveTarget);
 
     REQUIRE(viewer.infos_.overviews.size() == 1);
     const auto& drawn = viewer.infos_.overviews.front();
@@ -610,11 +584,6 @@ TEST_CASE("Live OSD displays only measured, valid confidence scores", "[stream][
 }
 
 TEST_CASE("Very small live targets keep a legible full outline", "[stream][osd][small-target]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     StreamViewerOverview viewer("camera", "algorithm");
     viewer.width_                      = 640;
     viewer.height_                     = 360;
@@ -623,7 +592,7 @@ TEST_CASE("Very small live targets keep a legible full outline", "[stream][osd][
     target.trackId = -1;
     target.aiBox   = {0, 2, 12, 18};
     target.confidence.push_back({"person", 0.9F, true});
-    viewer.LiveDataHandTarget(1, 8, 1000, target);
+    viewer.LiveDataHandTarget(8, 1000, target);
     REQUIRE(viewer.infos_.overviews.size() == 1);
     REQUIRE(viewer.infos_.overviews[0].lines.size() == 4);
     CHECK(viewer.infos_.overviews[0].lines[0].line.first.x == 0);
@@ -632,25 +601,28 @@ TEST_CASE("Very small live targets keep a legible full outline", "[stream][osd][
 
 TEST_CASE("Live target box connects the emphasized corners on exact and nearest frames",
           "[stream][osd][target-box]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     StreamViewerOverview viewer("camera", "algorithm");
-    viewer.width_  = 640;
-    viewer.height_ = 360;
+    viewer.width_          = 640;
+    viewer.height_         = 360;
+    const int currentIndex = GENERATE(8, 9);
+    viewer.frame_identity_ = {1, static_cast<uint64_t>(currentIndex), 1040};
     MsgTarget target{};
     target.aiBox = {100, 90, 318, 244};
     target.confidence.push_back({"person", .614F, true});
-    viewer.LiveDataHandTarget(0, 8, 1000, target);
-    const int currentIndex = GENERATE(8, 9);
+    // The detector can report stream zero even though the decoded video track is one.
+    std::vector<MsgAiDetFrame> detections{{0, 8, 1000, {target}}};
+    viewer.LiveDataAiFrameToLocal(detections);
     auto frame = std::make_shared<media::VideoFrame>(640, 360, media::PixelFormat::PIXEL_I420, currentIndex,
-                                                     1000, [] { return VideoFramePtr{}; });
-    frame->SetStreamIndex(0);
+                                                     1040, [] { return VideoFramePtr{}; });
+    frame->SetStreamIndex(2);
+    const auto otherStream = viewer.GetOverviewDataFromLocal(frame);
+    CHECK(otherStream.texts.empty());
+    CHECK(otherStream.attrLines.empty());
+    frame->SetStreamIndex(1);
     const auto info = viewer.GetOverviewDataFromLocal(frame);
+    REQUIRE(info.texts.size() == 1);
     viewer.FrameOverview(frame, info);
     REQUIRE(osd.lines.size() == 3);
     const auto& edges    = osd.lines[0];
@@ -674,13 +646,30 @@ TEST_CASE("Live target box connects the emphasized corners on exact and nearest 
     CHECK(edges.segments.front().second.y == 90);
 }
 
+TEST_CASE("Preview retains the latest overlays and expires alarm and smoothing history",
+          "[stream][osd][expiry]") {
+    StreamViewerOverview viewer("camera", "algorithm");
+    viewer.frame_identity_ = {1, 10, 4000};
+    viewer.frame_size_     = 2;
+    for (int i = 0; i < 3; ++i) {
+        viewer.infos_.overviews.emplace_back().index          = i;
+        viewer.infos_.alarmOverviews.emplace_back().timestamp = 999 + i;
+        viewer.smoothed_boxes_[i].lastSeenTimestamp           = 999 + i;
+    }
+
+    viewer.OldLocalData();
+    REQUIRE(viewer.infos_.overviews.size() == 2);
+    CHECK(viewer.infos_.overviews.front().index == 1);
+    CHECK(viewer.infos_.overviews.back().index == 2);
+    REQUIRE(viewer.infos_.alarmOverviews.size() == 2);
+    CHECK(viewer.infos_.alarmOverviews.front().timestamp == 1000);
+    CHECK(viewer.smoothed_boxes_.count(0) == 0);
+    CHECK(viewer.smoothed_boxes_.count(1) == 1);
+    CHECK(viewer.smoothed_boxes_.count(2) == 1);
+}
+
 TEST_CASE("Live target panels preserve all raw results and report physical overflow",
           "[stream][osd][target-panel]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     WidthRenderer renderer;
@@ -693,7 +682,7 @@ TEST_CASE("Live target panels preserve all raw results and report physical overf
     target.confidence = {{"raw", 0.5F, true}, {"raw extended", 0.4F, true}};
     for (int i = 0; i < 10; ++i)
         target.confidence.push_back({"item" + std::to_string(i), 0.3F, true});
-    viewer.LiveDataHandTarget(0, 1, 1000, target);
+    viewer.LiveDataHandTarget(1, 1000, target);
     REQUIRE(viewer.infos_.overviews.size() == 1);
     const auto& block = viewer.infos_.overviews.front().texts.front();
     REQUIRE(block.posTexts.size() == 13);  // every score plus the one dimensions caption
@@ -721,11 +710,6 @@ TEST_CASE("Live target panels preserve all raw results and report physical overf
 
 TEST_CASE("Fine label clipping preserves Unicode boundaries and separate numeric fields",
           "[stream][osd][text-layout]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     WidthRenderer renderer;
@@ -738,7 +722,7 @@ TEST_CASE("Fine label clipping preserves Unicode boundaries and separate numeric
     target.aiBox          = {295, 160, 40, 60};
     const std::string raw = "原始标签很长但是百分号99%和井号#literal并不是分数字段";
     target.confidence.push_back({raw, 0.92F, true});
-    viewer.LiveDataHandTarget(0, 1, 1000, target);
+    viewer.LiveDataHandTarget(1, 1000, target);
     StreamViewerOverview::OverviewInfo info;
     info.texts = viewer.infos_.overviews.front().texts;
     viewer.FrameOverview(nullptr, info);
@@ -758,11 +742,6 @@ TEST_CASE("Fine label clipping preserves Unicode boundaries and separate numeric
 
 TEST_CASE("Very narrow panels keep scores paired or explicitly omit them without clipping",
           "[stream][osd][text-layout]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     WidthRenderer renderer;
@@ -774,7 +753,7 @@ TEST_CASE("Very narrow panels keep scores paired or explicitly omit them without
     target.trackId = 7;
     target.aiBox   = {3, 40, 20, 30};
     target.confidence.push_back({"person", 0.92F, true});
-    viewer.LiveDataHandTarget(0, 1, 1000, target);
+    viewer.LiveDataHandTarget(1, 1000, target);
     StreamViewerOverview::OverviewInfo info;
     info.texts = viewer.infos_.overviews.front().texts;
     viewer.FrameOverview(nullptr, info);
@@ -798,11 +777,6 @@ TEST_CASE("Very narrow panels keep scores paired or explicitly omit them without
 
 TEST_CASE("Neighbouring target labels avoid boxes and each other deterministically",
           "[stream][osd][target-layout]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     WidthRenderer renderer;
@@ -827,7 +801,7 @@ TEST_CASE("Neighbouring target labels avoid boxes and each other deterministical
         target.aiBox = {box.x, box.y, box.width, box.height};
         for (int i = 0; i < resultCount; ++i)
             target.confidence.push_back({"raw" + std::to_string(i), 0.5F, true});
-        viewer.LiveDataHandTarget(0, 1, 1000, target);
+        viewer.LiveDataHandTarget(1, 1000, target);
     }
     StreamViewerOverview::OverviewInfo info;
     info.texts = viewer.infos_.overviews.front().texts;
@@ -872,11 +846,6 @@ TEST_CASE("Neighbouring target labels avoid boxes and each other deterministical
 
 TEST_CASE("A clear single-target composition keeps its approved coordinates",
           "[stream][osd][target-layout]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     WidthRenderer renderer;
@@ -887,7 +856,7 @@ TEST_CASE("A clear single-target composition keeps its approved coordinates",
     MsgTarget target{};
     target.aiBox      = {250, 220, 49, 71};
     target.confidence = {{"raw", 0.5F, true}, {"extra", 0.4F, true}};
-    viewer.LiveDataHandTarget(0, 1, 1000, target);
+    viewer.LiveDataHandTarget(1, 1000, target);
     StreamViewerOverview::OverviewInfo info;
     info.texts = viewer.infos_.overviews.front().texts;
     viewer.FrameOverview(nullptr, info);
@@ -902,11 +871,6 @@ TEST_CASE("A clear single-target composition keeps its approved coordinates",
 
 TEST_CASE("A full image uses bounded placement without deleting target content",
           "[stream][osd][target-layout]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     WidthRenderer renderer;
@@ -918,7 +882,7 @@ TEST_CASE("A full image uses bounded placement without deleting target content",
         MsgTarget target{};
         target.aiBox = {i, i, 179 - i, 99 - i};
         target.confidence.push_back({i == 0 ? "A" : "B", 0.5F, true});
-        viewer.LiveDataHandTarget(0, 1, 1000, target);
+        viewer.LiveDataHandTarget(1, 1000, target);
     }
     StreamViewerOverview::OverviewInfo info;
     info.texts = viewer.infos_.overviews.front().texts;
@@ -940,11 +904,6 @@ TEST_CASE("A full image uses bounded placement without deleting target content",
 
 TEST_CASE("Live OSD distinguishes oriented enclosing dimensions and measured box size",
           "[stream][osd][geometry]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     StreamViewerOverview viewer("camera", "algorithm");
     viewer.width_                      = 640;
     viewer.height_                     = 360;
@@ -954,9 +913,9 @@ TEST_CASE("Live OSD distinguishes oriented enclosing dimensions and measured box
     target.trackId = 5;
     target.aiBox   = {100, 90, 120, 200};
     target.confidence.push_back({"person", 0.9F, true});
-    viewer.LiveDataHandTarget(1, 8, 1000, target);
+    viewer.LiveDataHandTarget(8, 1000, target);
     target.aiBox = {100, 90, 140, 220};
-    viewer.LiveDataHandTarget(1, 9, 1040, target);
+    viewer.LiveDataHandTarget(9, 1040, target);
     const auto& nextText = viewer.infos_.overviews.back().texts.front().posTexts;
     REQUIRE(nextText.size() == 2);
     CHECK(nextText[1].text == "140x220 px");
@@ -966,7 +925,7 @@ TEST_CASE("Live OSD distinguishes oriented enclosing dimensions and measured box
 
     target.trackId          = -1;
     target.oriented_corners = util::Quad{{{100, 90}, {230, 100}, {240, 300}, {90, 290}}};
-    viewer.LiveDataHandTarget(1, 10, 1080, target);
+    viewer.LiveDataHandTarget(10, 1080, target);
     const auto& orientedText = viewer.infos_.overviews.back().texts.front().posTexts;
     REQUIRE(orientedText.size() == 2);
     CHECK(orientedText[1].text == "AABB 140x220 px");
@@ -975,9 +934,6 @@ TEST_CASE("Live OSD distinguishes oriented enclosing dimensions and measured box
 TEST_CASE("Replayed live snapshots retain one panel and accept later classification results",
           "[stream][osd][snapshot-replay]") {
     test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
     MsgTarget target{};
     target.trackId    = 7;
     target.aiBox      = {100, 90, 100, 160};
@@ -1040,11 +996,6 @@ TEST_CASE("Replayed live snapshots retain one panel and accept later classificat
 
 TEST_CASE("Live target grouping keeps distinct targets at the same position separate",
           "[stream][osd][snapshot-replay]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     WidthRenderer renderer;
@@ -1065,8 +1016,8 @@ TEST_CASE("Live target grouping keeps distinct targets at the same position sepa
         second.aiBox.width = 200;
     }
     for (int repeat = 0; repeat < 2; ++repeat) {
-        viewer.LiveDataHandTarget(1, 8, 1000, first);
-        viewer.LiveDataHandTarget(1, 8, 1000, second);
+        viewer.LiveDataHandTarget(8, 1000, first);
+        viewer.LiveDataHandTarget(8, 1000, second);
     }
     REQUIRE(viewer.infos_.overviews.size() == 1);
     REQUIRE(viewer.infos_.overviews.front().texts.size() == 2);
@@ -1085,11 +1036,6 @@ TEST_CASE("Live target grouping keeps distinct targets at the same position sepa
 
 TEST_CASE("Target IDs are independently styled and score columns do not resize with values",
           "[stream][osd][target-panel]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     WidthRenderer renderer;
@@ -1132,11 +1078,6 @@ TEST_CASE("Target IDs are independently styled and score columns do not resize w
 
 TEST_CASE("Live card emphasizes a measured joint attribute and keeps model display order",
           "[stream][osd][target-panel]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     CapturingOSD osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
     StreamViewerOverview viewer("camera", "algorithm");
@@ -1159,7 +1100,7 @@ TEST_CASE("Live card emphasizes a measured joint attribute and keeps model displ
         for (auto& confidence : target.confidence)
             confidence.jointAttribute = false;
     }
-    viewer.LiveDataHandTarget(0, 8, 1000, target);
+    viewer.LiveDataHandTarget(8, 1000, target);
     StreamViewerOverview::OverviewInfo info;
     info.texts = viewer.infos_.overviews.front().texts;
     viewer.FrameOverview(nullptr, info);
@@ -1176,11 +1117,6 @@ TEST_CASE("Live card emphasizes a measured joint attribute and keeps model displ
 
 TEST_CASE("Tracked target panels retain their anchor through transient collisions",
           "[stream][osd][target-stability]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     StreamViewerOverview viewer("camera", "algorithm");
     viewer.width_          = 640;
     viewer.height_         = 480;
@@ -1223,11 +1159,6 @@ TEST_CASE("Tracked target panels retain their anchor through transient collision
 
 TEST_CASE("Target placement history expires and cannot leak across streams or dimensions",
           "[stream][osd][target-stability]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     StreamViewerOverview viewer("camera", "algorithm");
     viewer.width_          = 640;
     viewer.height_         = 480;
@@ -1256,11 +1187,6 @@ TEST_CASE("Target placement history expires and cannot leak across streams or di
 
 TEST_CASE("Target placement history is bounded and offscreen cards move immediately",
           "[stream][osd][target-stability]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     StreamViewerOverview viewer("camera", "algorithm");
     viewer.width_          = 640;
     viewer.height_         = 480;
@@ -1281,11 +1207,6 @@ TEST_CASE("Target placement history is bounded and offscreen cards move immediat
 }
 
 TEST_CASE("Pass-flow preview rebases both counters after task restart", "[stream][osd][pass-flow][restart]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     StreamViewerOverview viewer("camera", "algorithm");
     MsgRecAlarm record;
     record.type       = GENERATE(OnEventsPropertyType::People, OnEventsPropertyType::Car);
@@ -1331,11 +1252,6 @@ TEST_CASE("Pass-flow preview rebases both counters after task restart", "[stream
 
 TEST_CASE("Pass-flow preview records a zero initial baseline before the first entry",
           "[stream][osd][pass-flow]") {
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> registration(tasks);
     StreamViewerOverview viewer("camera", "algorithm");
     std::vector<MsgRecAlarm> records(1);
     records[0].type  = OnEventsPropertyType::People;
