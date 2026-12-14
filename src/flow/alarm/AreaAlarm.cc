@@ -31,7 +31,6 @@ void AreaAlarm::ResetStateOnRestart() {
     has_track_       = false;
     frame_index_     = 0;
     is_alarm_needed_ = false;
-    alarm_data_.reset();
     handle_frame_cnt.store(0, std::memory_order_relaxed);
     invalid_frame_cnt  = 0;
     report_time_point_ = chrono::steady_clock::now();
@@ -241,16 +240,6 @@ void AreaAlarm::FillAlarmData(AlgDataPtr algData, DataAlarmUnit& alarmUnit) {
 
     is_alarm_needed_ = true;
     alarmData->alarms.push_back(alarmUnit);
-}
-
-void AreaAlarm::FillAlarmDataCombine(AlgDataPtr algData, DataAlarmUnit& alarmUnit) {
-    auto it = std::find_if(alarm_data_->alarms.begin(), alarm_data_->alarms.end(),
-                           [&alarmUnit](const auto& alarm) { return alarm.areaId == alarmUnit.areaId; });
-    if (it != alarm_data_->alarms.end()) {
-        alarmUnit.boxs.insert(alarmUnit.boxs.end(), it->boxs.begin(), it->boxs.end());
-        is_alarm_needed_ = true;
-        algData->taskDataAlarm.alarmData->alarms.push_back(alarmUnit);
-    }
 }
 
 }  // namespace cosmo

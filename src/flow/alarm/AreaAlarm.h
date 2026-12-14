@@ -213,7 +213,6 @@ private:
     void HandWrongDirection(AlgDataPtr algData, DataDetTrackClassifyPtr input);
 
     void FillAlarmData(AlgDataPtr algData, DataAlarmUnit& alarmUnit);
-    void FillAlarmDataCombine(AlgDataPtr algData, DataAlarmUnit& alarmUnit);
 
     // Reset per-run tracking state when task is stopped and restarted (switch ON/OFF).
     // Otherwise stale track history from previous run can block alarm conditions.
@@ -233,7 +232,6 @@ private:
 
     ActionNode action_info_;
     bool is_alarm_needed_{false};
-    DataAlarmPtr alarm_data_{nullptr};
     size_t frame_index_{0};
     bool has_track_{false};
     AreaAlarmType type_{AreaAlarmType::kTargetLimit};

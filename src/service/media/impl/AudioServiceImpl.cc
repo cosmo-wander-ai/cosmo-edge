@@ -237,18 +237,6 @@ size_t AudioServiceImpl::AudioFileMaxCount() const {
     return max_audio_count_;
 }
 
-bool AudioServiceImpl::AudioNameExist(const std::string& name) {
-    std::shared_lock<std::shared_mutex> lock(audio_mtx_);
-    return std::any_of(audio_info_list_.begin(), audio_info_list_.end(),
-                       [&name](const auto& audio) { return audio.name == name; });
-}
-
-bool AudioServiceImpl::AudioIdExist(const std::string& id) {
-    std::shared_lock<std::shared_mutex> lock(audio_mtx_);
-    return std::any_of(audio_info_list_.begin(), audio_info_list_.end(),
-                       [&id](const auto& audio) { return audio.id == id; });
-}
-
 void AudioServiceImpl::AddDefaultAudio() {
     cosmo::AlarmAudioInfo info;
     LOG_INFO("{}", "Add Default Audio");

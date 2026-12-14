@@ -49,8 +49,6 @@ private:
     bool LoadAudio();
     void LoadLocalAudioOut();
     bool ResolveLocalAudioSource(const std::string& file_id, std::string& source, std::string& reason) const;
-    bool AudioNameExist(const std::string& name);
-    bool AudioIdExist(const std::string& id);
 
     void AddDefaultAudio();
 
@@ -67,9 +65,6 @@ private:
     std::vector<cosmo::AudioDeviceInfo> FilterAudioDevice(const std::string& devName, size_t index,
                                                           size_t indexMax, int& totalSize);
 
-    bool DeviceIpExist(const std::string& ip);
-    bool DeviceNameExist(const std::string& name);
-    bool DeviceIdExist(const std::string& id);
     bool GetAudioDevice(const std::string& id, cosmo::AudioDeviceInfo& info);
 
     bool HttpSubmit(const std::string& url, const std::string& data);
@@ -84,7 +79,6 @@ private:
     std::string default_audio_name_  = "默认";        // Default audio (business label)
     std::string default_audio_id_    = "1234567890";  // Default audio ID
     std::string default_audio_file_name_;             // Packaged default audio file
-    std::string default_audio_web_file_ = "/audioMng/beep.ogg";
 
     // Settings and file selection share the audio library lock. Enqueue only touches the player.
     std::unique_ptr<LocalAudioPlayer> local_audio_player_;
