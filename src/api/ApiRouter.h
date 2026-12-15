@@ -29,6 +29,7 @@
 #include "api/MessageSystemHandler.h"
 #include "api/MessageThingsLibHandler.h"
 #include "api/MessageVideoTaskHandler.h"
+#include "nlohmann/json_fwd.hpp"
 #include "util/IRequestDispatcher.h"
 
 namespace cosmo {
@@ -92,7 +93,7 @@ private:
     void RegisterLiveStreamRoutes();
     void RegisterOnboardingRoutes();
 
-    bool ResolveFileDownload(const std::string& json_response, RequestDispatchResponse& response);
+    bool ResolveFileDownload(const nlohmann::json& doc, RequestDispatchResponse& response);
 
     std::unique_ptr<MessageHandler> handler_;
     std::unique_ptr<MessageAuthHandler> auth_handler_;
