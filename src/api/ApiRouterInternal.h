@@ -135,7 +135,7 @@ namespace detail {
         }
     }
 
-    template <typename Ret, typename Par, typename Handler>
+    template <typename Par, typename Handler>
     std::string DispatchJson(MessageFromType from, Handler& handler, const std::string& jsonStr,
                              std::error_condition& errc) {
         return DispatchJsonImpl<Par>(from, jsonStr, errc,
@@ -146,7 +146,7 @@ namespace detail {
 
     /// JSON dispatch variant for handlers whose authorization-sensitive work
     /// needs the non-forgeable transport context supplied by the router.
-    template <typename Ret, typename Par, typename Handler>
+    template <typename Par, typename Handler>
     std::string DispatchJsonWithContext(MessageFromType from, Handler& handler,
                                         const RequestDispatchContext& context, const std::string& jsonStr,
                                         std::error_condition& errc) {
@@ -163,35 +163,31 @@ namespace detail {
 // Route registration macros (must remain as macros due to ## token pasting)
 // ---------------------------------------------------------------------------
 #define ROUTE(url, auth, handler, NS, X)                                                                     \
-    url_map_[util::ToLower(url #X)] = {auth,                                                                 \
-                                       [this](const std::string& jsonStr, std::error_condition& errc) {      \
-                                           return detail::DispatchJson<NS::Msg##X##Send, NS::Msg##X##Recv>(  \
-                                               GetMessageFrom(), *handler, jsonStr, errc);                   \
-                                       }}
+    url_map_[util::ToLower(url #X)] = {                                                                      \
+        auth, [this](const std::string& jsonStr, std::error_condition& errc) {                               \
+            return detail::DispatchJson<NS::Msg##X##Recv>(GetMessageFrom(), *handler, jsonStr, errc);        \
+        }}
 
 #define ROUTE_CONTEXT(url, auth, handler, NS, X)                                                             \
-    url_map_[util::ToLower(url #X)] = {                                                                      \
-        auth,                                                                                                \
-        {},                                                                                                  \
-        [this](const RequestDispatchContext& context, const std::string& jsonStr,                            \
-               std::error_condition& errc) {                                                                 \
-            return detail::DispatchJsonWithContext<NS::Msg##X##Send, NS::Msg##X##Recv>(                      \
-                GetMessageFrom(), *handler, context, jsonStr, errc);                                         \
-        }}
-
-#define ROUTE_CORE(url, auth, X)                                                                             \
     url_map_[util::ToLower(url #X)] = {auth,                                                                 \
-                                       [this](const std::string& jsonStr, std::error_condition& errc) {      \
-                                           return detail::DispatchJson<Msg##X##Send, Msg##X##Recv>(          \
-                                               GetMessageFrom(), *handler_, jsonStr, errc);                  \
+                                       {},                                                                   \
+                                       [this](const RequestDispatchContext& context,                         \
+                                              const std::string& jsonStr, std::error_condition& errc) {      \
+                                           return detail::DispatchJsonWithContext<NS::Msg##X##Recv>(         \
+                                               GetMessageFrom(), *handler, context, jsonStr, errc);          \
                                        }}
 
-#define ROUTE_CORE_CONTEXT(url, auth, X)                                                                     \
+#define ROUTE_CORE(url, auth, X)                                                                             \
     url_map_[util::ToLower(url #X)] = {                                                                      \
-        auth,                                                                                                \
-        {},                                                                                                  \
-        [this](const RequestDispatchContext& context, const std::string& jsonStr,                            \
-               std::error_condition& errc) {                                                                 \
-            return detail::DispatchJsonWithContext<Msg##X##Send, Msg##X##Recv>(GetMessageFrom(), *handler_,  \
-                                                                               context, jsonStr, errc);      \
+        auth, [this](const std::string& jsonStr, std::error_condition& errc) {                               \
+            return detail::DispatchJson<Msg##X##Recv>(GetMessageFrom(), *handler_, jsonStr, errc);           \
         }}
+
+#define ROUTE_CORE_CONTEXT(url, auth, X)                                                                     \
+    url_map_[util::ToLower(url #X)] = {auth,                                                                 \
+                                       {},                                                                   \
+                                       [this](const RequestDispatchContext& context,                         \
+                                              const std::string& jsonStr, std::error_condition& errc) {      \
+                                           return detail::DispatchJsonWithContext<Msg##X##Recv>(             \
+                                               GetMessageFrom(), *handler_, context, jsonStr, errc);         \
+                                       }}
