@@ -85,7 +85,7 @@ export const getAreaRuleSceneFallbacks = (nodes, existing) => {
 export const createNodeState = (flowItem = {}, action = {}, sceneParams = []) => {
   const { configObject, ...flowData } = flowItem
   const { configObject: unusedConfig, ...actionDetail } = action
-  let config = JSON.parse(JSON.stringify(configObject ?? createEmptyNodeConfig()))
+  let config = configObject == null ? createEmptyNodeConfig() : JSON.parse(JSON.stringify(configObject))
   // Re-saving a flow also repairs previously saved nodes that were never opened.
   if (flowData.actionId === 'BA_00005' && typeof actionDetail.inputParamConfig === 'string') {
     let definitions
@@ -93,6 +93,76 @@ export const createNodeState = (flowItem = {}, action = {}, sceneParams = []) =>
     if (Array.isArray(definitions)) config = separateInactiveAreaRuleFields(config, definitions, sceneParams)
   }
   return { flowData, actionDetail, configObject: config }
+}
+
+export const parseFlowArray = value => {
+  if (Array.isArray(value)) return value
+  if (typeof value !== 'string' || !value.trim()) return []
+  try {
+    const items = JSON.parse(value)
+    return Array.isArray(items) ? items : []
+  } catch { return [] }
+}
+
+// Duplicate IDs historically use the first schema and save name, but the
+// scene canvas displays the last catalog label.
+export const indexFlowActions = actions => {
+  const index = new Map()
+  for (const action of Array.isArray(actions) ? actions : []) {
+    const first = index.get(action.id)?.first ?? action
+    index.set(action.id, { first, displayName: action.actionName })
+  }
+  return index
+}
+
+const withActionParams = (item, action, branchConfig) => {
+  if (item.actionId === 'BA_90002') return { ...item, inputParamConfig: branchConfig }
+  return action ? { ...item, inputParamConfig: action.inputParamConfig } : item
+}
+
+export const prepareFlowNodes = (items, actions, { branchConfig, defaultLabel, scene }) =>
+  items.map(item => {
+    const { actionId, flowActionId, remark } = item
+    const entry = actions.get(actionId)
+    const actionName = (scene && entry?.displayName) || item.actionName
+    const flowItem = withActionParams(item, entry?.first, branchConfig)
+    return {
+      id: String(flowActionId),
+      type: 'customForm',
+      position: { x: 0, y: 0 },
+      data: {
+        label: actionName || defaultLabel,
+        actionId, actionName, description: remark,
+        ...(scene && { stage: scene.getStage(actionId), templateVersion: scene.templateVersion }),
+        ...createNodeState(flowItem, {
+          actionId, actionName, flowActionId, remark, inputParamConfig: flowItem.inputParamConfig
+        }, scene?.params)
+      }
+    }
+  })
+
+export const createInsertedNode = (action, items, { id, source, position, branchConfig, defaultLabel, scene }) => {
+  const actionId = action.id ?? action.actionId ?? ''
+  const actionName = action.actionName ?? action.name ?? ''
+  const template = items.find(item => item.actionId === actionId)
+  const flowActionId = String(id)
+  const flowItem = withActionParams({
+    ...template, actionId, actionName, flowActionId, preFlowActionId: String(source || '-1'),
+    remark: action.description ?? action.remark ?? ''
+  }, action, branchConfig)
+  if (!template) flowItem.inputParamConfig ??= ''
+  return {
+    id, type: 'customForm', position,
+    data: {
+      label: actionName || defaultLabel,
+      actionId, actionName, actionType: action.actionType,
+      description: scene ? action.description : action.description ?? action.remark,
+      ...(scene && { stage: scene.getStage(actionId) }),
+      ...createNodeState(flowItem, {
+        ...action, id: actionId, actionId, actionName, flowActionId, inputParamConfig: flowItem.inputParamConfig
+      }, scene?.params)
+    }
+  }
 }
 
 export const updateNodeConfig = (nodes, nodeId, configObject) => {

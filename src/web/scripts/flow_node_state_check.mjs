@@ -309,6 +309,10 @@ for (const linkage of [false, true]) {
     await editor.settle()
     const inserted = savedItems().find(item => item.flowActionId !== 'node-2')
     assert.equal(inserted.preFlowActionId, '-1')
+    const insertedData = graphs[0].nodes.find(node => node.id === inserted.flowActionId).data
+    assert.equal(insertedData.flowData.flowActionId, inserted.flowActionId, 'a reused template must not duplicate its original node ID')
+    assert.equal(insertedData.actionDetail.flowActionId, inserted.flowActionId)
+    assert.deepEqual(inserted.extension, { retained: true })
     assert.equal(savedItems().find(item => item.flowActionId === 'node-2').preFlowActionId, inserted.flowActionId)
     assert.deepEqual(savedItems(1), secondBefore, 'insertion leaves the other canvas unchanged')
 
@@ -378,6 +382,35 @@ for (const linkage of [false, true]) {
     canvasProps[1].actionList = null
     await editor.settle()
     assert.deepEqual(savedItems(1), secondBefore, 'an unavailable action catalog keeps saved node names')
+
+    canvasProps[0].actionList = [action, { ...action, actionName: 'Last label', inputParamConfig: '[]' }]
+    reload([{ ...workflow[0], inputParamConfig: 'stale' }])
+    await editor.settle()
+    const duplicate = graphs[0].nodes.find(node => node.id === 'node-1').data
+    assert.equal(duplicate.actionDetail.actionName, linkage ? 'Saved action' : 'Last label')
+    assert.equal(duplicate.actionDetail.inputParamConfig, action.inputParamConfig)
+    assert.deepEqual(savedItems(), secondBefore.slice(0, 1), 'duplicate IDs retain the first schema and original save policy')
+
+    // The special branch schema belongs to each editor, even for a fresh insertion.
+    canvasProps[0].actionList = [{ id: 'BA_90002', actionName: 'Branch', actionType: 2, inputParamConfig: '[]' }]
+    reload([])
+    await editor.settle()
+    const emptyEdge = graphs[0].edges[0].id
+    click(edgeControl(emptyEdge, 'edge-action-button'))
+    await editor.settle()
+    click(edgeControl(emptyEdge, 'menu-item'))
+    await editor.settle()
+    chooseAction()
+    await editor.settle()
+    const [branch] = savedItems()
+    const [condition] = JSON.parse(branch.inputParamConfig)
+    assert.equal(condition.type, 'condition')
+    assert.equal(condition.name, linkage ? '条件配置' : 'glossary.conditionConfig')
+    assert.deepEqual(branch.configObject, { params: [], webConfig: { labelList: [], labelFilterList: [], metaDataParams: [], atomic: {} } })
+    reload([branch])
+    await editor.settle()
+    assert.deepEqual(savedItems(), [branch], 'a fresh branch keeps its schema after reopening')
+    assert.deepEqual(savedItems(1), secondBefore)
 
     // Exercise condition editing through the real canvas, detail panel and form.
     // A stale browser value is present throughout, including linkage canvases.
