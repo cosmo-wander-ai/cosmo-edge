@@ -18,7 +18,6 @@
 #include "service/media/IVideoFrameOSD.h"
 #include "service/task/ITaskQuery.h"
 #include "util/FormatString.h"
-#include "util/Log.h"
 #include "util/TimeUtil.h"
 
 namespace cosmo {
@@ -840,20 +839,6 @@ void StreamViewerOverview::UpdateActionDuration(VideoFramePtr frame) {
             frame_duration_ = std::clamp(estimatedMs, int64_t(50), int64_t(5000));
             frame_size_ = std::clamp(static_cast<size_t>(frame_duration_ / 40 + 5), size_t(10), size_t(200));
         }
-    }
-}
-
-void StreamViewerOverview::ShowText(StreamOverviewEl& overviewText) {
-    for (auto& text : overviewText.texts) {
-        LOG_INFO("Pos:{}.{}", text.pos.x, text.pos.y);
-    }
-}
-
-void StreamViewerOverview::ShowOverviews(const std::string& tag) {
-    for (auto& overviews : infos_.overviews) {
-        ShowText(overviews);
-        LOG_INFO("{} DEBUG:{}/{} Now Frame:{}/{}", tag, overviews.streamIndex, overviews.index,
-                 frame_identity_.streamIndex, frame_identity_.index);
     }
 }
 

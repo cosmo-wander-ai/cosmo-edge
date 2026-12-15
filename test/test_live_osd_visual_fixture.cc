@@ -27,7 +27,6 @@
 #include "mem/DeviceContext.h"
 #include "mem/IDeviceContext.h"
 #include "mem/MemoryPoolMng.h"
-#include "mock/MockTaskService.h"
 #include "service/media/IVideoFrameOSD.h"
 #include "service/media/impl/VideoFrameServiceImpl.h"
 #include "support/ScopedServiceOverride.h"
@@ -109,11 +108,6 @@ TEST_CASE("Render real CPU live OSD on a supplied frame for visual review",
     test::ScopedServiceOverride<media::IOsdTextRenderer> textRegistration(renderer);
     service::VideoFrameServiceImpl osd;
     test::ScopedServiceOverride<service::IVideoFrameOSD> osdRegistration(osd);
-    test::MockTaskService tasks;
-    ALLOW_CALL(tasks, GetTaskFrameInfo(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
-                                       trompeloeil::_, trompeloeil::_))
-        .RETURN(true);
-    test::ScopedServiceOverride<service::ITaskQuery> taskRegistration(tasks);
 
     const auto render = [&](const std::string& filename, std::vector<MsgTarget> targets) {
         auto frame =
@@ -132,7 +126,7 @@ TEST_CASE("Render real CPU live OSD on a supplied frame for visual review",
         viewer.frame_identity_.index       = 42;
         viewer.frame_identity_.timestamp   = 10000;
         for (auto& target : targets) {
-            viewer.LiveDataHandTarget(1, 42, 10000, target);
+            viewer.LiveDataHandTarget(42, 10000, target);
         }
         // Verify that the genuine live-data path carries each supplied track ID
         // once, instead of adding an ID only inside a mock image renderer.
