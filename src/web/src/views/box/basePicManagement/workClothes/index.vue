@@ -38,7 +38,7 @@
             <div class="header-right">
               <div class="operation-tools">
                 <el-button type="primary" @click="handleCaptureAdd" size="small" :disabled="personLibList.length === 0" style="padding: 8px 16px;">{{ t('basePic.captureAdd') }}</el-button>
-                <el-button type="primary" @click="handleManualAdd" class="ui-secondary-button" size="small" :disabled="personLibList.length === 0" style="padding: 8px 16px;">{{ t('basePic.manualAdd') }}</el-button>
+                <el-button type="primary" @click="infoCreateVisible = true" class="ui-secondary-button" size="small" :disabled="personLibList.length === 0" style="padding: 8px 16px;">{{ t('basePic.manualAdd') }}</el-button>
                 <el-button type="primary" @click="handleBatchRemove" size="small" :disabled="multipleSelections.length === 0" style="padding: 8px 16px;" class="ui-secondary-button">{{ t('action.bulkDelete') }}</el-button>
                 <el-button type="primary" @click="handleClear" size="small" :disabled="tableData.length === 0" style="padding: 8px 16px;" class="ui-secondary-button">{{ t('basePic.clear') }}</el-button>
               </div>
@@ -100,7 +100,7 @@
       </template>
     </el-dialog>
 
-    <InfoCreate :title="infoCreateTitle" v-model:visible="infoCreateVisible" :data="addPeopleDialogInfomation" :personLibId="currenPersonLib.id" @updateLib="updateLib"></InfoCreate>
+    <InfoCreate v-model:visible="infoCreateVisible" :personLibId="currenPersonLib.id" @updateLib="queryPersonPictures" />
     <Capture v-model:visible="captureVisible" library-type="workClothes" :library-id="currenPersonLib.id" @updateCapture="updateCapture"></Capture>
   </div>
 </template>
@@ -180,9 +180,6 @@ const faceDialogTitle = ref('')
 const isEditLib = ref(false)
 const currenPersonLib = ref({}) // 右侧显示的工服库
 const personLibIdList = ref([])
-const infoCreateTitle = ref('')
-const addPeopleDialogVisible = ref(false)
-const addPeopleDialogInfomation = ref({})
 const infoCreateVisible = ref(false)
 const captureVisible = ref(false)
 
@@ -296,18 +293,6 @@ function handleDeleteWorkCloth(ids) {
 
 function handleCaptureAdd() {
   captureVisible.value = true
-}
-
-function handleManualAdd() {
-  addPeopleDialogInfomation.value = {
-    personLibId: currenPersonLib.value.id
-  }
-  infoCreateVisible.value = true
-}
-
-function updateLib() {
-  infoCreateVisible.value = false
-  queryPersonPictures()
 }
 
 function updateCapture() {
