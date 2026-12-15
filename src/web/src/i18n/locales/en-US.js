@@ -1784,6 +1784,8 @@ export default {
     deviceRestarting: 'Device is offline; installing and waiting for services to recover',
     upgradeComplete: 'Device recovered; upgrade flow complete. Sign in again to confirm the version',
     upgradeOutcomeUncertain: 'The upgrade request connection closed; verifying device state',
+    upgradeBackgroundCheck: 'The upgrade result is still unknown. You can use other features while the device status is checked in the background. Another upgrade is disabled until the check ends.',
+    upgradeUnconfirmedTimeout: 'The upgrade result could not be confirmed within 15 minutes. Keep the device powered on and check the software version and system logs.',
     upgradeRecoveryTimeout: 'The device did not recover within 15 minutes. The upgrade may still be running; keep power connected and check the device network or systemd logs.',
     deviceStatusUnavailable: 'Cannot read device status. Confirm that the service is healthy and try again.',
     upgradeFailed: 'Upgrade package validation or upgrade startup failed',

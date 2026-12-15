@@ -76,12 +76,7 @@ async function submitForm() {
   try {
     const thingsList = []
     for (const entry of form.photo) {
-      const staged = await uploadFileInChunks(entry.rawFile, {
-        purpose: UploadPurpose.IMAGE,
-        uploadChunk: formData => proxy.$API.uploadAtomicModelTemp(formData),
-        cancelUpload: data => proxy.$API.cancelAtomicModelUpload(data),
-        getCapabilities: () => proxy.$API.getUploadCapabilities()
-      })
+      const staged = await uploadFileInChunks(entry.rawFile, { api: proxy.$API, purpose: UploadPurpose.IMAGE })
       stagedUploads.push(staged)
       thingsList.push({
         pictureUploadId: staged.uploadId,

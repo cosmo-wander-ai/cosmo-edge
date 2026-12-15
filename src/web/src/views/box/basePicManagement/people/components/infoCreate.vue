@@ -279,12 +279,7 @@ async function submitForm() {
     for (const previewUrl of fileList.value) {
       const file = pendingFiles.get(previewUrl)
       if (!file) continue
-      const staged = await uploadFileInChunks(file, {
-        purpose: UploadPurpose.IMAGE,
-        uploadChunk: formData => proxy.$API.uploadAtomicModelTemp(formData),
-        cancelUpload: data => proxy.$API.cancelAtomicModelUpload(data),
-        getCapabilities: () => proxy.$API.getUploadCapabilities()
-      })
+      const staged = await uploadFileInChunks(file, { api: proxy.$API, purpose: UploadPurpose.IMAGE })
       stagedUploads.push(staged)
     }
 

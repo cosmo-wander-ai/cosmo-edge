@@ -220,12 +220,7 @@ async function saveAudio() {
 
   let stagedUpload
   try {
-    stagedUpload = await uploadFileInChunks(audioFile.value, {
-      purpose: UploadPurpose.AUDIO,
-      uploadChunk: formData => proxy.$API.uploadAtomicModelTemp(formData),
-      cancelUpload: data => proxy.$API.cancelAtomicModelUpload(data),
-      getCapabilities: () => proxy.$API.getUploadCapabilities()
-    })
+    stagedUpload = await uploadFileInChunks(audioFile.value, { api: proxy.$API, purpose: UploadPurpose.AUDIO })
     if (!stagedUpload.uploadId) throw new Error(t('validate.missingUploadId'))
     await proxy.$API.boxImportFile({
       importType: 5,

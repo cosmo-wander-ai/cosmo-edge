@@ -49,12 +49,7 @@ async function onProgress(file, index) {
   const photos = form.photo
   let stagedUpload
   try {
-    stagedUpload = await uploadFileInChunks(file, {
-      purpose: UploadPurpose.IMAGE,
-      uploadChunk: formData => proxy.$API.uploadAtomicModelTemp(formData),
-      cancelUpload: data => proxy.$API.cancelAtomicModelUpload(data),
-      getCapabilities: () => proxy.$API.getUploadCapabilities()
-    })
+    stagedUpload = await uploadFileInChunks(file, { api: proxy.$API, purpose: UploadPurpose.IMAGE })
     const res = await proxy.$API.detectPerson({ uploadId: stagedUpload.uploadId })
     if (photos !== form.photo) return
     const item = {

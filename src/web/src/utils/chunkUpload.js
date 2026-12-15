@@ -55,7 +55,6 @@ const extractCapabilities = response => {
     maxTotalSize: number('maxTotalSize'),
     maxChunkSize: number('maxChunkSize'),
     maxChunks: number('maxChunks'),
-    idleTimeoutMs: number('idleTimeoutMs'),
     availableForNewUploadsBytes: number('availableForNewUploadsBytes', null),
     maxEncodedImageBytes: number('maxEncodedImageBytes'),
     maxImagePixels: number('maxImagePixels'),
@@ -189,14 +188,10 @@ const clearResumeIdentity = storageKey => {
  */
 export const uploadFileInChunks = async (file, options) => {
   const {
+    api,
     purpose,
-    uploadChunk,
-    cancelUpload,
-    getCapabilities,
     chunkSize = UPLOAD_CHUNK_SIZE,
-    onProgress,
-    onStateChange,
-    onResume
+    onProgress
   } = options || {}
 
   if (!file || typeof file.slice !== 'function' || !file.name) {
@@ -204,9 +199,6 @@ export const uploadFileInChunks = async (file, options) => {
   }
   if (!validPurposes.has(purpose)) {
     throw new TypeError('A supported upload purpose is required')
-  }
-  if (typeof uploadChunk !== 'function') {
-    throw new TypeError('uploadChunk must be a function')
   }
   if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0) {
     throw new RangeError('chunkSize must be a positive safe integer')
@@ -219,15 +211,13 @@ export const uploadFileInChunks = async (file, options) => {
   ) {
     throw new RangeError('A non-empty file with a safe integer size is required')
   }
-  let capabilities = {}
-  if (typeof getCapabilities === 'function') {
-    try {
-      capabilities = extractCapabilities(await getCapabilities())
-    } catch (error) {
-      const actionable = formatActionableApiError(error, translateApiMessage, t)
-      message.error(actionable.displayMessage || t('api.networkError'))
-      throw error
-    }
+  let capabilities
+  try {
+    capabilities = extractCapabilities(await api.getUploadCapabilities())
+  } catch (error) {
+    const actionable = formatActionableApiError(error, translateApiMessage, t)
+    message.error(actionable.displayMessage || t('api.networkError'))
+    throw error
   }
   if (capabilities.maxTotalSize && totalSize > capabilities.maxTotalSize) {
     throwVisiblePreflightError(makePreflightError(
@@ -266,9 +256,6 @@ export const uploadFileInChunks = async (file, options) => {
       'USE_LARGER_CHUNKS_OR_CHANGE_POLICY'
     ))
   }
-  if (typeof onStateChange === 'function') {
-    onStateChange({ state: 'uploading', capabilities, totalSize, totalChunks })
-  }
   let uploadId = ''
   let lastResponse
   let resumed = false
@@ -291,14 +278,14 @@ export const uploadFileInChunks = async (file, options) => {
       if (uploadId) formData.append('uploadId', uploadId)
 
       try {
-        lastResponse = await uploadChunk(formData)
+        lastResponse = await api.uploadAtomicModelTemp(formData)
       } catch (error) {
         // The server records each chunk before acknowledging it. One retry with
         // the same alias/upload ID is safe whether the first attempt arrived or
         // its response was lost.
         const normalized = normalizeApiError(error)
         if (normalized.code || (normalized.status && normalized.status < 500)) throw error
-        lastResponse = await uploadChunk(formData)
+        lastResponse = await api.uploadAtomicModelTemp(formData)
       }
       const responseUploadId = extractUploadId(lastResponse)
       if (!responseUploadId) {
@@ -325,25 +312,7 @@ export const uploadFileInChunks = async (file, options) => {
 
       if (nextChunkIndex > chunkIndex + 1) {
         resumed = true
-        if (typeof onResume === 'function') {
-          onResume({
-            uploadId,
-            nextChunkIndex,
-            totalChunks,
-            persistentAcrossRestart: capabilities.persistentAcrossRestart
-          })
-        } else {
-          message.info(t('common.uploadResumed'))
-        }
-        if (typeof onStateChange === 'function') {
-          onStateChange({
-            state: 'resumed',
-            uploadId,
-            nextChunkIndex,
-            totalChunks,
-            capabilities
-          })
-        }
+        message.info(t('common.uploadResumed'))
       }
       const uploadedBytes = Math.min(totalSize, nextChunkIndex * effectiveChunkSize)
       if (typeof onProgress === 'function') {
@@ -364,20 +333,10 @@ export const uploadFileInChunks = async (file, options) => {
     const canResume =
       capabilities.resumable &&
       (normalized.retryable || !normalized.code || (normalized.status || 0) >= 500)
-    if (typeof onStateChange === 'function') {
-      onStateChange({
-        state: 'failed',
-        error,
-        uploadId,
-        canResume,
-        persistentAcrossRestart: capabilities.persistentAcrossRestart
-      })
-    } else {
-      const actionable = formatActionableApiError(error, translateApiMessage, t)
-      message.error(actionable.displayMessage || t('api.requestFailed'))
-      if (canResume) {
-        message.warning(t('common.uploadInterruptedResumable'))
-      }
+    const actionable = formatActionableApiError(error, translateApiMessage, t)
+    message.error(actionable.displayMessage || t('api.requestFailed'))
+    if (canResume) {
+      message.warning(t('common.uploadInterruptedResumable'))
     }
     try {
       error.uploadCanResume = canResume
@@ -385,9 +344,9 @@ export const uploadFileInChunks = async (file, options) => {
     } catch (_) {
       // Some host errors are immutable; the visible resume hint was already shown.
     }
-    if (!canResume && uploadId && typeof cancelUpload === 'function') {
+    if (!canResume && uploadId) {
       try {
-        await cancelUpload({ uploadId })
+        await api.cancelAtomicModelUpload({ uploadId })
         clearResumeIdentity(storageKey)
       } catch (_) {
         // Preserve the original upload failure. Server-side TTL cleanup remains
@@ -397,9 +356,6 @@ export const uploadFileInChunks = async (file, options) => {
     throw error
   }
 
-  if (typeof onStateChange === 'function') {
-    onStateChange({ state: 'completed', uploadId, totalSize, totalChunks })
-  }
   // A completed upload no longer needs its browser-side resume alias. The
   // canonical uploadId returned below remains valid for the business request.
   clearResumeIdentity(storageKey)
