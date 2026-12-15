@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import vm from 'node:vm'
 import * as vue from 'vue'
 import { parse, compileScript } from '@vue/compiler-sfc'
+import { mountComponent } from './helpers/mount_behavior_component.mjs'
 import * as access from '../src/views/gam/taskManager/components/onvifAccess.js'
 
 const filename = new URL('../src/views/gam/taskManager/components/OnvifDialog.vue', import.meta.url)
@@ -162,11 +163,56 @@ test('missing credentials do not block other rows; closing clears secrets', asyn
   d.stop()
 })
 
-test('automatic template has masked row credentials but no manual form, profile or result columns', () => {
-  assert.match(descriptor.template.content, /<el-form v-if="mode === 'manual'"/)
-  assert.match(descriptor.template.content, /v-model\.trim="row.credentials.username"/)
-  assert.match(descriptor.template.content, /v-model="row.credentials.password"[^>]*type="password"/)
-  assert.doesNotMatch(descriptor.template.content, /t\('onvif\.(autoProfile|status)'\)/)
+test('automatic discovery replaces the manual form with masked row credentials', async t => {
+  const view = await mountComponent('views/gam/taskManager/components/OnvifDialog.vue', {
+    mocks: {
+      '@/utils/request': { request: async () => ({ resData: { success: true, rows: [{ endpoint: '192.0.2.10' }] } }) }
+    },
+    // Render the scoped column slots with the row produced by discovery.
+    wrap: component => ({
+      ...component,
+      components: {
+        ElTable: {
+          setup(_, { attrs, slots }) {
+            vue.provide('row', attrs.data[0])
+            return () => vue.h('el-table', slots.default())
+          }
+        },
+        ElTableColumn: (attrs, { slots }) =>
+          vue.h('el-table-column', attrs, slots.default?.({ row: vue.inject('row') }))
+      }
+    })
+  })
+  t.after(view.unmount)
+  await view.instance.open()
+  await view.settle()
+  const manualPassword = () => view.all(n => n.type === 'el-form-item' && n.props.label === 'onvif.password')
+  assert.equal(manualPassword().length, 1)
+  const [tabs] = view.all(n => n.type === 'el-tabs')
+  tabs.props['onUpdate:modelValue']('auto')
+  await view.settle()
+  assert.equal(manualPassword().length, 0)
+  const [discover] = view.all(n => n.type === 'el-button' && n.children.some(c => c.text === 'onvif.discover'))
+  await discover.props.onClick()
+  await view.settle()
+  const [table] = view.all(n => n.type === 'el-table')
+  const columns = view.all(n => n.type === 'el-table-column', table)
+  assert.ok(!columns.some(n => ['onvif.autoProfile', 'onvif.status'].includes(n.props.label)))
+  const input = label => {
+    const column = columns.find(n => n.props.label === label)
+    assert.ok(column, `Missing discovery column: ${label}`)
+    const [field] = view.all(n => n.type === 'el-input', column)
+    assert.ok(field, `Missing input for ${label}`)
+    return field
+  }
+  const username = input('onvif.username')
+  const password = input('onvif.password')
+  assert.equal(password.props.type, 'password')
+  username.props.activate('  operator  ')
+  password.props.activate('fixture-password')
+  const [row] = table.props.data
+  assert.equal(row.credentials.username, 'operator')
+  assert.equal(row.credentials.password, 'fixture-password')
 })
 test('editing preserves stored password and original channel identity', async () => {
   const d = await dialog(config => config.url.endsWith('OnvifGet')
