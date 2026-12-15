@@ -42,14 +42,6 @@ const parseExplicitBoolean = (value) => {
 export const getExplicitChannelEditable = (param) =>
   parseExplicitBoolean(param?.channelEditable)
 
-export const isForcedChannelParam = (param) => {
-  if (!param) return false
-  return (
-    FORCED_CHANNEL_PARAM_KEYS.has(param.key) ||
-    FORCED_CHANNEL_PARAM_TYPES.has(param.type)
-  )
-}
-
 export const isChannelParamRenderableAtDepth = (param, depth) => {
   if (!param || depth < 0 || depth > 1) return false
   if (FORCED_CHANNEL_PARAM_KEYS.has(param.key)) return true

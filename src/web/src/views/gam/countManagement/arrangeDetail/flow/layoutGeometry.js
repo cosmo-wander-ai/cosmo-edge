@@ -4,7 +4,6 @@ export const FLOW_NODE_SIZE = Object.freeze({ width: 136, height: 108 })
 export const FLOW_TERMINAL_SIZE = Object.freeze({ width: 104, height: 44 })
 export const DETAIL_PANEL_SIZE = Object.freeze({ width: 360, height: 350 })
 export const ALARM_DETAIL_PANEL_SIZE = Object.freeze({ width: 760, height: 430 })
-export const DETAIL_PANEL_GAP = 12
 
 // Six action columns and two narrower terminals form the reference row.
 // Shorter and branched workflows use the same card size; long rows can pan.
@@ -112,28 +111,3 @@ export const getDetailPanelSize = (actionId, viewport) => {
     height: Math.min(size.height, Math.max(1, viewport.height - 16), Math.max(120, viewport.height - 160))
   }
 }
-
-export const getDetailPanelAnchor = (
-  node,
-  dimensions = FLOW_NODE_SIZE,
-  panelSize = DETAIL_PANEL_SIZE
-) => ({
-  x: node.position.x + dimensions.width / 2 - panelSize.width / 2,
-  y: node.position.y + dimensions.height + DETAIL_PANEL_GAP
-})
-
-// The anchor is in canvas coordinates, but the detached panel does not scale.
-export const getDetailPanelCanvasBounds = (anchor, panelSize, zoom) => {
-  const minX = anchor.x + panelSize.width / 2 - panelSize.width / zoom / 2
-  return {
-    minX,
-    minY: anchor.y,
-    maxX: minX + panelSize.width / zoom,
-    maxY: anchor.y + panelSize.height / zoom
-  }
-}
-
-export const getDetailPanelScreenPosition = (anchor, viewport, panelSize) => ({
-  x: anchor.x * viewport.zoom + viewport.x - panelSize.width * (1 - viewport.zoom) / 2,
-  y: anchor.y * viewport.zoom + viewport.y
-})

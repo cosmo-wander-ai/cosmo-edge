@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict'
 import dagre from 'dagre'
 import {
-  DETAIL_PANEL_GAP,
   DETAIL_PANEL_SIZE,
   ALARM_DETAIL_PANEL_SIZE,
   FLOW_NODE_SIZE,
   FLOW_TERMINAL_SIZE,
-  getDetailPanelAnchor,
-  getDetailPanelCanvasBounds,
-  getDetailPanelScreenPosition,
   getDetailPanelSize,
   getFlowLayoutSpacing,
   getSceneFlowLayout,
@@ -168,23 +164,6 @@ assert.equal(getFlowFitZoom(getFlowBounds([]), { width: 1040, height: 510 }), 1,
   'an empty canvas does not produce NaN or infinite viewport transforms')
 
 const node = { position: { x: 500, y: 200 } }
-const panel = getDetailPanelAnchor(node)
-assert.equal(panel.x, 500 + FLOW_NODE_SIZE.width / 2 - DETAIL_PANEL_SIZE.width / 2)
-assert.equal(panel.y, 200 + FLOW_NODE_SIZE.height + DETAIL_PANEL_GAP)
-
-const alarmPanelSize = getDetailPanelSize('LA_AlarmData_Code')
-assert.deepEqual(alarmPanelSize, ALARM_DETAIL_PANEL_SIZE)
-const alarmPanel = getDetailPanelAnchor(node, FLOW_NODE_SIZE, alarmPanelSize)
-assert.equal(alarmPanel.x, 500 + FLOW_NODE_SIZE.width / 2 - alarmPanelSize.width / 2)
-for (const selected of [linear[1], linear.at(-2), ...siblings]) {
-  for (const size of [DETAIL_PANEL_SIZE, ALARM_DETAIL_PANEL_SIZE]) {
-    const anchor = getDetailPanelAnchor(selected, getFlowNodeDimensions(selected), size)
-    assert.equal(anchor.x + size.width / 2, selected.position.x + selected.width / 2,
-      'normal and alarm panels center on the selected business node')
-    assert.ok(anchor.y >= selected.position.y + selected.height + DETAIL_PANEL_GAP,
-      'panel anchors stay below their selected cards')
-  }
-}
 assert.deepEqual(getFlowBounds([{ ...start, position: { x: 0, y: 0 } }]), {
   minX: 0, minY: 0, maxX: FLOW_TERMINAL_SIZE.width, maxY: FLOW_TERMINAL_SIZE.height
 }, 'terminal bounds use their actual compact height')
@@ -196,45 +175,15 @@ assert.deepEqual(getFlowBounds([node], () => ({ width: 20, height: 30 }), {
   minX: 0, minY: 0, maxX: 1000, maxY: 800
 }), { minX: 0, minY: 0, maxX: 1000, maxY: 800 })
 
-// Fixed-size floating panels remain centered and included in canvas bounds at
-// every zoom. Screen-space dimensions must not shrink with the graph.
-for (const zoom of [0.4, 0.75, 1, 1.5]) {
-  for (const size of [DETAIL_PANEL_SIZE, ALARM_DETAIL_PANEL_SIZE]) {
-    const anchor = getDetailPanelAnchor(node, FLOW_NODE_SIZE, size)
-    const viewport = { x: 60, y: 40, zoom }
-    const screen = getDetailPanelScreenPosition(anchor, viewport, size)
-    const bounds = getDetailPanelCanvasBounds(anchor, size, zoom)
-    assert.ok(Math.abs((bounds.maxX - bounds.minX) * zoom - size.width) < 0.001)
-    assert.ok(Math.abs((bounds.maxY - bounds.minY) * zoom - size.height) < 0.001)
-    assert.ok(Math.abs(screen.x + size.width / 2 - ((node.position.x + FLOW_NODE_SIZE.width / 2) * zoom + viewport.x)) < 0.001)
-    assert.ok(screen.y > (node.position.y + FLOW_NODE_SIZE.height) * zoom + viewport.y)
-  }
-}
-
-// A short canvas must leave room for the selected node as well as the detached
-// scrolling panel. These are the two browser fixtures that previously clipped
-// the graph when a 430px alarm panel was centered into a smaller canvas.
+// NodeDetailPanel falls back to these sizes when no floating size is provided.
+assert.deepEqual(getDetailPanelSize('BA_00001'), DETAIL_PANEL_SIZE)
+assert.deepEqual(getDetailPanelSize('LA_AlarmData_Code'), ALARM_DETAIL_PANEL_SIZE)
 for (const viewport of [{ width: 1040, height: 510 }, { width: 820, height: 420 }]) {
   for (const actionId of ['LA_AlarmData_Code', 'EVT_00001', 'BA_00001']) {
     const size = getDetailPanelSize(actionId, viewport)
     assert.ok(size.width + 64 <= viewport.width - 8, 'left toolbar and right edge both retain space')
     assert.ok(size.height <= viewport.height - 160, 'panel reserves a visible graph row')
     assert.ok(size.height >= 120, 'panel retains room for a header and scrolling controls')
-    const selected = { type: 'customForm', position: { x: 300, y: 0 } }
-    const anchor = getDetailPanelAnchor(selected, FLOW_NODE_SIZE, size)
-    const zoom = 0.75
-    const bounds = getFlowBounds([selected], getFlowNodeDimensions, getDetailPanelCanvasBounds(anchor, size, zoom))
-    const transform = {
-      x: viewport.width / 2 - (bounds.minX + bounds.maxX) / 2 * zoom,
-      y: viewport.height / 2 - (bounds.minY + bounds.maxY) / 2 * zoom,
-      zoom
-    }
-    const screen = getDetailPanelScreenPosition(anchor, transform, size)
-    const nodeBottom = (selected.position.y + FLOW_NODE_SIZE.height) * zoom + transform.y
-    assert.ok(transform.y >= 8, 'selected node stays inside the canvas')
-    assert.ok(screen.y >= nodeBottom + DETAIL_PANEL_GAP * zoom - 0.01, 'panel does not cover the selected node')
-    assert.ok(screen.x >= 8 && screen.x + size.width <= viewport.width - 8)
-    assert.ok(screen.y + size.height <= viewport.height - 8, 'last panel controls remain within the canvas')
   }
 }
 for (const viewport of [{ width: 240, height: 180 }, { width: 12, height: 12 }]) {

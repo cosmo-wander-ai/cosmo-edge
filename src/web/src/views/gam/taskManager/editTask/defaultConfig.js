@@ -61,11 +61,6 @@ export const getDefaultPointsRatio = function (width, height, type, isFullScreen
   return pointsRatio
 }
 
-export const getAssociatedAreaPoints = function (points) {
-
-}
-
-
 function pointsToRatio(point, width, height) {
   return {
     xRatio: (point.x / width).toFixed(6),

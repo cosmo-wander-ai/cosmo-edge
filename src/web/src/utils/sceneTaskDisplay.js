@@ -43,7 +43,3 @@ export function summarizeTaskChannels(data) {
   }))
   return { available: true, complete, byAlgorithm }
 }
-
-export function taskCategoryIcon(category) {
-  return ({ 1: 'person', 2: 'target', 3: 'target', 8: 'count', 9: 'count', 10: 'vehicle', 11: 'count' })[String(category)] || 'default'
-}
