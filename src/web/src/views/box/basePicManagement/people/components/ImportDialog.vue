@@ -178,12 +178,7 @@ async function httpRequest(event) {
   isShowDialog.value = true
   let stagedUpload
   try {
-    stagedUpload = await uploadFileInChunks(file, {
-      purpose: UploadPurpose.FACE_IMPORT,
-      uploadChunk: formData => proxy.$API.uploadAtomicModelTemp(formData),
-      cancelUpload: data => proxy.$API.cancelAtomicModelUpload(data),
-      getCapabilities: () => proxy.$API.getUploadCapabilities()
-    })
+    stagedUpload = await uploadFileInChunks(file, { api: proxy.$API, purpose: UploadPurpose.FACE_IMPORT })
     if (!stagedUpload.uploadId) throw new Error(t('validate.missingUploadId'))
     await proxy.$API.boxImportFile({
       importType: 2,

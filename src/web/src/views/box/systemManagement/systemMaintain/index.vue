@@ -114,12 +114,7 @@ const handleCertificateChange = async file => {
     return
   }
   try {
-    const staged = await uploadFileInChunks(rawFile, {
-      purpose: UploadPurpose.MODEL_AUTHORIZATION_CERTIFICATE,
-      uploadChunk: formData => $API.uploadAtomicModelTemp(formData),
-      cancelUpload: data => $API.cancelAtomicModelUpload(data),
-      getCapabilities: () => $API.getUploadCapabilities()
-    })
+    const staged = await uploadFileInChunks(rawFile, { api: $API, purpose: UploadPurpose.MODEL_AUTHORIZATION_CERTIFICATE })
     await $API.installModelAuthorization({ uploadId: staged.uploadId })
     ElMessage.success(t('systemManage.authorizationInstalled'))
     await refreshAuthorization()
@@ -298,10 +293,8 @@ const handleUpgrade = async () => {
   let upgradeRequestStarted = false
   try {
     stagedUpload = await uploadFileInChunks(uploadFile.value, {
+      api: $API,
       purpose: UploadPurpose.UPGRADE,
-      uploadChunk: formData => $API.uploadAtomicModelTemp(formData),
-      cancelUpload: data => $API.cancelAtomicModelUpload(data),
-      getCapabilities: () => $API.getUploadCapabilities(),
       onProgress: ({ percent }) => {
         loading.setText(t('systemManage.fileTransferringProgress', { percent }))
       }

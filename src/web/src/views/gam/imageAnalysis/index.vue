@@ -546,12 +546,7 @@ const startPairAnalysis = async () => {
     if (!await ensureTaskCreated()) return
     for (let index = 0; index < 2; index++) {
       side = index ? 'B' : 'A'
-      uploads.push(await uploadFileInChunks(pairFiles.value[index].raw, {
-        purpose: UploadPurpose.IMAGE,
-        uploadChunk: formData => $API.uploadAtomicModelTemp(formData),
-        cancelUpload: data => $API.cancelAtomicModelUpload(data),
-        getCapabilities: () => $API.getUploadCapabilities()
-      }))
+      uploads.push(await uploadFileInChunks(pairFiles.value[index].raw, { api: $API, purpose: UploadPurpose.IMAGE }))
       if (stopped) return
     }
     side = 'both'
@@ -602,12 +597,7 @@ const startAnalysis = async () => {
     uploadedFiles.value[i].analyzing = true
     let stagedUpload
     try {
-      stagedUpload = await uploadFileInChunks(uploadedFiles.value[i].raw, {
-        purpose: UploadPurpose.IMAGE,
-        uploadChunk: formData => $API.uploadAtomicModelTemp(formData),
-        cancelUpload: data => $API.cancelAtomicModelUpload(data),
-        getCapabilities: () => $API.getUploadCapabilities()
-      })
+      stagedUpload = await uploadFileInChunks(uploadedFiles.value[i].raw, { api: $API, purpose: UploadPurpose.IMAGE })
       const params = {
         algorithmCode: selectedAlgorithm.value,
         taskId: taskId.value,

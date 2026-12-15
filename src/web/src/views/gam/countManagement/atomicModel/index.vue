@@ -1106,12 +1106,7 @@ const handleVisionFileRemove = (file, fileList) => {
 }
 
 const uploadSingleFile = async (file, purpose = UploadPurpose.MODEL_COMPONENT) => {
-  const result = await uploadFileInChunks(file, {
-    purpose,
-    uploadChunk: formData => proxy.$API.uploadAtomicModelTemp(formData),
-    cancelUpload: data => proxy.$API.cancelAtomicModelUpload(data),
-    getCapabilities: () => proxy.$API.getUploadCapabilities()
-  })
+  const result = await uploadFileInChunks(file, { api: proxy.$API, purpose })
   if (!result.uploadId) {
     throw new Error(t('validate.missingUploadId'))
   }
