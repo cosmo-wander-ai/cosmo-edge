@@ -100,28 +100,42 @@ test('a business rejection cancels the staged upload without retrying', async ()
   assert.equal(run.storage.size, 0)
 })
 
-for (const uncertain of [false, true]) {
-  test(uncertain ? 'lost upgrade response keeps polling without cancellation' : 'rejected upgrade cancels without polling', async t => {
-    const cancelled = [], status = [], upgrades = []
-    let poll, probes = 0
+for (const outcome of ['rejected', 'uncertain', 'accepted']) {
+  test(`upgrade polling preserves the request outcome: ${outcome}`, async t => {
+    const cancelled = [], status = [], upgrades = [], warnings = []
+    let poll, probeError, pending, probes = 0, now = 0, closed = 0
     const page = await mountComponent('views/box/systemManagement/systemMaintain/index.vue', {
       mocks: {
         './components/RunningDetail.vue': { default: { render: () => null } },
         'element-plus': {
-          ElMessage: { error() {} }, ElMessageBox: { confirm: async () => {} },
-          ElLoading: { service: () => ({ setText: text => status.push(text), close() {} }) }
+          ElMessage: { error() {}, warning: text => warnings.push(text) }, ElMessageBox: { confirm: async () => {} },
+          ElLoading: { service: () => ({ setText: text => status.push(text), close() { closed++ } }) }
         }
       },
-      globals: { FormData, setTimeout(fn) { poll = fn; return 1 }, clearTimeout() { poll = null } },
+      globals: {
+        FormData, Date: class extends Date { static now() { return now } },
+        sessionStorage: {
+          getItem: () => pending,
+          setItem(key, value) { pending = value },
+          removeItem() { pending = null }
+        },
+        setTimeout(fn) { poll = fn; return 1 }, clearTimeout() { poll = null }
+      },
       api: {
         queryModelAuthorization: async () => ({}),
         boxCheckUpgradeSpace: async () => ({ resData: { sufficient: true } }),
-        boxCheckDeviceStatus: async () => { probes++; return { resData: { bootId: 'original' } } },
+        boxCheckDeviceStatus: async () => {
+          probes++
+          if (probeError) throw probeError
+          return { resData: { bootId: 'original' } }
+        },
         getUploadCapabilities: async () => ({}),
         uploadAtomicModelTemp: async data => { assert.equal(data.get('purpose'), 'upgrade'); return ack(1, true) },
         boxSystemUpgrade: async ({ uploadId }) => {
           upgrades.push(uploadId)
-          throw uncertain ? new Error('offline') : rejection()
+          if (outcome === 'uncertain') throw new Error('offline')
+          if (outcome === 'rejected') throw rejection()
+          return { resCode: 1 }
         },
         cancelAtomicModelUpload: async ({ uploadId }) => cancelled.push(uploadId)
       }
@@ -129,15 +143,50 @@ for (const uncertain of [false, true]) {
     t.after(page.unmount)
     const upload = page.all(n => n.type === 'el-upload' && n.props.accept === '.tar.gz')[0]
     upload.props['on-change']({ raw: new File(['sample'], 'cosmo-V1.0.0-0123456789abcdef0123456789abcdef.tar.gz') })
-    await page.all(n => n.type === 'el-button' && n.children.some(c => c.text === 'systemManage.upgrade'))[0].props.onClick()
+    const upgrade = () => page.all(n => n.type === 'el-button' && n.children.some(c => c.text === 'systemManage.upgrade'))[0]
+    await upgrade().props.onClick()
     assert.deepEqual(upgrades, ['session'])
     assert.ok(status.includes('systemManage.fileTransferringProgress'))
-    assert.deepEqual(cancelled, uncertain ? [] : ['session'])
-    assert.equal(Boolean(poll), uncertain)
-    if (uncertain) {
-      assert.ok(status.includes('systemManage.upgradeOutcomeUncertain'))
-      await poll()
+    if (outcome === 'rejected') {
+      assert.deepEqual(cancelled, ['session'])
+      assert.equal(probes, 1)
+      assert.equal(closed, 1)
+      assert.ok(!poll)
+      return
     }
-    assert.equal(probes, uncertain ? 2 : 1)
+    const accepted = outcome === 'accepted'
+    assert.equal(status.at(-1), accepted ? 'systemManage.upgradeInProgress' : 'systemManage.upgradeOutcomeUncertain')
+    for (const code of [200, 401, 503, 200]) {
+      probeError = code === 200 ? null : { status: code }
+      await poll()
+      const confirmedStatus = code === 503 ? 'systemManage.deviceRestarting' : 'systemManage.waitingForDeviceRestart'
+      assert.equal(status.at(-1), accepted ? confirmedStatus : 'systemManage.upgradeOutcomeUncertain')
+    }
+    now = 29999
+    await poll()
+    assert.equal(closed, 0)
+    now = 30000
+    await poll()
+    await page.settle()
+    assert.equal(closed, accepted ? 0 : 1)
+    assert.equal(Boolean(pending), !accepted)
+    if (!accepted) {
+      assert.equal(upgrade().props.disabled, true)
+      assert.ok(page.all(n => n.text === 'systemManage.upgradeBackgroundCheck').length)
+      await upgrade().props.onClick()
+      assert.deepEqual(upgrades, ['session'])
+      await poll()
+      assert.equal(closed, 1)
+    }
+    now = 15 * 60 * 1000
+    await poll()
+    await page.settle()
+    assert.equal(probes, accepted ? 7 : 8)
+    assert.equal(closed, 1)
+    assert.ok(!upgrade().props.disabled)
+    assert.ok(!pending)
+    assert.ok(!poll)
+    assert.deepEqual(warnings, [accepted ? 'systemManage.upgradeRecoveryTimeout' : 'systemManage.upgradeUnconfirmedTimeout'])
+    assert.deepEqual(cancelled, [])
   })
 }

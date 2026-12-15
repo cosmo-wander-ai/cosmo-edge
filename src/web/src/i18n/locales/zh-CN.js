@@ -1784,6 +1784,8 @@ export default {
     deviceRestarting: '设备已离线，正在安装并等待服务恢复',
     upgradeComplete: '设备已恢复，升级流程已完成，请重新登录确认版本',
     upgradeOutcomeUncertain: '升级请求连接已中断，正在确认设备状态',
+    upgradeBackgroundCheck: '尚未确认升级结果，正在后台检查设备状态。你可以继续使用其他功能，确认期间无法再次升级。',
+    upgradeUnconfirmedTimeout: '15 分钟内未能确认升级结果。请保持设备供电，检查设备版本和系统日志。',
     upgradeRecoveryTimeout: '设备尚未在15分钟内恢复。升级可能仍在进行，请保持供电并检查设备网络或systemd日志。',
     deviceStatusUnavailable: '无法读取设备状态，请确认服务正常后重试',
     upgradeFailed: '升级包校验或升级启动失败',

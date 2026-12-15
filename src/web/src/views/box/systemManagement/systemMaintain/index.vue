@@ -12,8 +12,9 @@
               <el-upload ref="upload" class="upload-btn" action="#" :auto-upload="false" :show-file-list="false" :before-upload="beforeUpload" :on-change="handleFileChange" accept=".tar.gz">
                 <el-button size="small">{{ t('systemManage.browse') }}</el-button>
               </el-upload>
-              <el-button size="small" type="primary" @click="handleUpgrade" class="ui-secondary-button">{{ t('systemManage.upgrade') }}</el-button>
+              <el-button size="small" type="primary" :disabled="checkingInBackground" @click="handleUpgrade" class="ui-secondary-button">{{ t('systemManage.upgrade') }}</el-button>
             </div>
+            <p v-if="checkingInBackground" role="status" class="upgrade-status">{{ t('systemManage.upgradeBackgroundCheck') }}</p>
 
             <div class="tips">
               <p class="tip-item">{{ t('systemManage.upgradeTip1') }}</p>
@@ -57,8 +58,25 @@
   </div>
 </template>
 
+<script>
+import { ref } from 'vue'
+
+// Keep one pending check across visits to the maintenance page.
+const checkingInBackground = ref(false)
+const pendingCheckKey = 'cosmo.pendingUpgradeCheck'
+
+function savePendingCheck(check) {
+  try {
+    if (check) sessionStorage.setItem(pendingCheckKey, JSON.stringify(check))
+    else sessionStorage.removeItem(pendingCheckKey)
+  } catch {
+    // Polling still works in this page when browser storage is unavailable.
+  }
+}
+</script>
+
 <script setup>
-import { ref, watch, onBeforeUnmount, onMounted, getCurrentInstance } from 'vue'
+import { watch, onBeforeUnmount, onMounted, getCurrentInstance } from 'vue'
 import { ElMessage, ElMessageBox, ElLoading } from 'element-plus'
 import RunningDetail from './components/RunningDetail.vue'
 import { t } from '@/i18n'
@@ -78,6 +96,7 @@ const fileName = ref('')
 const upload = ref(null)
 const checkTimer = ref(null)
 const upgradeStatusPollIntervalMs = 5000
+const foregroundCheckMs = 30000
 const upgradeRecoveryTimeoutMs = 15 * 60 * 1000
 let upgradeLoading = null
 const authorization = ref({ supported: false, authorized: false, state: 'unsupported' })
@@ -153,9 +172,10 @@ const closeUpgradeLoading = () => {
   }
 }
 
-const finishUpgradeRecovery = async (loading) => {
+const finishUpgradeRecovery = async () => {
   clearCheckTimer()
-  loading.setText(t('systemManage.upgradeComplete'))
+  if (upgradeLoading) upgradeLoading.setText(t('systemManage.upgradeComplete'))
+  else ElMessage.success(t('systemManage.upgradeComplete'))
   await delay(1000)
   closeUpgradeLoading()
   // Element Plus removes the full-screen mask after its leave transition.
@@ -164,6 +184,7 @@ const finishUpgradeRecovery = async (loading) => {
   await delay(400)
   localStorage.removeItem('token')
   localStorage.removeItem('mtk')
+  savePendingCheck(null)
   // A hash-only navigation keeps the old document and its module graph alive.
   // Changing the query forces a fresh index.html request after the upgrade.
   window.location.replace(`/?upgrade=${Date.now()}#/boxLogin`)
@@ -212,6 +233,7 @@ const handleFileChange = (file) => {
 }
 
 const handleUpgrade = async () => {
+  if (checkingInBackground.value || upgradeLoading) return
   if (!uploadFile.value) {
     ElMessage.warning(t('systemManage.selectUpgradeFile'))
     return
@@ -308,14 +330,14 @@ const handleUpgrade = async () => {
       uploadId: stagedUpload.uploadId
     })
     loading.setText(t('systemManage.upgradeInProgress'))
-    checkDeviceStatus(loading, baselineBootId)
+    checkDeviceStatus({ baselineBootId, accepted: true })
   } catch (error) {
     const structuredResponse =
       error?.resCode !== undefined ||
       error?.response?.data?.resCode !== undefined
     if (upgradeRequestStarted && !structuredResponse) {
       loading.setText(t('systemManage.upgradeOutcomeUncertain'))
-      checkDeviceStatus(loading, baselineBootId)
+      checkDeviceStatus({ baselineBootId, accepted: false })
       return
     }
     if (stagedUpload?.uploadId) {
@@ -334,18 +356,24 @@ const handleUpgrade = async () => {
   }
 }
 
-const checkDeviceStatus = (loading, baselineBootId) => {
-  const startedAt = Date.now()
+const checkDeviceStatus = ({ baselineBootId, accepted, startedAt = Date.now() }) => {
   let observedUnavailable = false
+  let onlineSince = startedAt
+  if (!accepted) savePendingCheck({ baselineBootId, startedAt })
 
   const poll = async () => {
     if (Date.now() - startedAt >= upgradeRecoveryTimeoutMs) {
       clearCheckTimer()
       closeUpgradeLoading()
-      ElMessage.warning(t('systemManage.upgradeRecoveryTimeout'))
+      checkingInBackground.value = false
+      savePendingCheck(null)
+      ElMessage.warning(accepted
+        ? t('systemManage.upgradeRecoveryTimeout')
+        : t('systemManage.upgradeUnconfirmedTimeout'))
       return
     }
 
+    let serviceUnavailable = false
     try {
       const response = await $API.boxCheckDeviceStatus({})
       const currentBootId = String(extractDeviceStatus(response).bootId || '')
@@ -353,11 +381,15 @@ const checkDeviceStatus = (loading, baselineBootId) => {
         (currentBootId && currentBootId !== baselineBootId) ||
         (!currentBootId && observedUnavailable)
       if (rebootConfirmed) {
-        await finishUpgradeRecovery(loading)
+        await finishUpgradeRecovery()
         return
       }
-      loading.setText(t('systemManage.waitingForDeviceRestart'))
+      if (!accepted && !checkingInBackground.value && Date.now() - onlineSince >= foregroundCheckMs) {
+        checkingInBackground.value = true
+        closeUpgradeLoading()
+      }
     } catch (error) {
+      onlineSince = Date.now()
       const normalized = normalizeApiError(error)
       const authenticationBoundary =
         Number(normalized.status) === 401 ||
@@ -365,30 +397,45 @@ const checkDeviceStatus = (loading, baselineBootId) => {
       const recoveredAtLoginBoundary =
         observedUnavailable && authenticationBoundary
       if (recoveredAtLoginBoundary) {
-        await finishUpgradeRecovery(loading)
+        await finishUpgradeRecovery()
         return
       }
       const status = Number(normalized.status)
-      const serviceUnavailable =
+      serviceUnavailable =
         (!normalized.status && !normalized.code) ||
         status === 502 ||
         status === 503 ||
         status === 504
-      if (serviceUnavailable) {
-        observedUnavailable = true
-        loading.setText(t('systemManage.deviceRestarting'))
-      } else {
-        // In particular, do not treat an authentication response by itself as
-        // proof of reboot. It is recovery evidence only after an actual
-        // network/service outage has been observed.
-        loading.setText(t('systemManage.waitingForDeviceRestart'))
-      }
+      if (serviceUnavailable) observedUnavailable = true
     }
-    checkTimer.value = setTimeout(poll, upgradeStatusPollIntervalMs)
+    // A status probe cannot confirm that the upgrade request was accepted.
+    if (accepted) {
+      upgradeLoading?.setText(serviceUnavailable
+        ? t('systemManage.deviceRestarting')
+        : t('systemManage.waitingForDeviceRestart'))
+    }
+    const untilBackground = onlineSince + foregroundCheckMs - Date.now()
+    const nextDelay = !accepted && !checkingInBackground.value && untilBackground > 0
+      ? Math.min(upgradeStatusPollIntervalMs, untilBackground)
+      : upgradeStatusPollIntervalMs
+    checkTimer.value = setTimeout(poll, nextDelay)
   }
 
   checkTimer.value = setTimeout(poll, 1000)
 }
+
+onMounted(() => {
+  if (checkingInBackground.value) return
+  let pending
+  try {
+    pending = JSON.parse(sessionStorage.getItem(pendingCheckKey) || 'null')
+  } catch {
+    return
+  }
+  if (!Number.isFinite(pending?.startedAt) || typeof pending.baselineBootId !== 'string') return
+  checkingInBackground.value = true
+  checkDeviceStatus({ ...pending, accepted: false })
+})
 
 const handleClickInput = () => {
   upload.value.$el.querySelector('input').click()
@@ -445,6 +492,7 @@ const downloadFile = async (resData) => {
 }
 
 onBeforeUnmount(() => {
+  if (checkingInBackground.value) return
   clearCheckTimer()
   closeUpgradeLoading()
 })
