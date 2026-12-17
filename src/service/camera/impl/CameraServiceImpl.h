@@ -169,8 +169,6 @@ private:
     // ---- Config persistence ----
     void LoadConfig();
     bool SaveConfig();
-    util::ErrorEnum SetTaskEnabled(const std::string& cameraId, const std::string& algorithmId, bool enable,
-                                   bool respectSchedule);
 
     // ---- Camera lookup ----
     std::string GetVideoFileName(const std::string& id, const std::string& url);
@@ -203,6 +201,7 @@ private:
                              const MsgTaskConfig& params, const std::string& scheduleId, bool enable);
     util::ErrorEnum MakeCameraTask(const CameraEntityPtr& camera, CameraTaskPtr task);
     util::ErrorEnum CheckTaskStartResource() const;
+    bool PauseOutsideSchedule(const CameraEntityPtr& camera, const CameraTaskPtr& task);
     void PrepareCameraTaskOverview(const CameraEntityPtr& camera, CameraTaskPtr task);
     void SwitchCameraTask(const CameraEntityPtr& camera, CameraTaskPtr task);
     void SwitchCameraTaskAsync(CameraEntityPtr camera, CameraTaskPtr task);

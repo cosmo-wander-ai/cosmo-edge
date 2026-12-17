@@ -61,6 +61,7 @@ struct CameraTaskMngDependencies {
         expectations.push_back(
             NAMED_ALLOW_CALL(taskSvc, GetTaskStatus(_, _)).RETURN(std::vector<cosmo::TaskStatus>{}));
         expectations.push_back(NAMED_ALLOW_CALL(scheduleSvc, GetDefaultId()).RETURN("default_sched"));
+        expectations.push_back(NAMED_ALLOW_CALL(scheduleSvc, InRunTime(_)).RETURN(true));
         expectations.push_back(NAMED_ALLOW_CALL(configReadSvc, GetResourceLimit()).RETURN(false));
     }
 };
@@ -822,18 +823,76 @@ TEST_CASE("CameraServiceImpl preparation refuses to mutate an enabled task",
     REQUIRE(fx.svc.GetTasks(fx.cameraId)[0].enable);
 }
 
-TEST_CASE("CameraServiceImpl managed activation waits outside the schedule window",
-          "[CameraServiceImpl][management]") {
+TEST_CASE("CameraServiceImpl activation waits outside the schedule window",
+          "[CameraServiceImpl][management][schedule]") {
     std::filesystem::remove_all(CameraConfigRoot() / "test_camera_managed_schedule");
     TestFixture fx("test_camera_managed_schedule", "rtsp://127.0.0.1:1/test");
     ALLOW_CALL(fx.mocks.scheduleSvc, Exist2("sched1", _)).LR_SIDE_EFFECT(_2 = "Schedule 1").RETURN(true);
-    ALLOW_CALL(fx.mocks.scheduleSvc, InRunTime("sched1")).RETURN(false);
-    FORBID_CALL(fx.mocks.taskSvc, TaskStart(_, _));
+    std::atomic<int> starts{0};
+    ALLOW_CALL(fx.mocks.taskSvc, TaskStart(_, _)).LR_SIDE_EFFECT(++starts).RETURN(true);
     MsgTaskConfig params;
-    REQUIRE(fx.svc.PrepareTask(fx.cameraId, "test_alg", params, "sched1") == util::ErrorEnum::Success);
-    REQUIRE(fx.svc.SwitchManagedTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+    std::atomic<bool> open{false};
+    ALLOW_CALL(fx.mocks.scheduleSvc, InRunTime("sched1")).LR_RETURN(open.load());
+    SECTION("managed switch") {
+        REQUIRE(fx.svc.PrepareTask(fx.cameraId, "test_alg", params, "sched1") == util::ErrorEnum::Success);
+        REQUIRE(fx.svc.SwitchManagedTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+    }
+    SECTION("manual switch") {
+        REQUIRE(fx.svc.PrepareTask(fx.cameraId, "test_alg", params, "sched1") == util::ErrorEnum::Success);
+        REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+    }
+    SECTION("save followed by redundant enable") {
+        REQUIRE(fx.svc.SaveOrUpdateTask(fx.cameraId, "test_alg", params, "sched1") ==
+                util::ErrorEnum::Success);
+        REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+    }
+    SECTION("window closes while applying startup parameters") {
+        REQUIRE(fx.svc.PrepareTask(fx.cameraId, "test_alg", params, "sched1") == util::ErrorEnum::Success);
+        open = true;
+        ALLOW_CALL(fx.mocks.taskSvc, SetTaskParam(fx.cameraId, _, _))
+            .LR_SIDE_EFFECT(open = false)
+            .RETURN(true);
+        REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+        DrainSwitchThreads(fx.svc);
+    }
+    DrainSwitchThreads(fx.svc);
+    REQUIRE(starts.load() == 0);
     auto tasks = fx.svc.GetTasks(fx.cameraId);
     REQUIRE(tasks.size() == 1);
     REQUIRE(tasks[0].enable);
     REQUIRE(tasks[0].runtimeState == "scheduled");
+    REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", false) == util::ErrorEnum::Success);
+    DrainSwitchThreads(fx.svc);
+    REQUIRE(fx.svc.GetTasks(fx.cameraId).at(0).runtimeState == "stopped");
+    open = true;
+    REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+    DrainSwitchThreads(fx.svc);
+    REQUIRE(starts.load() == 1);
+    REQUIRE(fx.svc.GetTasks(fx.cameraId).at(0).runtimeState == "running");
+}
+
+TEST_CASE("CameraServiceImpl pauses a running task rebound to a closed window",
+          "[CameraServiceImpl][schedule]") {
+    const std::string id = "test_camera_rebind_schedule";
+    std::filesystem::remove_all(CameraConfigRoot() / id);
+    TestFixture fx(id, "rtsp://127.0.0.1:1/test");
+    ALLOW_CALL(fx.mocks.scheduleSvc, Exist2(_, _)).RETURN(true);
+    ALLOW_CALL(fx.mocks.scheduleSvc, InRunTime("closed")).RETURN(false);
+    MsgTaskConfig params;
+    REQUIRE(fx.svc.SaveOrUpdateTask(id, "test_alg", params, "open") == util::ErrorEnum::Success);
+    DrainSwitchThreads(fx.svc);
+    REQUIRE(fx.svc.GetTasks(id).at(0).runtimeState == "running");
+    const auto task_id = id + "_test_alg";
+    bool running       = true;
+    ALLOW_CALL(fx.mocks.taskSvc, TaskIsStart(task_id)).LR_RETURN(running);
+    REQUIRE_CALL(fx.mocks.taskSvc, TaskStop(task_id)).LR_SIDE_EFFECT(running = false).RETURN(true);
+    FORBID_CALL(fx.mocks.taskSvc, TaskStart(_, _));
+    SECTION("save") {
+        REQUIRE(fx.svc.SaveOrUpdateTask(id, "test_alg", params, "closed") == util::ErrorEnum::Success);
+    }
+    SECTION("change strategy") {
+        REQUIRE(fx.svc.ModifyTaskStrategy(id, "test_alg", "closed") == util::ErrorEnum::Success);
+    }
+    REQUIRE_FALSE(running);
+    REQUIRE(fx.svc.GetTasks(id).at(0).runtimeState == "scheduled");
 }
