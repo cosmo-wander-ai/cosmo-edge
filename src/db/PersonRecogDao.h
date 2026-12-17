@@ -49,7 +49,10 @@ public:
                    const std::string& person_name, const std::vector<float>& feature);
     bool UpdatePerson(const std::string& person_id, const std::string& person_name);
     // Delete person
-    bool RemovePerson(const std::string& person_id);
+    bool RemovePerson(const std::string& person_id, const std::string& library_id = {});
+    // Both filters empty returns all referenced filenames for startup recovery.
+    [[nodiscard]] std::vector<std::string> OwnedPhotoNames(const std::string& entry_id,
+                                                           const std::string& library_id) const;
 
     // Clear all features
     bool ClearFeature();

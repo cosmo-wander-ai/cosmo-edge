@@ -103,6 +103,7 @@ import { Plus, EditPen, Delete, QuestionFilled } from '@element-plus/icons-vue'
 import TopBar from '@/components/TopBar.vue'
 import InfoCreate from './components/infoCreate.vue'
 import Capture from '../components/Capture.vue'
+import { reportDeleteResult } from '../deleteResult'
 import { t, currentLocale } from '@/i18n'
 
 const { proxy } = getCurrentInstance()
@@ -267,10 +268,11 @@ function handleDeleteWorkCloth(ids) {
       thingsIdList: ids,
       thingsLibId: currenPersonLib.value.id
     }
-    proxy.$API.deleteLibThings(params).then(() => {
-      proxy.$message.success(t('common.operationSucceeded'))
+    proxy.$API.deleteLibThings(params).then(({ failedList }) => {
+      reportDeleteResult(proxy.$message, failedList)
       multipleSelections.value = []
       queryThingsPictures()
+      queryThingsLibInfo()
     })
   })
 }
@@ -307,8 +309,8 @@ function handleDelete(item) {
       const params = {
         thingsLibIdList: [item.id]
       }
-      proxy.$API.deleteThingsLib(params).then(() => {
-        proxy.$message.success(t('common.operationSucceeded'))
+      proxy.$API.deleteThingsLib(params).then(({ resData }) => {
+        if (!reportDeleteResult(proxy.$message, resData?.failedThingsLibList)) return
         queryThingsLibInfo().then(() => {
           // 删除后选中第一个物品库
           if (thingsLibList.value.length > 0) {
@@ -336,9 +338,10 @@ function handleClear() {
       thingsLibId: currenPersonLib.value.id,
       removeAll: 1
     }
-    proxy.$API.deleteLibThings(params).then(() => {
-      proxy.$message.success(t('common.operationSucceeded'))
+    proxy.$API.deleteLibThings(params).then(({ failedList }) => {
+      reportDeleteResult(proxy.$message, failedList)
       queryThingsPictures()
+      queryThingsLibInfo()
     })
   })
 }

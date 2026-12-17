@@ -132,6 +132,7 @@ public:
     void NotifyAlgorithmsDeleted(const std::vector<std::string>& algorithmIds) override;
     bool IsAlgorithmInUse(const std::string& algorithmId) const override;
 
+    bool LibraryInUse(std::string_view paramKey, const std::string& id) override;
     bool ScheduleInUse(const std::string& scheduleId) override;
     util::ErrorEnum AcquirePreviewChannel(const std::string& cameraId) override;
     void ReleasePreviewChannel(const std::string& cameraId) override;

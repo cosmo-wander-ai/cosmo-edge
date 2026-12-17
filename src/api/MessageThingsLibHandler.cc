@@ -83,12 +83,16 @@ ThingsLib::MsgModifyThingsLibSend MessageThingsLibHandler::Handle(ThingsLib::Msg
 ThingsLib::MsgDeleteThingsLibSend MessageThingsLibHandler::Handle(ThingsLib::MsgDeleteThingsLibRecv&& data,
                                                                   std::error_condition& /*errc*/) {
     ThingsLib::MsgDeleteThingsLibSend ret{};
-    for (auto& id : data.thingsLibIdList) {
-        if (!dao_svc_.RemoveArticlesReidLib(id.ToString())) {
+    auto libraryLock = camera_task_config_.LockLibraryDeletion();
+    for (const auto& id : data.thingsLibIdList) {
+        const auto inUse = camera_task_config_.LibraryInUse(key::target::PARAM_COMMODITY_SET, id.ToString());
+        if (inUse || !dao_svc_.RemoveArticlesReidLib(id.ToString())) {
+            const auto error = inUse ? util::ErrorEnum::LibraryInUse : util::ErrorEnum::DatabaseFailed;
             MsgResultThingsLibInfo fail{};
             fail.failedThingsLibId = id;
-            fail.resCode           = static_cast<uint32_t>(util::ErrorEnum::DatabaseFailed);
-            fail.resMsg            = std::error_condition(util::ErrorEnum::DatabaseFailed).message();
+            fail.resCode           = static_cast<uint32_t>(error);
+            fail.resMsg =
+                inUse ? "api.error." + util::ErrorEnumName(error) : std::error_condition(error).message();
             ret.resData.failedThingsLibList.push_back(std::move(fail));
         }
     }
@@ -224,6 +228,7 @@ ThingsLib::MsgAddLibThingsSend MessageThingsLibHandler::Handle(ThingsLib::MsgAdd
         throw util::ErrorMessage(util::ErrorEnum::ParameterException, "Object list cannot be empty");
     }
 
+    auto libraryLock = camera_task_config_.LockLibraryUpdate();
     for (auto& thing : data.thingsList) {
         std::string thingId = util::GenerateUUID();
         std::vector<uint8_t> picBin;
@@ -270,7 +275,11 @@ ThingsLib::MsgAddLibThingsSend MessageThingsLibHandler::Handle(ThingsLib::MsgAdd
         }
         // Enter database with empty features first, complete object feature extraction pipeline later
         if (!dao_svc_.AddArticlesReid(thingId, data.thingsLibId.ToString(), thing.pictureName, {})) {
-            LOG_WARN("AddLibThings skip: database insert failed for thingId: {}", thingId);
+            // The library may have been deleted before this request acquired its lock.
+            std::error_code cleanupError;
+            std::filesystem::remove(jpgPath, cleanupError);
+            LOG_WARN("AddLibThings skip: database insert failed for thingId: {}, cleanup: {}", thingId,
+                     cleanupError.message());
             continue;
         }
         ret.resData.thingsId.push_back(thingId);
@@ -313,6 +322,7 @@ ThingsLib::MsgAddLibThingsSend MessageThingsLibHandler::Handle(ThingsLib::MsgAdd
 ThingsLib::MsgBindTaskThingsLibSend MessageThingsLibHandler::Handle(
     ThingsLib::MsgBindTaskThingsLibRecv&& data, std::error_condition& errc) {
     ThingsLib::MsgBindTaskThingsLibSend ret{};
+    auto libraryLock = camera_task_config_.LockLibraryUpdate();
     std::vector<std::string> bindLibs;
 
     if (data.searchAll || data.thingsLibId.empty()) {
@@ -342,6 +352,7 @@ ThingsLib::MsgBindTaskThingsLibSend MessageThingsLibHandler::Handle(
 ThingsLib::MsgDeleteLibThingsSend MessageThingsLibHandler::Handle(ThingsLib::MsgDeleteLibThingsRecv&& data,
                                                                   std::error_condition& errc) {
     ThingsLib::MsgDeleteLibThingsSend ret{};
+    auto libraryLock = camera_task_config_.LockLibraryDeletion();
     if (data.removeAll) {
         if (!data.thingsLibId.empty()) {
             if (!dao_svc_.ClearArticlesReidLib(data.thingsLibId)) {
@@ -350,14 +361,14 @@ ThingsLib::MsgDeleteLibThingsSend MessageThingsLibHandler::Handle(ThingsLib::Msg
         } else {
             for (const auto& id : dao_svc_.GetAllArticlesReidLibs()) {
                 if (!dao_svc_.ClearArticlesReidLib(id)) {
-                    LOG_WARN("ClearArticlesReidLib failed for lib: {}", id);
+                    errc = util::ErrorEnum::DatabaseFailed;
                 }
             }
         }
         return ret;
     }
     for (auto& thingsId : data.thingsIdList) {
-        if (!dao_svc_.RemoveArticlesReid(thingsId)) {
+        if (!dao_svc_.RemoveArticlesReid(thingsId, data.thingsLibId)) {
             MsgResultInfo fail{};
             fail.id      = thingsId;
             fail.resCode = static_cast<uint32_t>(util::ErrorEnum::DatabaseFailed);

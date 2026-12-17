@@ -2092,6 +2092,7 @@ export default {
       TaskNotExist: '任务不存在',
       AlgorithmNotExist: '算法不存在',
       AlgorithmInUse: '算法正在被使用，删除失败，请先在任务中删除该算法',
+      LibraryInUse: '该库已被分析任务引用，请先解除绑定再删除。',
       TaskTooMuch: '通道下的任务数太多',
       TooMuchAreas: '区域太多',
       LackArea: '缺少区域',

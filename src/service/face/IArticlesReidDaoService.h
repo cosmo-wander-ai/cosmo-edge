@@ -36,8 +36,8 @@ public:
     // ── Things CRUD ──
 
     virtual bool AddArticlesReid(const std::string& articlesReidId, const std::string& articlesReidLibId,
-                                 const std::string& articlesReidName, const std::vector<float>& feature) = 0;
-    virtual bool RemoveArticlesReid(const std::string& articlesReidId)                                   = 0;
+                                 const std::string& articlesReidName, const std::vector<float>& feature)  = 0;
+    virtual bool RemoveArticlesReid(const std::string& articlesReidId, const std::string& libraryId = {}) = 0;
 
     // ── Queries ──
 

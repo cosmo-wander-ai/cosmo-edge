@@ -23,7 +23,7 @@ public:
     MAKE_MOCK4(AddPerson,
                bool(const std::string&, const std::string&, const std::string&, const std::vector<float>&),
                override);
-    MAKE_MOCK1(RemovePerson, bool(const std::string&), override);
+    MAKE_MOCK2(RemovePerson, bool(const std::string&, const std::string&), override);
     MAKE_MOCK1(QueryPersonLib,
                cosmo::db::PersonRecogLibQueryResult(const cosmo::db::PersonRecogLibQueryCondition&),
                override);

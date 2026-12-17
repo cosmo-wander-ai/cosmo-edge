@@ -29,7 +29,7 @@ public:
     // ── Things CRUD ──
     bool AddArticlesReid(const std::string& articlesReidId, const std::string& articlesReidLibId,
                          const std::string& articlesReidName, const std::vector<float>& feature) override;
-    bool RemoveArticlesReid(const std::string& articlesReidId) override;
+    bool RemoveArticlesReid(const std::string& articlesReidId, const std::string& libraryId = {}) override;
 
     // ── Queries ──
     db::ThingsLibQueryResult QueryThingsLib(const db::ThingsLibQueryCondition& cond) override;

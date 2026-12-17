@@ -264,17 +264,22 @@ bool PersonRecogDao::ClearPersonLib(const std::string& person_lib_id) {
     SQLite::Statement stmt(Db(), "DELETE FROM t_person_feature WHERE person_lib_id=?");
     stmt.bind(1, person_lib_id);
     LOG_INFO("ClearPersonLib {}", person_lib_id);
-    return stmt.exec() > 0;
+    if (stmt.exec() > 0)
+        return true;
+    SQLite::Statement exists(Db(), "SELECT 1 FROM t_person_lib WHERE person_lib_id=?");
+    exists.bind(1, person_lib_id);
+    return exists.executeStep();
 }
 
 bool PersonRecogDao::AddPerson(const std::string& person_id, const std::string& person_lib_id,
                                const std::string& person_name, const std::vector<float>& feature) {
     auto now_time = util::GetMilliseconds();
 
-    SQLite::Statement stmt(Db(),
-                           "insert into t_person_feature ("
-                           "person_id, person_lib_id, picture_name, person_feature, modify_time, create_time"
-                           ") values (?,?,?,?,?,?)");
+    SQLite::Statement stmt(
+        Db(),
+        "insert into t_person_feature ("
+        "person_id, person_lib_id, picture_name, person_feature, modify_time, create_time"
+        ") SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM t_person_lib WHERE person_lib_id=?2)");
     stmt.bind(1, person_id);
     stmt.bind(2, person_lib_id);
     stmt.bind(3, person_name);
@@ -316,11 +321,30 @@ bool PersonRecogDao::UpdateFeature(const std::string& person_id, const std::vect
     return true;
 }
 
-bool PersonRecogDao::RemovePerson(const std::string& person_id) {
-    // Delete person record
-    SQLite::Statement stmt(Db(), "DELETE FROM t_person_feature WHERE person_id=?");
+bool PersonRecogDao::RemovePerson(const std::string& person_id, const std::string& library_id) {
+    SQLite::Statement stmt(Db(),
+                           "DELETE FROM t_person_feature WHERE person_id=?1 "
+                           "AND (?2 = '' OR person_lib_id = ?2)");
     stmt.bind(1, person_id);
+    stmt.bind(2, library_id);
     return stmt.exec() > 0;
+}
+
+std::vector<std::string> PersonRecogDao::OwnedPhotoNames(const std::string& entry_id,
+                                                         const std::string& library_id) const {
+    // Move a shared photo only when every referencing row is being removed.
+    SQLite::Statement stmt(
+        Db(),
+        "SELECT COALESCE(NULLIF(picture_name,''), person_id || '.jpg') FROM t_person_feature "
+        "GROUP BY 1 HAVING MIN(CASE WHEN (?1 = '' OR person_id = ?1) AND "
+        "(?2 = '' OR person_lib_id = ?2) THEN 1 ELSE 0 END) = 1");
+    stmt.bind(1, entry_id);
+    stmt.bind(2, library_id);
+    std::vector<std::string> names;
+    while (stmt.executeStep()) {
+        names.push_back(stmt.getColumn(0).getString());
+    }
+    return names;
 }
 
 std::vector<std::string> PersonRecogDao::GetAllPersonLibs() const {

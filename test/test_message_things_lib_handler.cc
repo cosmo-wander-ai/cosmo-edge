@@ -107,6 +107,7 @@ TEST_CASE("ThingsLibHandler: ModifyThingsLib Update", "[things-lib-handler]") {
 TEST_CASE("ThingsLibHandler: DeleteThingsLib", "[things-lib-handler]") {
     ThingsLibHandlerMocks mocks;
     auto handler = MakeHandler(mocks);
+    ALLOW_CALL(mocks.cameraSvc, LibraryInUse(std::string_view("param.commoditySet"), _)).RETURN(false);
 
     REQUIRE_CALL(mocks.articlesReidDaoSvc, RemoveArticlesReidLib("lib-1")).RETURN(true);
 
@@ -115,6 +116,24 @@ TEST_CASE("ThingsLibHandler: DeleteThingsLib", "[things-lib-handler]") {
     std::error_condition errc;
     auto ret = handler.Handle(std::move(data), errc);
     REQUIRE(ret.resData.failedThingsLibList.empty());
+}
+
+TEST_CASE("ThingsLibHandler: bound libraries survive a mixed deletion",
+          "[things-lib-handler][library-delete]") {
+    ThingsLibHandlerMocks mocks;
+    auto handler = MakeHandler(mocks);
+    REQUIRE_CALL(mocks.cameraSvc, LibraryInUse(std::string_view("param.commoditySet"), "bound")).RETURN(true);
+    REQUIRE_CALL(mocks.cameraSvc, LibraryInUse(std::string_view("param.commoditySet"), "free")).RETURN(false);
+    REQUIRE_CALL(mocks.articlesReidDaoSvc, RemoveArticlesReidLib("free")).RETURN(true);
+    ThingsLib::MsgDeleteThingsLibRecv request{};
+    request.thingsLibIdList.emplace_back(std::string("bound"));
+    request.thingsLibIdList.emplace_back(std::string("free"));
+    std::error_condition ec;
+    auto failed = handler.Handle(std::move(request), ec).resData.failedThingsLibList;
+    REQUIRE(failed.size() == 1);
+    CHECK(failed.front().failedThingsLibId == "bound");
+    CHECK(failed.front().resCode == static_cast<uint32_t>(util::ErrorEnum::LibraryInUse));
+    CHECK(failed.front().resMsg == "api.error.LibraryInUse");
 }
 
 TEST_CASE("ThingsLibHandler: QueryThingsLibInfo", "[things-lib-handler]") {

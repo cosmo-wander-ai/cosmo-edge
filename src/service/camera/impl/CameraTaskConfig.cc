@@ -10,6 +10,8 @@
 #include "service/algorithm/IAlgorithmQuery.h"
 #include "service/camera/impl/CameraServiceImpl.h"
 #include "service/detail/ServiceRegistry.h"
+#include "service/face/IArticlesReidDaoService.h"
+#include "service/face/IPersonRecogDaoService.h"
 #include "service/model/IModelQuery.h"
 #include "service/system/IConfigReadService.h"
 #include "service/system/IDeviceInfoService.h"
@@ -17,8 +19,10 @@
 #include "service/task/ITaskChannel.h"
 #include "service/task/ITaskLifecycle.h"
 #include "service/task/ITaskQuery.h"
+#include "util/Keys.h"
 #include "util/Log.h"
 #include "util/ScoreCalc.h"
+#include "util/StringUtil.h"
 
 namespace cosmo::service {
 
@@ -47,6 +51,25 @@ namespace {
         keys.reserve(config.params.size());
         return std::any_of(config.params.begin(), config.params.end(),
                            [&](const auto& param) { return !keys.emplace(param.key.ToRefString()).second; });
+    }
+
+    bool LibrariesExist(const MsgTaskConfig& config) {
+        return std::all_of(config.params.begin(), config.params.end(), [](const auto& param) {
+            const auto& paramKey = param.key.ToRefString();
+            std::vector<std::string> ids;
+            if (paramKey == key::target::PARAM_WORKCLOTHES_SET) {
+                ids = ServiceRegistry::Instance().Get<IPersonRecogDaoService>().GetAllPersonLibs();
+            } else if (paramKey == key::target::PARAM_COMMODITY_SET) {
+                ids = ServiceRegistry::Instance().Get<IArticlesReidDaoService>().GetAllArticlesReidLibs();
+            } else {
+                return true;
+            }
+            const auto tokens = util::Split(param.value.ToRefString(), ",");
+            return std::all_of(tokens.begin(), tokens.end(), [&](auto token) {
+                const auto id = util::Trim(token);
+                return id.empty() || std::find(ids.begin(), ids.end(), id) != ids.end();
+            });
+        });
     }
 }  // namespace
 
@@ -112,6 +135,11 @@ util::ErrorEnum CameraServiceImpl::SaveTask(const std::string& cameraId, const s
     if (ContainsDuplicateRequestParamKeys(params)) {
         LOG_WARN("[{}/{}] SaveOrUpdate rejected duplicate parameter keys", cameraId, algorithmId);
         return util::ErrorEnum::InvalidParam;
+    }
+
+    auto libraryLock = LockLibraryUpdate();
+    if (!LibrariesExist(params)) {
+        return util::ErrorEnum::NoSuchId;
     }
 
     auto camera = GetCamera(cameraId);
@@ -212,6 +240,11 @@ util::ErrorEnum CameraServiceImpl::ModifyTaskParam(const std::string& cameraId,
     if (ContainsDuplicateRequestParamKeys(params)) {
         LOG_WARN("[{}/{}] SetParams rejected duplicate parameter keys", cameraId, algorithmId);
         return util::ErrorEnum::InvalidParam;
+    }
+
+    auto libraryLock = LockLibraryUpdate();
+    if (!LibrariesExist(params)) {
+        return util::ErrorEnum::NoSuchId;
     }
 
     return WithCamera(cameraId, [&](const CameraEntityPtr& camera) {
@@ -364,6 +397,27 @@ util::ErrorEnum CameraServiceImpl::QueryTaskStrategy(const std::string& cameraId
             return util::ErrorEnum::Success;
         }
         return util::ErrorEnum::TaskNotExist;
+    });
+}
+
+bool CameraServiceImpl::LibraryInUse(std::string_view paramKey, const std::string& id) {
+    const auto referencesLibrary = [&](const MsgDynamicKeyValue& param) {
+        if (param.key.ToRefString() != paramKey) {
+            return false;
+        }
+        const auto tokens = util::Split(param.value.ToRefString(), ",");
+        return std::any_of(tokens.begin(), tokens.end(), [&](auto token) { return util::Trim(token) == id; });
+    };
+    const auto taskUsesLibrary = [&](const CameraTaskPtr& task) {
+        // Match QueryTaskParam even for stopped tasks. During reload use the last effective snapshot.
+        const auto params =
+            task->task_ && task->task_->IsReady() ? task->task_->GetParams() : task->data_.taskConfig.params;
+        return std::any_of(params.begin(), params.end(), referencesLibrary);
+    };
+    std::shared_lock<std::shared_mutex> lock(mtx_);
+    return std::any_of(cameras_.begin(), cameras_.end(), [&](const auto& camera) {
+        std::shared_lock<std::shared_mutex> taskLock(camera->task_mtx_);
+        return std::any_of(camera->tasks_.begin(), camera->tasks_.end(), taskUsesLibrary);
     });
 }
 
@@ -793,6 +847,11 @@ void CameraServiceImpl::RebuildAlgorithmForReload(const CameraEntityPtr& camera,
                 ServiceRegistry::Instance().Get<IAlgorithmQuery>().GetAlgorithm(task->algorithm_code_);
             task->algorithm_name_ =
                 ServiceRegistry::Instance().Get<IAlgorithmQuery>().GetAlgorithmName(task->algorithm_code_);
+            // BindTaskLibPara and ModifyTaskParam can change a stopped task since its last start.
+            // Keep the current bindings visible until the replacement unit is ready.
+            if (task->task_ && task->task_->IsReady()) {
+                task->data_.taskConfig.params = task->task_->GetParams();
+            }
             taskToRebuild = task;
             oldTaskUnit   = std::move(task->task_);
             break;

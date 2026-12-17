@@ -124,6 +124,7 @@ TEST_CASE("BodyLibHandler: ModifyPersonLib Update", "[body-lib-handler]") {
 TEST_CASE("BodyLibHandler: DeletePersonLib", "[body-lib-handler]") {
     BodyLibHandlerMocks mocks;
     auto handler = MakeHandler(mocks);
+    ALLOW_CALL(mocks.cameraSvc, LibraryInUse(std::string_view("param.workClothesSet"), _)).RETURN(false);
 
     SECTION("Partial failure returns failed list") {
         REQUIRE_CALL(mocks.personRecogDaoSvc, RemovePersonLib("lib-ok")).RETURN(true);
@@ -137,6 +138,26 @@ TEST_CASE("BodyLibHandler: DeletePersonLib", "[body-lib-handler]") {
         auto ret = handler.Handle(std::move(data), errc);
         REQUIRE(ret.resData.failedPersonLibList.size() == 1);
     }
+}
+
+TEST_CASE("BodyLibHandler: bound libraries survive a mixed deletion", "[body-lib-handler][library-delete]") {
+    BodyLibHandlerMocks mocks;
+    auto handler = MakeHandler(mocks);
+    REQUIRE_CALL(mocks.cameraSvc, LibraryInUse(std::string_view("param.workClothesSet"), "bound"))
+        .RETURN(true);
+    REQUIRE_CALL(mocks.cameraSvc, LibraryInUse(std::string_view("param.workClothesSet"), "free"))
+        .RETURN(false);
+    REQUIRE_CALL(mocks.personRecogDaoSvc, RemovePersonLib("free")).RETURN(true);
+    REQUIRE_CALL(mocks.bodyLibSvc, InvalidateCache("free"));
+    BodyLib::MsgDeletePersonLibRecv request{};
+    request.personLibIdList.emplace_back(std::string("bound"));
+    request.personLibIdList.emplace_back(std::string("free"));
+    std::error_condition ec;
+    auto failed = handler.Handle(std::move(request), ec).resData.failedPersonLibList;
+    REQUIRE(failed.size() == 1);
+    CHECK(failed.front().failedPersonLibId == "bound");
+    CHECK(failed.front().resCode == static_cast<uint32_t>(util::ErrorEnum::LibraryInUse));
+    CHECK(failed.front().resMsg == "api.error.LibraryInUse");
 }
 
 TEST_CASE("BodyLibHandler: QueryPersonLibInfo", "[body-lib-handler]") {
@@ -197,6 +218,7 @@ TEST_CASE("BodyLibHandler: DeleteLibPerson removeAll", "[body-lib-handler]") {
     auto handler = MakeHandler(mocks);
 
     SECTION("removeAll with specific libId") {
+        REQUIRE_CALL(mocks.bodyLibSvc, InvalidateCache("lib-x"));
         REQUIRE_CALL(mocks.personRecogDaoSvc, ClearPersonLib(std::string("lib-x"))).RETURN(true);
 
         BodyLib::MsgDeleteLibPersonRecv data{};
@@ -208,6 +230,7 @@ TEST_CASE("BodyLibHandler: DeleteLibPerson removeAll", "[body-lib-handler]") {
     }
 
     SECTION("removeAll without libId clears all") {
+        REQUIRE_CALL(mocks.bodyLibSvc, InvalidateAll());
         REQUIRE_CALL(mocks.personRecogDaoSvc, GetAllPersonLibs()).RETURN(std::vector<std::string>{"a", "b"});
         REQUIRE_CALL(mocks.personRecogDaoSvc, ClearPersonLib(std::string("a"))).RETURN(true);
         REQUIRE_CALL(mocks.personRecogDaoSvc, ClearPersonLib(std::string("b"))).RETURN(true);
