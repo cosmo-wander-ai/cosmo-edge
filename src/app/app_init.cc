@@ -49,6 +49,7 @@
 #include "service/face/impl/ArticlesReidDaoServiceImpl.h"
 #include "service/face/impl/BodyLibServiceImpl.h"
 #include "service/face/impl/FaceLibServiceImpl.h"
+#include "service/face/impl/LibraryPhotoDeletion.h"
 #include "service/face/impl/PersonDaoServiceImpl.h"
 #include "service/face/impl/PersonRecogDaoServiceImpl.h"
 #include "service/gb28181/IGb28181SourceService.h"
@@ -389,6 +390,7 @@ static void InitializeServices() {
     registry.Get<cosmo::service::IWifiConfig>().Init();
 
     registry.Get<cosmo::service::IDbService>().Init();
+    cosmo::service::RecoverLibraryPhotos(*registry.Get<cosmo::service::IDbService>().GetDb());
 
     registry.Get<cosmo::service::IAlarmPushService>().Init();
 

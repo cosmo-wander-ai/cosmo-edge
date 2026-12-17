@@ -29,7 +29,7 @@ public:
     // ── Person CRUD ──
     bool AddPerson(const std::string& personId, const std::string& personLibId, const std::string& personName,
                    const std::vector<float>& feature) override;
-    bool RemovePerson(const std::string& personId) override;
+    bool RemovePerson(const std::string& personId, const std::string& libraryId = {}) override;
 
     // ── Queries ──
     db::PersonRecogLibQueryResult QueryPersonLib(const db::PersonRecogLibQueryCondition& cond) override;

@@ -2092,6 +2092,7 @@ export default {
       TaskNotExist: 'Task not found',
       AlgorithmNotExist: 'Algorithm not found',
       AlgorithmInUse: 'Algorithm is in use, delete failed. Please remove it from tasks first.',
+      LibraryInUse: 'Remove this library from all analysis tasks before deleting it.',
       TaskTooMuch: 'Too many tasks under channel',
       TooMuchAreas: 'Too many areas',
       LackArea: 'Missing area',

@@ -127,18 +127,21 @@ BodyLib::MsgModifyPersonLibSend MessageBodyLibHandler::Handle(BodyLib::MsgModify
 BodyLib::MsgDeletePersonLibSend MessageBodyLibHandler::Handle(BodyLib::MsgDeletePersonLibRecv&& data,
                                                               std::error_condition& /*errc*/) {
     BodyLib::MsgDeletePersonLibSend ret{};
-    for (auto& id : data.personLibIdList) {
-        if (!dao_svc_.RemovePersonLib(id.ToString())) {
+    auto libraryLock = camera_task_config_.LockLibraryDeletion();
+    for (const auto& id : data.personLibIdList) {
+        const auto inUse =
+            camera_task_config_.LibraryInUse(key::target::PARAM_WORKCLOTHES_SET, id.ToString());
+        if (inUse || !dao_svc_.RemovePersonLib(id.ToString())) {
+            const auto error = inUse ? util::ErrorEnum::LibraryInUse : util::ErrorEnum::DatabaseFailed;
             MsgResultPersonLibInfo fail{};
             fail.failedPersonLibId = id;
-            fail.resCode           = static_cast<uint32_t>(util::ErrorEnum::DatabaseFailed);
-            fail.resMsg            = std::error_condition(util::ErrorEnum::DatabaseFailed).message();
+            fail.resCode           = static_cast<uint32_t>(error);
+            fail.resMsg =
+                inUse ? "api.error." + util::ErrorEnumName(error) : std::error_condition(error).message();
             ret.resData.failedPersonLibList.push_back(std::move(fail));
+        } else {
+            InvalidateBodyCache(id);
         }
-    }
-    // Invalidate body cache for deleted libraries
-    for (auto& id : data.personLibIdList) {
-        InvalidateBodyCache(id);
     }
     return ret;
 }
@@ -231,6 +234,7 @@ BodyLib::MsgAddLibPersonSend MessageBodyLibHandler::Handle(BodyLib::MsgAddLibPer
                                  "Workwear count for single photo cannot be empty");
     }
 
+    auto libraryLock             = camera_task_config_.LockLibraryUpdate();
     std::error_condition failure = util::ErrorEnum::FileNotExist;
     for (auto& personSrc : data.personList) {
         std::string srcPath;
@@ -293,6 +297,7 @@ BodyLib::MsgAddLibPersonSend MessageBodyLibHandler::Handle(BodyLib::MsgAddLibPer
 BodyLib::MsgBindTaskPersonLibSend MessageBodyLibHandler::Handle(BodyLib::MsgBindTaskPersonLibRecv&& data,
                                                                 std::error_condition& errc) {
     BodyLib::MsgBindTaskPersonLibSend ret{};
+    auto libraryLock = camera_task_config_.LockLibraryUpdate();
     std::vector<std::string> bindLibs;
 
     if (data.searchAll || data.personLibId.empty()) {
@@ -322,6 +327,7 @@ BodyLib::MsgBindTaskPersonLibSend MessageBodyLibHandler::Handle(BodyLib::MsgBind
 BodyLib::MsgDeleteLibPersonSend MessageBodyLibHandler::Handle(BodyLib::MsgDeleteLibPersonRecv&& data,
                                                               std::error_condition& errc) {
     BodyLib::MsgDeleteLibPersonSend ret{};
+    auto libraryLock = camera_task_config_.LockLibraryDeletion();
     if (data.removeAll) {
         if (!data.personLibId.empty()) {
             if (!dao_svc_.ClearPersonLib(data.personLibId)) {
@@ -329,13 +335,20 @@ BodyLib::MsgDeleteLibPersonSend MessageBodyLibHandler::Handle(BodyLib::MsgDelete
             }
         } else {
             for (const auto& id : dao_svc_.GetAllPersonLibs()) {
-                dao_svc_.ClearPersonLib(id);
+                if (!dao_svc_.ClearPersonLib(id)) {
+                    errc = util::ErrorEnum::DatabaseFailed;
+                }
             }
+        }
+        if (data.personLibId.empty()) {
+            body_lib_svc_.InvalidateAll();
+        } else {
+            InvalidateBodyCache(data.personLibId);
         }
         return ret;
     }
     for (auto& personId : data.personIdList) {
-        if (!dao_svc_.RemovePerson(personId)) {
+        if (!dao_svc_.RemovePerson(personId, data.personLibId)) {
             MsgResultInfo fail{};
             fail.id      = personId;
             fail.resCode = static_cast<uint32_t>(util::ErrorEnum::DatabaseFailed);

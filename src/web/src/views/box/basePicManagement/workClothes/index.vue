@@ -111,6 +111,7 @@ import { Plus, EditPen, Delete, QuestionFilled } from '@element-plus/icons-vue'
 import TopBar from '@/components/TopBar.vue'
 import InfoCreate from './components/infoCreate.vue'
 import Capture from '../components/Capture.vue'
+import { reportDeleteResult } from '../deleteResult'
 import { t, currentLocale } from '@/i18n'
 
 // 定义组件名称
@@ -282,8 +283,8 @@ function handleDeleteWorkCloth(ids) {
       const params = {
         personIdList: ids
       }
-      proxy.$API.deleteLibPerson(params).then(() => {
-        proxy.$message.success(t('common.operationSucceeded'))
+      proxy.$API.deleteLibPerson(params).then(({ failedList }) => {
+        reportDeleteResult(proxy.$message, failedList)
         multipleSelections.value = []
         queryPersonPictures()
         queryPersonLibInfo()  // 同步刷新左侧工服库列表，更新 personNumber
@@ -315,8 +316,8 @@ function handleDelete(item) {
         const params = {
           personLibIdList: [item.id]
         }
-        proxy.$API.deletePersonLib(params).then(() => {
-          proxy.$message.success(t('common.operationSucceeded'))
+        proxy.$API.deletePersonLib(params).then(({ resData }) => {
+          if (!reportDeleteResult(proxy.$message, resData?.failedPersonLibList)) return
           queryPersonLibInfo().then(() => {
             // 删除后选中第一个工服库
             if (personLibList.value.length > 0) {
@@ -345,8 +346,8 @@ function handleClear() {
         personLibId: currenPersonLib.value.id,
         removeAll: 1
       }
-      proxy.$API.deleteLibPerson(params).then(() => {
-        proxy.$message.success(t('common.operationSucceeded'))
+      proxy.$API.deleteLibPerson(params).then(({ failedList }) => {
+        reportDeleteResult(proxy.$message, failedList)
         queryPersonPictures()
         queryPersonLibInfo()  // 同步刷新左侧工服库列表，更新 personNumber
       })

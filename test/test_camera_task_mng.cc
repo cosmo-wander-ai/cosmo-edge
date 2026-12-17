@@ -17,6 +17,7 @@
 #include "mock/MockAppInfoService.h"
 #include "mock/MockConfigReadService.h"
 #include "mock/MockDeviceInfoService.h"
+#include "mock/MockPersonRecogDaoService.h"
 #include "mock/MockScheduleService.h"
 #include "mock/MockTaskService.h"
 #include "service/camera/impl/CameraServiceImpl.h"
@@ -193,6 +194,38 @@ TEST_CASE("Camera queries expose initialization failure and clear it after recov
     CHECK(fx.svc.GetTasks(camera_id)[0].runtimeState == "stopped");
     CHECK(fx.svc.Query("", -1, 1, 10, total)[0].taskList[0].status ==
           static_cast<int>(CameraTaskStatus::kStop));
+}
+
+TEST_CASE("Library references follow effective parameters of enabled and disabled tasks",
+          "[CameraServiceImpl][library-delete]") {
+    const std::string camera = "test_library_refs";
+    std::filesystem::remove_all(CameraConfigRoot() / camera);
+    const std::string selector = "param.workClothesSet";
+    TestFixture fx(camera, "rtsp://test", MakeMetadataJson({MakeMetadataParam(selector, "", true, 0)}));
+    cosmo::test::MockPersonRecogDaoService libraries;
+    cosmo::test::ScopedServiceOverride<IPersonRecogDaoService> registered{libraries};
+    ALLOW_CALL(libraries, GetAllPersonLibs()).RETURN(std::vector<std::string>{"a", "ab", "b"});
+    ALLOW_CALL(fx.mocks.scheduleSvc, Exist2("sched1", _)).LR_SIDE_EFFECT(_2 = "Schedule 1").RETURN(true);
+
+    MsgTaskConfig config;
+    config.params = {MakeParam(selector, "ab, b")};
+    REQUIRE(fx.svc.PrepareTask(camera, "test_alg", config, "sched1") == util::ErrorEnum::Success);
+    CHECK(fx.svc.LibraryInUse(selector, "ab"));
+    CHECK(fx.svc.LibraryInUse(selector, "b"));
+    CHECK_FALSE(fx.svc.LibraryInUse(selector, "a"));
+    CHECK_FALSE(fx.svc.LibraryInUse("param.commoditySet", "ab"));
+    config.params = {MakeParam(selector, "removed")};
+    CHECK(fx.svc.ModifyTaskParam(camera, "test_alg", config) == util::ErrorEnum::NoSuchId);
+    CHECK(fx.svc.SaveOrUpdateTask(camera, "test_alg", config, "sched1") == util::ErrorEnum::NoSuchId);
+    CHECK(fx.svc.LibraryInUse(selector, "ab"));
+
+    config.params = {MakeParam(selector, "a")};
+    REQUIRE(fx.svc.SaveOrUpdateTask(camera, "test_alg", config, "sched1") == util::ErrorEnum::Success);
+    DrainSwitchThreads(fx.svc);
+    CHECK(fx.svc.LibraryInUse(selector, "a"));
+    CHECK_FALSE(fx.svc.LibraryInUse(selector, "ab"));
+    REQUIRE(fx.svc.DeleteTask(camera, "test_alg") == util::ErrorEnum::Success);
+    CHECK_FALSE(fx.svc.LibraryInUse(selector, "a"));
 }
 
 TEST_CASE("CameraServiceImpl basic task operations", "[CameraServiceImpl]") {

@@ -45,7 +45,10 @@ public:
                          const std::string& articles_reid_name, const std::vector<float>& feature);
     bool UpdateArticlesReid(const std::string& articles_reid_id, const std::string& articles_reid_name);
 
-    bool RemoveArticlesReid(const std::string& articles_reid_id);
+    bool RemoveArticlesReid(const std::string& articles_reid_id, const std::string& library_id = {});
+    // Both filters empty returns all referenced filenames for startup recovery.
+    [[nodiscard]] std::vector<std::string> OwnedPhotoNames(const std::string& entry_id,
+                                                           const std::string& library_id) const;
 
     // Clear all features
     bool ClearFeature();

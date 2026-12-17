@@ -3,6 +3,7 @@
 #include "service/face/impl/PersonRecogDaoServiceImpl.h"
 
 #include "service/detail/ServiceRegistry.h"
+#include "service/face/impl/LibraryPhotoDeletion.h"
 #include "service/infra/IDbService.h"
 
 namespace cosmo::service {
@@ -31,11 +32,11 @@ bool PersonRecogDaoServiceImpl::UpdatePersonLib(const db::LibInfo& data) {
 }
 
 bool PersonRecogDaoServiceImpl::RemovePersonLib(const std::string& personLibId) {
-    return dao_.RemovePersonLib(personLibId);
+    return DeleteLibraryPhotos(dao_, {}, personLibId, [&] { return dao_.RemovePersonLib(personLibId); });
 }
 
 bool PersonRecogDaoServiceImpl::ClearPersonLib(const std::string& personLibId) {
-    return dao_.ClearPersonLib(personLibId);
+    return DeleteLibraryPhotos(dao_, {}, personLibId, [&] { return dao_.ClearPersonLib(personLibId); });
 }
 
 std::vector<std::string> PersonRecogDaoServiceImpl::GetAllPersonLibs() {
@@ -47,8 +48,11 @@ bool PersonRecogDaoServiceImpl::AddPerson(const std::string& personId, const std
     return dao_.AddPerson(personId, personLibId, personName, feature);
 }
 
-bool PersonRecogDaoServiceImpl::RemovePerson(const std::string& personId) {
-    return dao_.RemovePerson(personId);
+bool PersonRecogDaoServiceImpl::RemovePerson(const std::string& personId, const std::string& libraryId) {
+    if (personId.empty())
+        return false;
+    return DeleteLibraryPhotos(dao_, personId, libraryId,
+                               [&] { return dao_.RemovePerson(personId, libraryId); });
 }
 
 db::PersonRecogLibQueryResult PersonRecogDaoServiceImpl::QueryPersonLib(

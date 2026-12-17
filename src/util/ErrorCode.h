@@ -77,6 +77,7 @@ enum class ErrorEnum : uint32_t {
     EncodeFailed,             // Encoding channels exceeded the limit
 
     UnknownOperation,  // Unknown operation
+    LibraryInUse,      // A task still references the library
 
     AlarmOutputUnavailable = 0x2100,  // Board mapping or GPIO is unavailable
 
