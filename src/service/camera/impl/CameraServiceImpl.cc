@@ -551,6 +551,24 @@ void CameraServiceImpl::PrepareCameraTaskOverview(const CameraEntityPtr& camera,
     RecordAlgTaskAction(task->task_id_, task->action_alg_);
 }
 
+bool CameraServiceImpl::PauseOutsideSchedule(const CameraEntityPtr& camera, const CameraTaskPtr& task) {
+    if (ServiceRegistry::Instance().Get<IScheduleService>().InRunTime(task->schedule_id_)) {
+        return false;
+    }
+
+    // A running task can be rebound to a closed window. Keep its persisted switch on.
+    auto& lifecycle = ServiceRegistry::Instance().Get<ITaskLifecycle>();
+    if (lifecycle.TaskIsStart(task->task_id_)) {
+        if (!lifecycle.TaskStop(task->task_id_)) {
+            task->status_ = CameraTaskStatus::kAbnormal;
+            return true;
+        }
+        UpdateChannelState(camera);
+    }
+    task->status_ = CameraTaskStatus::kPause;
+    return true;
+}
+
 void CameraServiceImpl::SwitchCameraTask(const CameraEntityPtr& camera, CameraTaskPtr task) {
     if (!task) {
         LOG_WARN("[{}] SwitchCameraTask skipped because task is null", camera->videoChannelId);
@@ -572,6 +590,10 @@ void CameraServiceImpl::SwitchCameraTask(const CameraEntityPtr& camera, CameraTa
         }
         PrepareCameraTaskOverview(camera, task);
 
+        // The window may have closed during asynchronous startup.
+        if (PauseOutsideSchedule(camera, task)) {
+            return;
+        }
         if (ServiceRegistry::Instance().Get<ITaskLifecycle>().TaskStart(camera->videoChannelId,
                                                                         task->task_id_)) {
             task->status_ = CameraTaskStatus::kInService;

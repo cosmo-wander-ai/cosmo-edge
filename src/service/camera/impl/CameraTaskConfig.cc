@@ -198,6 +198,9 @@ util::ErrorEnum CameraServiceImpl::SaveTask(const std::string& cameraId, const s
         start_task = enable && !was_enabled;
     }
 
+    if (enable && PauseOutsideSchedule(camera, task)) {
+        return util::ErrorEnum::Success;
+    }
     if (start_task) {
         SwitchCameraTaskAsync(camera, task);
     }
@@ -317,15 +320,21 @@ util::ErrorEnum CameraServiceImpl::ModifyTaskStrategy(const std::string& cameraI
     }
 
     return WithCamera(cameraId, [&](const CameraEntityPtr& camera) {
-        std::lock_guard<std::shared_mutex> lock(camera->task_mtx_);
+        camera->WaitForSwitchThread();
+        std::unique_lock<std::shared_mutex> lock(camera->task_mtx_);
 
         auto it = std::find_if(camera->tasks_.begin(), camera->tasks_.end(),
                                [&](const CameraTaskPtr& cfg) { return cfg->algorithm_code_ == algorithmId; });
         if (it != camera->tasks_.end()) {
-            if ((*it)->schedule_id_ != scheduleId) {
-                (*it)->schedule_name_ = scheduleName;
-                (*it)->schedule_id_   = scheduleId;
+            auto task = *it;
+            if (task->schedule_id_ != scheduleId) {
+                task->schedule_name_ = scheduleName;
+                task->schedule_id_   = scheduleId;
                 SaveCameraTaskList(camera);
+                lock.unlock();
+                if (task->is_enabled_) {
+                    PauseOutsideSchedule(camera, task);
+                }
             }
             return util::ErrorEnum::Success;
         }
@@ -367,18 +376,13 @@ bool CameraServiceImpl::ScheduleInUse(const std::string& scheduleId) {
     });
 }
 
-util::ErrorEnum CameraServiceImpl::SwitchTask(const std::string& cameraId, const std::string& algorithmId,
-                                              bool enable) {
-    return SetTaskEnabled(cameraId, algorithmId, enable, false);
-}
-
 util::ErrorEnum CameraServiceImpl::SwitchManagedTask(const std::string& cameraId,
                                                      const std::string& algorithmId, bool enable) {
-    return SetTaskEnabled(cameraId, algorithmId, enable, true);
+    return SwitchTask(cameraId, algorithmId, enable);
 }
 
-util::ErrorEnum CameraServiceImpl::SetTaskEnabled(const std::string& cameraId, const std::string& algorithmId,
-                                                  bool enable, bool respectSchedule) {
+util::ErrorEnum CameraServiceImpl::SwitchTask(const std::string& cameraId, const std::string& algorithmId,
+                                              bool enable) {
     // Authorization checks were removed; resource admission remains enforced for real start transitions.
     auto camera = GetCamera(cameraId);
     if (!camera) {
@@ -407,6 +411,8 @@ util::ErrorEnum CameraServiceImpl::SetTaskEnabled(const std::string& cameraId, c
         }
     }
 
+    // Finish the previous switch before changing the flag observed by its worker.
+    camera->WaitForSwitchThread();
     CameraTaskPtr taskToSwitch = nullptr;
     {
         std::lock_guard<std::shared_mutex> lock(camera->task_mtx_);
@@ -438,9 +444,7 @@ util::ErrorEnum CameraServiceImpl::SetTaskEnabled(const std::string& cameraId, c
             taskToSwitch = task;
         }
     }
-    if (respectSchedule && enable &&
-        !ServiceRegistry::Instance().Get<IScheduleService>().InRunTime(taskToSwitch->schedule_id_)) {
-        taskToSwitch->status_.store(CameraTaskStatus::kPause, std::memory_order_release);
+    if (enable && PauseOutsideSchedule(camera, taskToSwitch)) {
         return util::ErrorEnum::Success;
     }
     // Execute expensive model destroy/rebuild/init asynchronously, freeing HTTP handler thread immediately
@@ -837,6 +841,10 @@ void CameraServiceImpl::StartTasksAfterReload(const CameraEntityPtr& camera,
 
         bool restartOk = task->task_ && task->task_->IsReady() &&
                          task->task_->ApplyLatestTaskConfig(CameraTaskUnit::ParamApplyMode::kBeforeStart);
+        if (restartOk && PauseOutsideSchedule(camera, task)) {
+            UpdateChannelState(camera);
+            continue;
+        }
         if (restartOk) {
             restartOk =
                 ServiceRegistry::Instance().Get<ITaskLifecycle>().TaskStart(camera->videoChannelId, taskId);
