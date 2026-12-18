@@ -65,6 +65,35 @@ util::ErrorEnum AiDetectorUnify::Init(std::optional<InferenceInputSize> input_si
     labels_                  = detector_->GetSelectedClassnames();
     joint_person_attributes_ = detector_->GetModelType() == "yolo26_person_attributes";
 
+    {
+        std::string secondary_err;
+        secondary_cfg_ = LoadSecondaryClassifierConfig(cfg_path_, secondary_err);
+        if (!secondary_err.empty()) {
+            LOG_ERRO("Init Secondary Classifier Config Failed. CfgPath:{}, {}", cfg_path_, secondary_err);
+            detector_.reset();
+            return util::ErrorEnum::Failed;
+        }
+        if (secondary_cfg_) {
+            secondary_classifier_ = std::make_unique<AiClassifierUnify>(
+                atomic_code_, secondary_cfg_->config_path, secondary_cfg_->model_path);
+            auto sret = secondary_classifier_->Init();
+            if (sret != util::ErrorEnum::Success) {
+                LOG_ERRO("Init Secondary Classifier Failed. CfgPath:{} ModelPath:{} Ret:{}",
+                         secondary_cfg_->config_path, secondary_cfg_->model_path, sret);
+                secondary_classifier_.reset();
+                secondary_cfg_.reset();
+                detector_.reset();
+                return util::ErrorEnum::Failed;
+            }
+            LOG_INFO(
+                "Init Secondary Classifier Ok. target={} blend={} crop_scale={:.2f} CfgPath:{} ModelPath:{} "
+                "min_score={:.2f} min_attr_score={:.2f}",
+                secondary_cfg_->target, secondary_cfg_->blend_mode, secondary_cfg_->crop_scale,
+                secondary_cfg_->config_path, secondary_cfg_->model_path, secondary_cfg_->min_score,
+                secondary_cfg_->min_attr_score);
+        }
+    }
+
     return util::ErrorEnum::Success;
 }
 
@@ -257,6 +286,40 @@ util::ErrorEnum AiDetectorUnify::Forward(const std::vector<VideoFramePtr>& image
                 }
             }
             result.push_back(std::move(el));
+        }
+        if (secondary_classifier_ && secondary_cfg_ && !result.empty()) {
+            std::vector<size_t> candidate_indices;
+            std::vector<AiDetectRstEl> probe_els;
+            for (size_t idx = 0; idx < result.size(); ++idx) {
+                if (ShouldRunSecondaryClassifier(result[idx], *secondary_cfg_)) {
+                    candidate_indices.push_back(idx);
+                    AiDetectRstEl probe;
+                    probe.box = ExpandSecondaryCropBox(result[idx].box, static_cast<int>(dims.at(2)),
+                                                       static_cast<int>(dims.at(1)), *secondary_cfg_);
+                    probe_els.push_back(std::move(probe));
+                }
+            }
+            if (!probe_els.empty()) {
+                const media::NativeVideoBufferPtr native_buf =
+                    i < native_buffers.size() ? native_buffers[i] : nullptr;
+                const auto sret = secondary_classifier_->Classify(images[i], probe_els, true, native_buf);
+                if (sret == util::ErrorEnum::Success) {
+                    for (size_t k = 0; k < candidate_indices.size(); ++k) {
+                        FuseSecondaryClassifierScores(result[candidate_indices[k]], probe_els[k].classifyRst,
+                                                      *secondary_cfg_);
+                    }
+                    if (secondary_cfg_->target == "primary" && secondary_cfg_->min_output_score > 0.0f) {
+                        const float min_out = secondary_cfg_->min_output_score;
+                        result.erase(std::remove_if(result.begin(), result.end(),
+                                                    [min_out](const AiDetectRstEl& el) {
+                                                        return el.confidence.confidence < min_out;
+                                                    }),
+                                     result.end());
+                    }
+                } else {
+                    LOG_WARN("Secondary Classifier Failed. Ret:{} candidates:{}", sret, probe_els.size());
+                }
+            }
         }
         results.push_back(result);
     }
