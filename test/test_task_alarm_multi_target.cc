@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "flow/alarm/TaskAlarm.h"
+#include "flow/alarm/TaskAlarmMng.h"
 #include "mock/MockAlarmRecordService.h"
 #include "mock/MockAppInfoService.h"
 #include "mock/MockCameraService.h"
@@ -262,6 +263,53 @@ TEST_CASE("Visual invalidation during event construction does not consume suppre
     send(std::make_shared<cosmo::service::VisualDecisionRun>("task", "new", "revision-2"));
     CHECK(alarm.GetAlarmRealCnt() == 1);
     CHECK(notifier.httpEvents.size() == 1);
+}
+
+TEST_CASE("Sibling alarm nodes retain their own properties and lifetime", "[alarm][flow-branch]") {
+    TaskAlarmDependencies mocks;
+    CapturingEventNotifier notifier;
+    cosmo::test::ScopedServiceOverride<cosmo::service::IEventNotifier> registration(notifier);
+    cosmo::TaskAlarmMng manager;
+    cosmo::ActionNode action;
+    action.actionId     = "BA_00004";
+    action.actionName   = "Alarm";
+    action.flowActionId = "plain";
+    auto& property      = action.configObject.params.emplace_back();
+    property.key        = "alarmProperty";
+    property.value      = "0";
+    auto plain          = manager.GetInst("channel", "task", action);
+    REQUIRE(plain);
+    CHECK(manager.GetInst("channel", "task") == plain);
+
+    action.flowActionId = "count";
+    property.value      = "8";
+    auto count          = manager.GetInst("channel", "task", action);
+    REQUIRE(count);
+    REQUIRE(count != plain);
+    CHECK(manager.GetInst("channel", "task", action) == count);
+    CHECK_FALSE(manager.GetInst("channel", "task"));
+
+    REQUIRE_CALL(mocks.cameraSvc, GetChannelName("channel")).TIMES(2).RETURN("Camera");
+    REQUIRE_CALL(mocks.configReadSvc, IsNetworkModel()).TIMES(2).RETURN(true);
+    REQUIRE_CALL(mocks.alarmRecordSvc, Insert(trompeloeil::_)).TIMES(2).RETURN(true);
+    auto frame = MakeTaskAlarmFrame();
+    frame->taskDataAlarm.alarmData->alarms.pop_back();
+    plain->HandFrame(cosmo::AlgDataCopy(frame));
+    count->HandFrame(cosmo::AlgDataCopy(frame));
+    REQUIRE(notifier.httpEvents.size() == 2);
+    CHECK_FALSE(notifier.httpEvents[0].bHaveProperty);
+    CHECK(notifier.httpEvents[1].bHaveProperty);
+    CHECK(notifier.httpEvents[1].property.type == cosmo::OnEventsPropertyType::PersonCount);
+    CHECK(notifier.httpEvents[1].property.personCount == 1);
+
+    REQUIRE(manager.DeleteInst(count));
+    CHECK(manager.GetInst("channel", "task") == plain);
+    CHECK_FALSE(manager.DeleteInst(count));
+    auto replacement = manager.GetInst("channel", "task", action);
+    REQUIRE(replacement);
+    CHECK(replacement != count);
+    CHECK(manager.DeleteInst(plain));
+    CHECK(manager.GetInst("channel", "task") == replacement);
 }
 
 TEST_CASE("TaskAlarm emits one event with all same-frame abnormal targets", "[alarm][batch][event]") {
