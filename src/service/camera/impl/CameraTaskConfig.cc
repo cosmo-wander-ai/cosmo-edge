@@ -1004,15 +1004,11 @@ util::ErrorEnum CameraServiceImpl::BindTaskLibPara(const std::string& cameraId,
 
     auto mutable_bind_libs = bindLibs;
     auto errc              = taskUnit->SetLibPara(mutable_bind_libs);
-    if (errc == util::ErrorEnum::Success) {
-        MsgTaskConfig cfg;
-        MsgDynamicKeyValue kv;
-        kv.key   = paramKey;
-        kv.value = util::JoinStrings(bindLibs);
-        cfg.params.push_back(std::move(kv));
-        if (taskUnit->IsReady()) {
-            errc = taskUnit->SetParams(cfg);
-        }
+    if (errc == util::ErrorEnum::Success && taskUnit->IsReady()) {
+        std::vector<MsgDynamicKeyValue> params(1);
+        params.front().key   = paramKey;
+        params.front().value = util::JoinStrings(bindLibs);
+        errc                 = taskUnit->SetParams(std::move(params));
     }
     return errc;
 }
