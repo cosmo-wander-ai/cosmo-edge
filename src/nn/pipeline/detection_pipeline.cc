@@ -427,6 +427,7 @@ Status Yolo26PersonAttributesPipeline::Init(const PipelineConfig& config, const 
     post->nms_detection_conf       = confidence;
     post->top_k                    = top_k;
     post->raw_output               = false;
+    post->nms_threshold            = pipeline_utils::ReadFloat(p, "nms_threshold", 1.0f);
     post->person_attribute_columns = row_width;
     model.output_node_infos.push_back(std::move(output));
     model_info_.models.push_back(std::move(model));
