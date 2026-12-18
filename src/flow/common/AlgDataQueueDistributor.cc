@@ -192,21 +192,26 @@ int AlgDataQueueDistributor::DistributorData(AlgDataPtr Data) {
     if (!Data) {
         return 0;
     }
-    int msgCount = 0;
     std::shared_lock<std::shared_mutex> lock(task_mtx_);
-    for (auto& taskGroup : tasks_) {
-        if (out_fps_ctl_.IsFilter(data_index_, taskGroup.max_task_fps,
-                                  Data->firstTimePoint)) {  // Frame rate filtering
+    std::vector<std::shared_ptr<AlgDataQueue<AlgDataPtr>>> queues;
+    for (const auto& taskGroup : tasks_) {
+        if (out_fps_ctl_.IsFilter(data_index_, taskGroup.max_task_fps, Data->firstTimePoint) ||
+            !taskGroup.que) {
             continue;
         }
-
-        if (taskGroup.que) {
-            msgCount += 1;
+        if (tasks_.size() == 1) {
             taskGroup.que->Insert(Data);
+            return 1;
         }
+        queues.push_back(taskGroup.que);
     }
 
-    return msgCount;
+    // Consumers can mutate targets and alarms as soon as Insert wakes them.
+    // Keep the source unpublished while copying it for sibling queues.
+    for (const auto& queue : queues) {
+        queue->Insert(queues.size() > 1 ? AlgDataCopy(Data) : Data);
+    }
+    return static_cast<int>(queues.size());
 }
 
 int AlgDataQueueDistributor::DistributorData(AlgDataPtr Frame, VideoFramePtr Data,

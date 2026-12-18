@@ -72,6 +72,60 @@ TEST_CASE("AlgDataQueueDistributor multiple FPS", "[Distributor]") {
     REQUIRE(dist.GetMaxFps() >= 8.0f);
 }
 
+TEST_CASE("Classifier fan-out isolates mutable results across sibling rules", "[Distributor][flow-branch]") {
+    AlgDataQueueDistributor dist("classifier");
+    auto first          = makeTask("channel", "task", std::string(BALogicalJudgment_Code), -1.0f);
+    first.flowActionId  = "rule-a";
+    auto second         = first;
+    second.flowActionId = "rule-b";
+    second.que          = std::make_shared<AlgDataQueue<AlgDataPtr>>("task-rule-b");
+    REQUIRE(dist.RegistProcQueue(first));
+    REQUIRE(dist.RegistProcQueue(second));
+
+    auto frame                                   = std::make_shared<AlgData>();
+    frame->dataType                              = AlgDataType::TaskDataClassify;
+    auto result                                  = std::make_shared<DataDetTrackClassify>();
+    auto& target                                 = result->targets.emplace_back();
+    target.bLogicResult                          = true;
+    target.alarmAnnotations.emplace_back().label = "matched";
+    frame->SetTaskResult(frame->dataType, result);
+    frame->taskDataAlarm.alarmData                                     = std::make_shared<DataAlarm>();
+    frame->taskDataAlarm.alarmData->alarms.emplace_back().flowActionId = "upstream";
+
+    REQUIRE(dist.DistributorData(frame) == 2);
+    auto a = first.que->Pop();
+    auto b = second.que->Pop();
+    REQUIRE(a);
+    REQUIRE(b);
+    REQUIRE(a != b);
+    auto aResult = a->GetTaskResult(frame->dataType);
+    auto bResult = b->GetTaskResult(frame->dataType);
+    REQUIRE(aResult);
+    REQUIRE(bResult);
+    REQUIRE(aResult->targets.size() == 1);
+    REQUIRE(bResult->targets.size() == 1);
+    REQUIRE(a->taskDataAlarm.alarmData);
+    REQUIRE(b->taskDataAlarm.alarmData);
+
+    // The other rule may finish before the first sensitivity node reads its frame.
+    bResult->targets.front().bLogicResult = false;
+    bResult->targets.front().alarmAnnotations.clear();
+    a->taskDataAlarm.alarmData->alarms.clear();
+    CHECK(aResult->targets.front().bLogicResult);
+    REQUIRE(aResult->targets.front().alarmAnnotations.size() == 1);
+    CHECK(aResult->targets.front().alarmAnnotations.front().label == "matched");
+    REQUIRE(b->taskDataAlarm.alarmData->alarms.size() == 1);
+    CHECK(b->taskDataAlarm.alarmData->alarms.front().flowActionId == "upstream");
+    CHECK(target.bLogicResult);
+    CHECK(frame->taskDataAlarm.alarmData->alarms.size() == 1);
+
+    REQUIRE(dist.RemoveProcQueue(second));
+    REQUIRE(dist.DistributorData(frame) == 1);
+    CHECK(first.que->Pop() == frame);
+    CHECK_FALSE(second.que->Pop());
+    REQUIRE(dist.RemoveProcQueue(first));
+}
+
 TEST_CASE("AlgDataQueueDistributor sign changes", "[Distributor]") {
     AlgDataQueueDistributor dist("sign_dist");
     int sign0 = dist.GetSign();

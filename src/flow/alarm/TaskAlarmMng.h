@@ -12,25 +12,35 @@ class TaskAlarmMng : public VectorActionMng<TaskAlarm> {
 public:
     TaskAlarmMng() : VectorActionMng("TaskAlarmMng") {}
 
-    // Return existing instance; return nullptr if not found
+    // A task-only lookup is unambiguous only for a single alarm node.
     TaskAlarmPtr GetInst(const std::string& /*channelId*/, const std::string& taskId) {
-        return FindByTaskId(taskId);
+        std::shared_lock<std::shared_mutex> lock(mtx);
+        TaskAlarmPtr match;
+        for (const auto& inst : insts) {
+            if (inst->GetTaskId() != taskId)
+                continue;
+            if (match)
+                return nullptr;
+            match = inst;
+        }
+        return match;
     }
 
-    // Return existing instance, or create a new one if not found
+    // Sibling alarm nodes can have different properties and suppression state.
     TaskAlarmPtr GetInst(const std::string& channelId, const std::string& taskId, ActionNode& action) {
-        auto inst = FindByTaskId(taskId);
-        if (inst) {
-            return inst;
-        }
         std::lock_guard<std::shared_mutex> lock(mtx);
-        inst = FindByTaskIdUnlocked(taskId);
+        auto inst = FindByTaskAndFlowUnlocked(taskId, action.flowActionId);
         if (inst) {
             return inst;
         }
         auto newInst = std::make_shared<TaskAlarm>(channelId, taskId, action);
         insts.push_back(newInst);
         return newInst;
+    }
+
+protected:
+    bool MatchForDelete(const InstPtr& existing, const InstPtr& target) const override {
+        return existing == target;
     }
 };
 }  // namespace cosmo
