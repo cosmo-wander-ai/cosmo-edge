@@ -22,6 +22,7 @@ public:
         std::string word_table_path;
         int device_id = 0;
         std::optional<InferenceInputSize> input_size;
+        bool force_classification_crop = false;
     };
 
     DefaultComponent(const Options& options, std::string json_path, std::string model_path,
