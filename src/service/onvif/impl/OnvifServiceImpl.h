@@ -32,7 +32,8 @@ private:
         bool resolving{false};
         std::chrono::steady_clock::time_point retryAfter{};
     };
-    onvif::Config ReadRequest(const nlohmann::json& request, const std::string& source) const;
+    onvif::Config ReadRequest(const nlohmann::json& request, const std::string& source,
+                              bool managed = false) const;
     void Persist(const std::map<std::string, Entry>& entries) const;
     mutable std::mutex entries_mtx_;
     std::mutex writer_mtx_;

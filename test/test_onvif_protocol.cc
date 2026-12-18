@@ -415,3 +415,67 @@ TEST_CASE("ONVIF persisted credentials survive restart and edits preserve omitte
     removed.Init();
     CHECK(removed.Revision(source) == 0);
 }
+
+TEST_CASE("ONVIF edits preserve blank passwords independently across restart", "[onvif][onvif-credentials]") {
+    ConfigRoot paths;
+    SoapCamera camera;
+    cosmo::service::OnvifServiceImpl service;
+    service.Init();
+    const auto source = service.Save({{"endpoint", camera.endpoint},
+                                      {"username", "operator"},
+                                      {"password", "camera-pass"},
+                                      {"profileToken", "main"},
+                                      {"rtspUsername", "media"},
+                                      {"rtspPassword", "stream-pass"}});
+    const std::atomic<bool> running{true};
+    const auto check = [&](cosmo::service::OnvifServiceImpl& current, const std::string& userinfo) {
+        const auto metadata = current.Describe(source);
+        CHECK(metadata.at("hasPassword") == true);
+        CHECK(metadata.at("hasRtspPassword") == true);
+        CHECK_FALSE(metadata.contains("password"));
+        CHECK_FALSE(metadata.contains("rtspPassword"));
+        const auto resolved = current.Resolve(source, running);
+        REQUIRE(resolved.error.empty());
+        CHECK(resolved.mediaUrl == "rtsp://" + userinfo + "@127.0.0.1:554/live");
+    };
+
+    for (const auto* name : {"renamed", "original"}) {
+        REQUIRE(service.Save({{"channelName", name}, {"password", ""}, {"rtspPassword", ""}}, source) ==
+                source);
+        check(service, "operator:camera-pass");
+    }
+    cosmo::service::OnvifServiceImpl restarted;
+    restarted.Init();
+    check(restarted, "operator:camera-pass");
+    restarted.Save({{"separateRtspCredentials", true}, {"password", "new-camera"}, {"rtspPassword", ""}},
+                   source);
+    check(restarted, "media:stream-pass");
+    restarted.Save({{"password", ""}, {"rtspPassword", "new-stream"}}, source);
+    check(restarted, "media:new-stream");
+    restarted.Save({{"separateRtspCredentials", false}}, source);
+    check(restarted, "operator:new-camera");
+
+    const auto revision = restarted.Revision(source);
+    CHECK_THROWS_AS(restarted.Save({{"password", nullptr}}, source), nlohmann::json::type_error);
+    CHECK_THROWS_WITH(restarted.Save({{"rtspPassword", std::string(1025, 'x')}}, source),
+                      "invalid_parameter");
+    CHECK(restarted.Revision(source) == revision);
+}
+
+TEST_CASE("ONVIF managed snapshots retain explicit empty password semantics", "[onvif][onvif-credentials]") {
+    ConfigRoot paths;
+    cosmo::service::OnvifServiceImpl service;
+    service.Init();
+    const auto source     = "onvif://managed-" + std::string(32, 'a');
+    nlohmann::json config = {{"endpoint", "192.0.2.1"},
+                             {"username", "operator"},
+                             {"password", "camera-pass"},
+                             {"profileToken", "main"},
+                             {"rtspPassword", "stream-pass"}};
+    service.SaveManaged(config, source);
+    config["password"]     = "";
+    config["rtspPassword"] = "";
+    service.SaveManaged(config, source);
+    CHECK(service.Describe(source).at("hasPassword") == false);
+    CHECK(service.Describe(source).at("hasRtspPassword") == false);
+}
