@@ -140,7 +140,8 @@ void OnvifServiceImpl::Init() {
     entries_ = std::move(loaded);
     ready_   = true;
 }
-onvif::Config OnvifServiceImpl::ReadRequest(const Json& request, const std::string& source) const {
+onvif::Config OnvifServiceImpl::ReadRequest(const Json& request, const std::string& source,
+                                            bool managed) const {
     onvif::Config config;
     if (!source.empty()) {
         std::lock_guard<std::mutex> lock(entries_mtx_);
@@ -149,14 +150,20 @@ onvif::Config OnvifServiceImpl::ReadRequest(const Json& request, const std::stri
             throw std::runtime_error("source_not_found");
         config = it->second.config;
     }
+    // A blank password in an edit or probe means reuse the saved secret. Managed saves supply a full config.
+    const auto read_password = [&](const char* key, std::string& password) {
+        if (!managed && !source.empty() && request.contains(key) && request.at(key) == "")
+            return;
+        ReadField(request, key, password);
+    };
     ReadField(request, "endpoint", config.endpoint, 2048);
     ReadField(request, "username", config.username, 256);
-    ReadField(request, "password", config.password);
+    read_password("password", config.password);
     ReadField(request, "profileToken", config.profileToken, 256);
     ReadField(request, "videoSourceToken", config.videoSourceToken, 256);
     ReadField(request, "uuid", config.uuid, 256);
     ReadField(request, "rtspUsername", config.rtspUsername, 256);
-    ReadField(request, "rtspPassword", config.rtspPassword);
+    read_password("rtspPassword", config.rtspPassword);
     config.separateRtspCredentials = request.value("separateRtspCredentials", config.separateRtspCredentials);
     config.endpoint                = onvif::NormalizeEndpoint(config.endpoint);
     if (config.username.empty())
@@ -219,7 +226,7 @@ std::string OnvifServiceImpl::SaveSource(const Json& request, const std::string&
         std::lock_guard<std::mutex> lock(entries_mtx_);
         exists = entries_.count(source) != 0;
     }
-    auto config = ReadRequest(request, managed && !exists ? "" : source);
+    auto config = ReadRequest(request, managed && !exists ? "" : source, managed);
     if (config.profileToken.empty())
         throw std::runtime_error("no_profile_selected");
     const auto id = source.empty() ? "onvif://" + util::GenerateUUID() : source;
