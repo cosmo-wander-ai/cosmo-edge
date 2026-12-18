@@ -12,40 +12,41 @@
 namespace cosmo {
 namespace {
 
-namespace fs = std::filesystem;
+    namespace fs = std::filesystem;
 
-bool IsSafeRelativeFilename(const std::string& name) {
-    if (name.empty()) {
-        return false;
+    bool IsSafeRelativeFilename(const std::string& name) {
+        if (name.empty()) {
+            return false;
+        }
+        const fs::path p(name);
+        if (p.is_absolute() || p.has_parent_path()) {
+            return false;
+        }
+        const std::string filename = p.filename().string();
+        return !filename.empty() && filename != "." && filename != "..";
     }
-    const fs::path p(name);
-    if (p.is_absolute() || p.has_parent_path()) {
-        return false;
-    }
-    const std::string filename = p.filename().string();
-    return !filename.empty() && filename != "." && filename != "..";
-}
 
-bool ValidProbability(float value) {
-    return std::isfinite(value) && value >= 0.0f && value <= 1.0f;
-}
-
-float BlendScore(float s1, float s2, float weight, const std::string& blend_mode) {
-    if (blend_mode == "geometric") {
-        const float c1 = std::clamp(s1, 1e-6f, 1.0f);
-        const float c2 = std::clamp(s2, 1e-6f, 1.0f);
-        return std::clamp(std::pow(c1, 1.0f - weight) * std::pow(c2, weight), 0.0f, 1.0f);
+    bool ValidProbability(float value) {
+        return std::isfinite(value) && value >= 0.0f && value <= 1.0f;
     }
-    return std::clamp((1.0f - weight) * s1 + weight * s2, 0.0f, 1.0f);
-}
+
+    float BlendScore(float s1, float s2, float weight, const std::string& blend_mode) {
+        if (blend_mode == "geometric") {
+            const float c1 = std::clamp(s1, 1e-6f, 1.0f);
+            const float c2 = std::clamp(s2, 1e-6f, 1.0f);
+            return std::clamp(std::pow(c1, 1.0f - weight) * std::pow(c2, weight), 0.0f, 1.0f);
+        }
+        return std::clamp((1.0f - weight) * s1 + weight * s2, 0.0f, 1.0f);
+    }
 
 }  // namespace
 
-std::optional<SecondaryClassifierConfig> LoadSecondaryClassifierConfig(
-    const std::string& detector_cfg_path, std::string& error_out) {
+std::optional<SecondaryClassifierConfig> LoadSecondaryClassifierConfig(const std::string& detector_cfg_path,
+                                                                       std::string& error_out) {
     error_out.clear();
     nlohmann::json doc;
     if (util::JsonFileUtil::ReadJsonFile(detector_cfg_path, doc) != util::ErrorEnum::Success) {
+        error_out = "Cannot read detector configuration";
         return std::nullopt;
     }
     const auto it = doc.find("secondary_classifier");
@@ -71,6 +72,11 @@ std::optional<SecondaryClassifierConfig> LoadSecondaryClassifierConfig(
     SecondaryClassifierConfig cfg;
     cfg.enabled = true;
 
+    if ((obj.contains("config_file") && !obj["config_file"].is_string()) ||
+        (obj.contains("model_file") && !obj["model_file"].is_string())) {
+        error_out = "secondary_classifier config_file/model_file must be strings";
+        return std::nullopt;
+    }
     const std::string config_file = obj.value("config_file", std::string("secondary_config.cfg"));
     const std::string model_file  = obj.value("model_file", std::string("secondary.cenn"));
     if (!IsSafeRelativeFilename(config_file) || !IsSafeRelativeFilename(model_file)) {
@@ -81,7 +87,8 @@ std::optional<SecondaryClassifierConfig> LoadSecondaryClassifierConfig(
     const fs::path base_dir = fs::path(detector_cfg_path).parent_path();
     const fs::path cfg_path = base_dir / config_file;
     const fs::path nn_path  = base_dir / model_file;
-    if (!fs::exists(cfg_path) || !fs::exists(nn_path)) {
+    std::error_code ec;
+    if (!fs::is_regular_file(cfg_path, ec) || !fs::is_regular_file(nn_path, ec)) {
         error_out = "secondary_classifier files not found in model directory";
         return std::nullopt;
     }
@@ -242,9 +249,6 @@ bool ShouldRunSecondaryClassifier(const AiDetectRstEl& target, const SecondaryCl
     if (!target.hasJointPersonAttributes) {
         return false;
     }
-    if (cfg.target_labels.empty()) {
-        return true;
-    }
     for (const auto& score : target.classifyRst) {
         if (score.source != AiAnnotationSource::Classification ||
             score.atomic_code != target.confidence.atomic_code || !std::isfinite(score.confidence)) {
@@ -253,8 +257,8 @@ bool ShouldRunSecondaryClassifier(const AiDetectRstEl& target, const SecondaryCl
         if (score.confidence < cfg.min_attr_score) {
             continue;
         }
-        if (std::find(cfg.target_labels.begin(), cfg.target_labels.end(), score.label) !=
-            cfg.target_labels.end()) {
+        if (cfg.target_labels.empty() || std::find(cfg.target_labels.begin(), cfg.target_labels.end(),
+                                                   score.label) != cfg.target_labels.end()) {
             return true;
         }
     }
@@ -293,6 +297,9 @@ void FuseSecondaryClassifierScores(AiDetectRstEl& target, const std::vector<AiCo
         }
         target.confidence.confidence =
             BlendScore(target.confidence.confidence, s2_it->second, w_it->second, cfg.blend_mode);
+        if (target.confidence.confidence < cfg.min_output_score) {
+            target.bFilter = true;
+        }
         return;
     }
 

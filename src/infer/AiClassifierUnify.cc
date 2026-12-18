@@ -18,13 +18,14 @@ AiClassifierUnify::~AiClassifierUnify() {
     LOG_INFO("{}", "AiClassifierUnify Delete");
 }
 
-util::ErrorEnum AiClassifierUnify::Init() {
+util::ErrorEnum AiClassifierUnify::Init(bool force_box_crop) {
     if (classifier_) {
         LOG_WARN("{}", "Init SDK Classifier Failed. Already Init");
         return util::ErrorEnum::Created;
     }
 
     cosmo::nn::DefaultComponent::Options options;
+    options.force_classification_crop = force_box_crop;
     classifier_ =
         std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType());
     LOG_DEBUG("DEBUG: Classifier {} Init", model_path_);
@@ -148,7 +149,14 @@ util::ErrorEnum AiClassifierUnify::Classify(const std::vector<VideoFramePtr>& im
         return util::ErrorEnum::AI_PARSE_OUTPUT_FAILED;
     }
 
-    for (size_t i = 0; i < outputs.size(); i++) {
+    // Fixed-batch classifiers can return padding after the last requested ROI.
+    if (outputs.size() < io_rst.size() ||
+        (outputs.size() != io_rst.size() && outputs.size() != max_batch_size_)) {
+        LOG_ERRO("Classifier output count:{} does not match input batch:{} or capacity:{}", outputs.size(),
+                 io_rst.size(), max_batch_size_);
+        return util::ErrorEnum::AI_PARSE_OUTPUT_FAILED;
+    }
+    for (size_t i = 0; i < io_rst.size(); i++) {
         AppendClassifyResults(io_rst[i], outputs.at(i));
     }
 

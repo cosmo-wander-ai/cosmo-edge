@@ -45,55 +45,43 @@ util::ErrorEnum AiDetectorUnify::Init(std::optional<InferenceInputSize> input_si
     try {
         cosmo::nn::DefaultComponent::Options options;
         options.input_size = input_size;
-        detector_ =
+        auto detector =
             std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType());
-    } catch (const std::exception& e) {
-        LOG_ERRO("Init SDK Detector Failed. CfgPath:{} ModelPath:{}, {}", cfg_path_, model_path_, e.what());
-        detector_.reset();
-        return util::ErrorEnum::Failed;
-    }
-
-    if (!detector_) {
-        LOG_ERRO("Init SDK Detector Failed. CfgPath:{} ModelPath:{}", cfg_path_, model_path_);
-        return util::ErrorEnum::Failed;
-    }
-    LOG_INFO("Init SDK Detector Ok. CfgPath:{} ModelPath:{}", cfg_path_, model_path_);
-
-    max_batch_size_ = static_cast<size_t>(detector_->GetMaxBatchSize());
-    LOG_DEBUG("{} Detector Max Batch Size {}", model_path_, max_batch_size_);
-
-    labels_                  = detector_->GetSelectedClassnames();
-    joint_person_attributes_ = detector_->GetModelType() == "yolo26_person_attributes";
-
-    {
         std::string secondary_err;
-        secondary_cfg_ = LoadSecondaryClassifierConfig(cfg_path_, secondary_err);
+        auto secondary_cfg = LoadSecondaryClassifierConfig(cfg_path_, secondary_err);
         if (!secondary_err.empty()) {
             LOG_ERRO("Init Secondary Classifier Config Failed. CfgPath:{}, {}", cfg_path_, secondary_err);
-            detector_.reset();
             return util::ErrorEnum::Failed;
         }
-        if (secondary_cfg_) {
-            secondary_classifier_ = std::make_unique<AiClassifierUnify>(
-                atomic_code_, secondary_cfg_->config_path, secondary_cfg_->model_path);
-            auto sret = secondary_classifier_->Init();
-            if (sret != util::ErrorEnum::Success) {
-                LOG_ERRO("Init Secondary Classifier Failed. CfgPath:{} ModelPath:{} Ret:{}",
-                         secondary_cfg_->config_path, secondary_cfg_->model_path, sret);
-                secondary_classifier_.reset();
-                secondary_cfg_.reset();
-                detector_.reset();
+        std::unique_ptr<AiClassifierUnify> secondary;
+        if (secondary_cfg) {
+            secondary = std::make_unique<AiClassifierUnify>(atomic_code_, secondary_cfg->config_path,
+                                                            secondary_cfg->model_path);
+            if (secondary->Init(/*force_box_crop=*/true) != util::ErrorEnum::Success) {
+                LOG_ERRO("Init Secondary Classifier Failed. CfgPath:{}", secondary_cfg->config_path);
                 return util::ErrorEnum::Failed;
             }
             LOG_INFO(
                 "Init Secondary Classifier Ok. target={} blend={} crop_scale={:.2f} CfgPath:{} ModelPath:{} "
                 "min_score={:.2f} min_attr_score={:.2f}",
-                secondary_cfg_->target, secondary_cfg_->blend_mode, secondary_cfg_->crop_scale,
-                secondary_cfg_->config_path, secondary_cfg_->model_path, secondary_cfg_->min_score,
-                secondary_cfg_->min_attr_score);
+                secondary_cfg->target, secondary_cfg->blend_mode, secondary_cfg->crop_scale,
+                secondary_cfg->config_path, secondary_cfg->model_path, secondary_cfg->min_score,
+                secondary_cfg->min_attr_score);
         }
-    }
 
+        // Publish both stages together so a failed initialization can be retried.
+        max_batch_size_          = static_cast<size_t>(detector->GetMaxBatchSize());
+        labels_                  = detector->GetSelectedClassnames();
+        joint_person_attributes_ = detector->GetModelType() == "yolo26_person_attributes";
+        secondary_cfg_           = std::move(secondary_cfg);
+        secondary_classifier_    = std::move(secondary);
+        detector_                = std::move(detector);
+    } catch (const std::exception& e) {
+        LOG_ERRO("Init SDK Detector Failed. CfgPath:{} ModelPath:{}, {}", cfg_path_, model_path_, e.what());
+        return util::ErrorEnum::Failed;
+    }
+    LOG_INFO("Init SDK Detector Ok. CfgPath:{} ModelPath:{}", cfg_path_, model_path_);
+    LOG_DEBUG("{} Detector Max Batch Size {}", model_path_, max_batch_size_);
     return util::ErrorEnum::Success;
 }
 
@@ -309,11 +297,8 @@ util::ErrorEnum AiDetectorUnify::Forward(const std::vector<VideoFramePtr>& image
                                                       *secondary_cfg_);
                     }
                     if (secondary_cfg_->target == "primary" && secondary_cfg_->min_output_score > 0.0f) {
-                        const float min_out = secondary_cfg_->min_output_score;
                         result.erase(std::remove_if(result.begin(), result.end(),
-                                                    [min_out](const AiDetectRstEl& el) {
-                                                        return el.confidence.confidence < min_out;
-                                                    }),
+                                                    [](const AiDetectRstEl& el) { return el.bFilter; }),
                                      result.end());
                     }
                 } else {

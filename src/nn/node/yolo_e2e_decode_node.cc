@@ -268,7 +268,7 @@ Status YoloE2EDecodeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blo
                 dst[valid_count * top_col + 4] = src[idx * box_col + 4];
                 dst[valid_count * top_col + 5] = src[idx * box_col + 5];
                 const auto* source_scores      = src + idx * box_col + kPersonAttributeDetectionColumns;
-                auto* target_scores            = dst + valid_count * top_col + kPersonAttributeDetectionColumns;
+                auto* target_scores = dst + valid_count * top_col + kPersonAttributeDetectionColumns;
                 std::copy_n(source_scores, box_col - kPersonAttributeDetectionColumns, target_scores);
                 valid_count++;
             }

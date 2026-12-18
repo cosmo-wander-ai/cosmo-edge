@@ -1,20 +1,41 @@
-#include "catch_amalgamated.hpp"
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "catch_amalgamated.hpp"
 #include "infer/SecondaryClassifier.h"
 #include "nn/core/blob.h"
 #include "nn/node/yolo_e2e_decode_node.h"
 #include "nn/utils/op.h"
+#include "util/UuidUtil.h"
+
+#ifdef COSMO_NN_USE_CPU_BACKEND
+#include "infer/AiDetectorUnify.h"
+#include "onnxruntime_cxx_api.h"
+#include "support/ScopedFrameMemoryPool.h"
+#endif
 
 namespace fs = std::filesystem;
 using namespace cosmo;
 
 namespace {
+
+struct ModelDirectory {
+    fs::path path = fs::temp_directory_path() / util::GenerateUUID();
+    ModelDirectory() {
+        REQUIRE(fs::create_directory(path));
+    }
+    ~ModelDirectory() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
 
 AiDetectRstEl MakeSecondaryTarget(float primary_conf, const std::vector<std::pair<std::string, float>>& attrs,
                                   const std::string& code = "9000001") {
@@ -46,7 +67,93 @@ float FindAttrScore(const std::vector<AiAttribute>& attrs, const std::string& la
     return -1.0f;
 }
 
+#ifdef COSMO_NN_USE_CPU_BACKEND
+// The verifier exposes the first normalized pixel as its score and returns three padding rows.
+void WriteTestNetwork(const fs::path& path, bool verifier) {
+    Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "secondary-classifier-test");
+    Ort::Graph graph;
+    const int size                   = verifier ? 2 : 32;
+    const std::vector<int64_t> shape = verifier ? std::vector<int64_t>{4, 3} : std::vector<int64_t>{1, 4, 6};
+    const Ort::TensorTypeAndShapeInfo input_type(ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, {1, 3, size, size});
+    const Ort::TensorTypeAndShapeInfo output_type(ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, shape);
+    std::vector<Ort::ValueInfo> inputs, outputs;
+    inputs.emplace_back("images", Ort::TypeInfo::CreateTensorInfo(input_type.GetConst()).GetConst());
+    outputs.emplace_back("output", Ort::TypeInfo::CreateTensorInfo(output_type.GetConst()).GetConst());
+    graph.SetInputs(inputs);
+    graph.SetOutputs(outputs);
+    Ort::AllocatorWithDefaultOptions allocator;
+    if (verifier) {
+        const int64_t rank = 2;
+        auto dims          = Ort::Value::CreateTensor<int64_t>(allocator, &rank, 1);
+        std::copy(shape.begin(), shape.end(), dims.GetTensorMutableData<int64_t>());
+        graph.AddInitializer("shape", dims, false);
+        Ort::Node reshape("Reshape", "", "scores", {"images", "shape"}, {"output"});
+        graph.AddNode(reshape);
+    } else {
+        // Two eligible boxes, an unrelated label and a box below the stage-two gate.
+        const float boxes[] = {4, 4,  9, 9,  .81f, 0, 20, 4,  25, 9,  .81f, 0,
+                               4, 16, 9, 21, .2f,  1, 20, 16, 25, 21, .12f, 0};
+        auto rows           = Ort::Value::CreateTensor<float>(allocator, shape.data(), shape.size());
+        std::copy(std::begin(boxes), std::end(boxes), rows.GetTensorMutableData<float>());
+        graph.AddInitializer("output", rows, false);
+    }
+    Ort::Model model({{"", 13}});
+    model.AddGraph(graph);
+    Ort::SessionOptions options;
+    options.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
+    options.SetIntraOpNumThreads(1).SetOptimizedModelFilePath(path.c_str());
+    Ort::Session session(env, model, options);
+}
+#endif
+
 }  // namespace
+
+#ifdef COSMO_NN_USE_CPU_BACKEND
+TEST_CASE("Secondary classifier retries initialization and filters only fused ROIs with padded outputs",
+          "[secondary_classifier]") {
+    ModelDirectory directory;
+    const auto& dir = directory.path;
+    std::ofstream(dir / "config.json") << R"({
+        "model_type":"yolo26_det","models":[{"inputs":[{"name":"images","shape":[1,3,32,32]}],
+        "outputs":[{"name":"output","shape":[1,4,6]}],"params":{"input_size":[32,32],"confidence_threshold":0.1}}],
+        "labels":[{"id":"0","name":"target","threshold":[0.1]},{"id":"1","name":"other","threshold":[0.1]}],
+        "secondary_classifier":{"target":"primary","target_labels":["target"],"min_score":0.15,
+        "min_output_score":0.25,"crop_scale":2.0,"blend_mode":"geometric","blend_weights":{"target":0.5}}
+    })";
+    std::ofstream(dir / "secondary_config.cfg") << R"({
+        "model_type":"classify","models":[{"max_batch":4,"inputs":[{"name":"images","shape":[1,3,2,2]}],
+        "outputs":[{"name":"output","shape":[4,3]}],"params":{"input_size":[2,2],"normalize_scale":0.00392156862745098}}],
+        "labels":[{"id":"0","name":"target","threshold":[0]}]
+    })";
+    WriteTestNetwork(dir / "model.onnx", false);
+    std::ofstream(dir / "secondary.cenn") << "invalid model";
+    AiDetectorUnify detector("test", (dir / "config.json").string(), (dir / "model.onnx").string());
+    REQUIRE(detector.Init() == util::ErrorEnum::Failed);
+    size_t batch = 0;
+    REQUIRE(detector.GetMaxBatchSize(batch) == util::ErrorEnum::NotInit);
+    WriteTestNetwork(dir / "secondary.cenn", true);
+    REQUIRE(detector.Init() == util::ErrorEnum::Success);
+
+    test::ScopedFrameMemoryPool pool;
+    auto image = std::make_shared<media::VideoFrame>(32, 32, media::PixelFormat::PIXEL_BGR8);
+    REQUIRE(image->Active());
+    for (int y = 0; y < 32; ++y) {
+        auto* row = image->GetData() + y * 32 * 3;
+        std::fill_n(row, 16 * 3, 0);
+        std::fill_n(row + 16 * 3, 16 * 3, 255);
+    }
+    std::vector<std::vector<AiDetectRstEl>> results;
+    REQUIRE(detector.Detect({image}, {}, results) == util::ErrorEnum::Success);
+    REQUIRE(results.size() == 1);
+    const auto& kept = results.front();
+    REQUIRE(kept.size() == 3);
+    CHECK(kept[0].box.x == 20);
+    CHECK(kept[0].confidence.confidence == Catch::Approx(.90f).margin(1e-5f));
+    CHECK(kept[1].confidence.label == "other");
+    CHECK(kept[1].confidence.confidence == Catch::Approx(.20f));
+    CHECK(kept[2].confidence.confidence == Catch::Approx(.12f));
+}
+#endif
 
 TEST_CASE("SecondaryClassifier secondary-target gating enforces score and label thresholds",
           "[secondary_classifier]") {
@@ -65,6 +172,11 @@ TEST_CASE("SecondaryClassifier secondary-target gating enforces score and label 
 
     auto hit = MakeSecondaryTarget(0.60f, {{"attr_0", 0.12f}, {"attr_2", 0.85f}});
     REQUIRE(ShouldRunSecondaryClassifier(hit, cfg));
+
+    cfg.target_labels.clear();
+    REQUIRE_FALSE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.8f, {}), cfg));
+    REQUIRE_FALSE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.8f, {{"other", 0.09f}}), cfg));
+    REQUIRE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.8f, {{"other", 0.10f}}), cfg));
 }
 
 TEST_CASE("SecondaryClassifier blends secondary scores linearly with blend_min_score gate",
@@ -135,6 +247,15 @@ TEST_CASE("SecondaryClassifier primary-target mode supports ROI scale and geomet
     };
     FuseSecondaryClassifierScores(neg, s2_neg, cfg);
     REQUIRE(neg.confidence.confidence == Catch::Approx(0.18f).margin(1e-4f));
+    REQUIRE(neg.bFilter);
+
+    AiDetectRstEl unmatched;
+    unmatched.confidence = {"label_a", "9000002", 0.20f, AiAnnotationSource::Detection, "m3"};
+    FuseSecondaryClassifierScores(unmatched, {s2_neg.back()}, cfg);
+    REQUIRE_FALSE(unmatched.bFilter);
+    cfg.blend_min_score = 0.30f;
+    FuseSecondaryClassifierScores(unmatched, s2_neg, cfg);
+    REQUIRE_FALSE(unmatched.bFilter);
 
     AiDetectRstEl pos;
     pos.confidence = {"label_b", "9000002", 0.80f, AiAnnotationSource::Detection, "m2"};
@@ -147,13 +268,13 @@ TEST_CASE("SecondaryClassifier primary-target mode supports ROI scale and geomet
     FuseSecondaryClassifierScores(pos, s2_pos, cfg);
     const float expected = std::pow(0.80f, 0.70f) * std::pow(0.90f, 0.30f);
     REQUIRE(pos.confidence.confidence == Catch::Approx(expected).margin(1e-4f));
+    REQUIRE_FALSE(pos.bFilter);
 }
 
 TEST_CASE("LoadSecondaryClassifierConfig parses optional block and rejects traversal",
           "[secondary_classifier]") {
-    const fs::path tmp_dir = fs::temp_directory_path() / "cosmo_test_secondary_classifier";
-    fs::remove_all(tmp_dir);
-    fs::create_directories(tmp_dir);
+    ModelDirectory directory;
+    const auto& tmp_dir = directory.path;
 
     const fs::path det_cfg = tmp_dir / "config.json";
     {
@@ -208,7 +329,12 @@ TEST_CASE("LoadSecondaryClassifierConfig parses optional block and rejects trave
     REQUIRE_FALSE(LoadSecondaryClassifierConfig(det_cfg.string(), err).has_value());
     REQUIRE_FALSE(err.empty());
 
-    fs::remove_all(tmp_dir);
+    for (const auto* invalid : {R"({"secondary_classifier":{"config_file":42}})",
+                                R"({"secondary_classifier":{"model_file":null}})"}) {
+        std::ofstream(det_cfg) << invalid;
+        REQUIRE_FALSE(LoadSecondaryClassifierConfig(det_cfg.string(), err).has_value());
+        REQUIRE_FALSE(err.empty());
+    }
 }
 
 TEST_CASE("YoloE2EDecodeNode applies optional IoU NMS for multi-column decode", "[secondary_classifier]") {
@@ -227,14 +353,10 @@ TEST_CASE("YoloE2EDecodeNode applies optional IoU NMS for multi-column decode", 
     in_desc.device_type = DEVICE_CPU;
     in_desc.data_type   = DATA_TYPE_FLOAT;
     in_desc.dims        = {1, 3, 8};
-    std::vector<float> in_data{
-        // Row 0: high-score box [10, 10, 50, 50], score=0.90, cls=0, attrs=[0.8, 0.2]
-        10.f, 10.f, 50.f, 50.f, 0.90f, 0.f, 0.80f, 0.20f,
-        // Row 1: heavily overlapping duplicate [12, 12, 52, 52], score=0.75 (IoU > 0.5 -> suppressed)
-        12.f, 12.f, 52.f, 52.f, 0.75f, 0.f, 0.10f, 0.90f,
-        // Row 2: distinct box [100, 100, 140, 140], score=0.60 -> kept
-        100.f, 100.f, 140.f, 140.f, 0.60f, 0.f, 0.30f, 0.70f,
-    };
+    // Two overlapping boxes with different attributes, followed by an independent box.
+    std::vector<float> in_data{10.f,  10.f,  50.f,  50.f,  0.90f, 0.f, 0.80f, 0.20f,
+                               12.f,  12.f,  52.f,  52.f,  0.75f, 0.f, 0.10f, 0.90f,
+                               100.f, 100.f, 140.f, 140.f, 0.60f, 0.f, 0.30f, 0.70f};
     BlobHandle in_handle;
     in_handle.base = in_data.data();
     auto in_blob   = std::make_shared<Blob>(in_desc, in_handle);
@@ -259,4 +381,15 @@ TEST_CASE("YoloE2EDecodeNode applies optional IoU NMS for multi-column decode", 
     REQUIRE(out_data[1 * 8 + 0] == Catch::Approx(120.f));
     REQUIRE(out_data[1 * 8 + 4] == Catch::Approx(0.60f));
     REQUIRE(out_data[2 * 8 + 4] == Catch::Approx(0.0f));
+
+    YoloPost defaults("yolo26_person_attributes_postprocess");
+    defaults.top_k                    = 10;
+    defaults.person_attribute_columns = 8;
+    node.LoadParam(&defaults);
+    std::swap_ranges(in_data.begin(), in_data.begin() + 8, in_data.begin() + 8);
+    REQUIRE(bool(node.Forward(bottoms, tops)));
+    REQUIRE(out_data[4] == Catch::Approx(0.75f));
+    REQUIRE(out_data[8 + 4] == Catch::Approx(0.90f));
+    REQUIRE(out_data[16 + 4] == Catch::Approx(0.60f));
+    REQUIRE(YoloPost().nms_threshold == Catch::Approx(0.35f));
 }
