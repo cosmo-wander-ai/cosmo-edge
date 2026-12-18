@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <future>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -226,6 +227,51 @@ TEST_CASE("Library references follow effective parameters of enabled and disable
     CHECK_FALSE(fx.svc.LibraryInUse(selector, "ab"));
     REQUIRE(fx.svc.DeleteTask(camera, "test_alg") == util::ErrorEnum::Success);
     CHECK_FALSE(fx.svc.LibraryInUse(selector, "a"));
+}
+
+TEST_CASE("Binding workwear or item libraries preserves task areas across reload",
+          "[CameraServiceImpl][library-binding]") {
+    const std::string type = GENERATE("workClothesSet", "commoditySet");
+    CAPTURE(type);
+    const std::string selector = "param." + type;
+    const std::string camera   = "test_library_binding";
+    std::filesystem::remove_all(CameraConfigRoot() / camera);
+    TestFixture fx(camera, "rtsp://test",
+                   MakeMetadataJson({MakeMetadataParam(selector, "", true, 0, type),
+                                     MakeMetadataParam("param.threshold", "5", true, 0)}));
+    ALLOW_CALL(fx.mocks.scheduleSvc, Exist2("sched1", _)).LR_SIDE_EFFECT(_2 = "Schedule 1").RETURN(true);
+    ALLOW_CALL(fx.mocks.algSvc, GetAlgorithmName("test_alg")).RETURN("Test Algorithm");
+
+    MsgTaskArea zone;
+    zone.areaId = "1";
+    zone.name   = "entrance";
+    zone.points = {{0.1, 0.1}, {0.9, 0.1}, {0.9, 0.9}};
+    MsgTaskArea shield;
+    shield.areaId = "2";
+    shield.name   = "window";
+    shield.points = {{0.6, 0.2}, {0.8, 0.2}, {0.8, 0.4}};
+    MsgTaskConfig config;
+    config.params        = {MakeParam("param.threshold", "8")};
+    config.areas         = {zone};
+    config.shieldedAreas = {shield};
+    REQUIRE(fx.svc.PrepareTask(camera, "test_alg", config, "sched1") == util::ErrorEnum::Success);
+
+    const auto check_binding = [&] {
+        MsgTaskConfig saved;
+        REQUIRE(fx.svc.QueryTaskParam(camera, "test_alg", saved.params) == util::ErrorEnum::Success);
+        CHECK(FindParamValue(saved, selector) == "a,b");
+        CHECK(FindParamValue(saved, "param.threshold") == "8");
+        REQUIRE(fx.svc.QueryTaskArea(camera, "test_alg", saved.areas, saved.shieldedAreas) ==
+                util::ErrorEnum::Success);
+        CHECK(nlohmann::json(saved.areas) == nlohmann::json(config.areas));
+        CHECK(nlohmann::json(saved.shieldedAreas) == nlohmann::json(config.shieldedAreas));
+    };
+
+    REQUIRE(fx.svc.BindTaskLibPara(camera, "test_alg", {"a", "b"}, selector) == util::ErrorEnum::Success);
+    check_binding();
+    REQUIRE(fx.svc.BindTaskLibPara(camera, "test_alg", {"a", "b"}, selector) == util::ErrorEnum::Success);
+    fx.svc.NotifyAlgorithmsChanged({"test_alg"}, true);
+    check_binding();
 }
 
 TEST_CASE("CameraServiceImpl basic task operations", "[CameraServiceImpl]") {

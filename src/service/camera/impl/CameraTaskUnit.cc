@@ -516,8 +516,7 @@ util::ErrorEnum CameraTaskUnit::GetArea(std::vector<MsgTaskArea>& areas,
 }
 
 util::ErrorEnum CameraTaskUnit::SetParams(const MsgTaskConfig& params) {
-    // BindTaskLibPara uses this trusted path for channel-level library selectors.  It has the same
-    // ownership and transactional requirements as a channel form update.
+    // A full task configuration replaces both area lists, including deliberately empty ones.
     return SetChannelParams(params);
 }
 
