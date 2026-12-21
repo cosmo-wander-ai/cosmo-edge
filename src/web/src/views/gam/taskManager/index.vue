@@ -44,6 +44,9 @@
                     <span v-if="scope.row.channelType !== 3" class="channel-status is-online">{{ t('status.online') }}</span>
                     <span class="channel-status-error">({{ t('status.validationError') }})</span>
                   </template>
+                  <template v-else-if="isOnvifStreamPending(scope.row)">
+                    <span class="channel-status is-pending">{{ t('onvif.streamPending') }}</span>
+                  </template>
                   <template v-else-if="scope.row.channelStatus == 1">
                     <span class="channel-status is-online">{{ t('status.online') }}</span>
                   </template>
@@ -90,7 +93,7 @@
           <template #default="scope">
             <div class="video-parameters">
               <span class="video-resolution">{{ scope.row.width ? scope.row.width + ' × ' + scope.row.height : '—' }}</span>
-              <div class="video-parameters-meta">
+              <div v-if="!isOnvifStreamPending(scope.row)" class="video-parameters-meta">
                 <span v-if="scope.row.codec" :title="t('field.videoCodec')">{{ scope.row.codec }}</span>
                 <span v-if="scope.row.fps" :title="t('glossary.frameRate')">{{ Math.ceil(scope.row.fps) }} fps</span>
               </div>
@@ -216,7 +219,7 @@ import {
   onUnmounted
 } from 'vue'
 import { t, localeColon, currentLocale } from '@/i18n'
-import { cameraStatusReason } from '@/utils/cameraStatus'
+import { cameraStatusReason, isOnvifStreamPending } from '@/utils/cameraStatus'
 import {
   uploadFileInChunks,
   UploadPurpose
@@ -549,12 +552,16 @@ const handleDetailChannel = (row) => {
   channelDetailVisible.value = true
   channelDetailObj.value = {
     videoChannelId: row.videoChannelId,
+    channelType: row.channelType,
+    width: row.width,
+    height: row.height,
+    resolution: row.width && row.height ? `${row.width} × ${row.height}` : '',
     channelTypeLabel: channelTypeLabel(row.channelType),
     channelName: row.channelName,
     usbDeviceIndex: row.usbDeviceIndex || '',
     usbResolutionTier: row.usbResolutionTier || '',
-    codec: row.codec || '',
-    fps: row.fps || '',
+    codec: isOnvifStreamPending(row) ? '' : row.codec || '',
+    fps: isOnvifStreamPending(row) ? '' : row.fps || '',
     url: row.url || '',
     externalChannelNo: row.externalChannelNo || '',
     algorithms: (row.taskList || []).map((item) => ({
@@ -1037,6 +1044,7 @@ const setDefaultImage = (e) => {
   }
 
   &.is-online { color: var(--success-color); }
+  &.is-pending { color: var(--text-secondary); }
   &.is-offline { color: var(--text-secondary); }
 }
 

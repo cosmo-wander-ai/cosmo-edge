@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 
 namespace cosmo::service::camera {
@@ -13,11 +14,12 @@ enum class AlgDemuxStatus {
     AlgDemuxReading,
     AlgDemuxReadEnd,
     AlgDemuxReadFailed,
-    AlgDemuxClosed
+    AlgDemuxClosed,
+    AlgDemuxRtspServerError
 };
 
 struct AlgDemuxStatusInfo {
-    AlgDemuxStatus status;
+    std::atomic<AlgDemuxStatus> status{AlgDemuxStatus::AlgDemuxInit};
     std::chrono::steady_clock::time_point timePoint;
 };
 

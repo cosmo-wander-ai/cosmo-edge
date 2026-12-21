@@ -13,8 +13,23 @@ try {
   await page.settle()
   assert.ok(text().includes('cameraDiagnostics.streamOpenFailed'))
   assert.ok(!text().includes('cameraDiagnostics.connectionRefused'))
+  channel.channelType = 2
+  channel.statusReason = 'rtsp_server_error'
+  await page.settle()
+  assert.ok(text().includes('api.error.RtspServerError'))
   channel.channelStatus = 1
   await page.settle()
+  assert.ok(text().includes('onvif.streamPending'))
+  assert.ok(!text().includes('api.error.RtspServerError'))
+  assert.ok(!text().includes('status.online'))
+  channel.width = 1920
+  channel.height = 1080
+  await page.settle()
+  assert.ok(text().includes('status.online'))
+  assert.ok(!text().includes('onvif.streamPending'))
+  Object.assign(channel, { width: 0, height: 0, channelType: 0 })
+  await page.settle()
+  assert.ok(text().includes('status.online'), 'unrelated channels keep their existing status')
   assert.ok(!text().includes('cameraDiagnostics.'), 'online source hides stale failure')
   channel.channelStatus = 0
   delete channel.statusReason

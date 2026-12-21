@@ -15,9 +15,37 @@
 #include "util/Exception.h"
 #include "util/MsgBaseTypes.h"  // For MessageFromType
 #include "util/RuntimeIsolation.h"
+#include "util/dto/ChannelStatusDto.h"
 
 // 为了测试，我们需要使用 ApiRouter 的基本结构
 using namespace cosmo;
+
+TEST_CASE("Camera GetPicture reports a known stream failure when there is no cached frame",
+          "[ApiRouter][onvif][diagnostics]") {
+    cosmo::test::ApiRouterTestDependencies mocks;
+    ApiRouter router(cosmo::MessageFromType::MessageFromHttp);
+    ALLOW_CALL(mocks.authSvc, IsValidToken("valid")).RETURN(true);
+    REQUIRE_CALL(mocks.cameraSvc, CaptureImage("fixture", 3000)).RETURN(nullptr);
+    REQUIRE_CALL(mocks.cameraSvc, GetWebLocalPath(0)).RETURN("/dev/null");
+    std::string expected = "api.error.ImageCatchFailed";
+    SECTION("RTSP 5xx") {
+        mocks.taskSvc.mock_dataStatus =
+            static_cast<int>(service::camera::AlgDemuxStatus::AlgDemuxRtspServerError);
+        expected = "api.error.RtspServerError";
+    }
+    SECTION("Authentication") {
+        mocks.taskSvc.mock_dataStatus =
+            static_cast<int>(service::camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized);
+        expected = "api.error.DemuxOpenStreamUnauthorized";
+    }
+    SECTION("Unknown failure") {}
+    std::string response;
+    REQUIRE(router.DispatchRequest("/gtw/cwai/Camera/GetPicture", "valid", R"({"videoChannelId":"fixture"})",
+                                   response));
+    const auto body = nlohmann::json::parse(response);
+    REQUIRE(body.at("resCode") == kServerRspFailed);
+    CHECK(body.at("resMsg").at(0).at("messageKey") == expected);
+}
 
 TEST_CASE("ApiRouter: Actionable transfer errors retain machine-readable facts",
           "[ApiRouter][resource-policy]") {

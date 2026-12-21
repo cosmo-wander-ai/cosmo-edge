@@ -148,6 +148,13 @@ TEST_CASE("CameraServiceImpl: idle ONVIF reachability survives preview release",
     REQUIRE(query().channelStatus == ChannelStatus::ChannelStatusOnline);
 
     // A reachable device must not mask real media or authentication failures.
+    tasks.current.dataStatus =
+        static_cast<int>(cosmo::service::camera::AlgDemuxStatus::AlgDemuxRtspServerError);
+    REQUIRE(query().channelStatus == ChannelStatus::ChannelStatusOffline);
+    REQUIRE(query().statusReason == "rtsp_server_error");
+    size_t total = 0;
+    CHECK(svc.Query("", static_cast<int>(ChannelStatus::ChannelStatusOnline), 1, 10, total).empty());
+    CHECK(svc.Query("", static_cast<int>(ChannelStatus::ChannelStatusOffline), 1, 10, total).size() == 1);
     tasks.current.dataStatus = static_cast<int>(cosmo::service::camera::AlgDemuxStatus::AlgDemuxReadFailed);
     REQUIRE(query().channelStatus == ChannelStatus::ChannelStatusOffline);
     REQUIRE(query().statusReason == "stream_read_failed");

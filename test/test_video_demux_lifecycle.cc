@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <memory>
 #include <stdexcept>
@@ -78,9 +79,9 @@ public:
 }  // namespace
 
 namespace {
-class StalledRtspPeer {
+class RtspPeer {
 public:
-    StalledRtspPeer() : released_(release_.get_future().share()) {
+    explicit RtspPeer(std::function<void(int)> respond = {}) : released_(release_.get_future().share()) {
         listener_ = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         sockaddr_in address{};
         address.sin_family      = AF_INET;
@@ -94,7 +95,7 @@ public:
             throw std::runtime_error("cannot create loopback RTSP peer");
         }
         url     = "rtsp://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/fixture";
-        worker_ = std::thread([this]() {
+        worker_ = std::thread([this, respond]() {
             pollfd descriptor{listener_, POLLIN, 0};
             while (!stopping_.load()) {
                 if (poll(&descriptor, 1, 20) <= 0)
@@ -103,16 +104,21 @@ public:
                 if (client < 0)
                     break;
                 connected_.set_value();
-                // Deliberately never answer OPTIONS. RequestStop must abort
-                // avformat_open_input without waiting for its 300s timeout.
-                released_.wait();
+                if (respond) {
+                    timeval timeout{2, 0};
+                    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+                    respond(client);
+                } else {
+                    // Deliberately stall OPTIONS for the cancellation tests.
+                    released_.wait();
+                }
                 shutdown(client, SHUT_RDWR);
                 close(client);
                 break;
             }
         });
     }
-    ~StalledRtspPeer() {
+    ~RtspPeer() {
         Stop();
     }
     void Stop() {
@@ -137,6 +143,26 @@ private:
     std::shared_future<void> released_;
     std::thread worker_;
 };
+
+// The client sends one RTSP request at a time, without bodies.
+std::string ReadRequest(int fd) {
+    std::string request;
+    char buffer[1024];
+    while (request.size() < 8192 && request.find("\r\n\r\n") == std::string::npos) {
+        const auto count = recv(fd, buffer, sizeof(buffer), 0);
+        if (count <= 0)
+            return {};
+        request.append(buffer, count);
+    }
+    return request;
+}
+
+void Reply(int fd, int sequence, const std::string& status, const std::string& headers = "",
+           const std::string& body = "") {
+    const auto message = "RTSP/1.0 " + status + "\r\nCSeq: " + std::to_string(sequence) + "\r\n" + headers +
+                         "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    send(fd, message.data(), message.size(), MSG_NOSIGNAL);
+}
 
 struct ShutdownReset {
     ~ShutdownReset() {
@@ -210,7 +236,7 @@ TEST_CASE("Failed reopen releases metadata and permits recovery", "[media][demux
 TEST_CASE("Blocked RTSP open responds to channel and process cancellation", "[media][demux-lifecycle]") {
     for (bool process_stop : {false, true}) {
         ShutdownReset reset;
-        StalledRtspPeer peer;
+        RtspPeer peer;
         cosmo::media::VideoDemuxer demuxer;
         demuxer.SetFile(peer.url);
         auto opened = std::async(std::launch::async, [&]() { return demuxer.OpenStream(false, 300); });
@@ -254,7 +280,7 @@ TEST_CASE("Cancellation is sticky until an explicit new worker lifecycle", "[med
 }
 
 TEST_CASE("ONVIF RTSP metadata probing stops at its deadline", "[onvif][demux-lifecycle]") {
-    StalledRtspPeer peer;
+    RtspPeer peer;
     auto probing         = std::async(std::launch::async, [&] {
         try {
             cosmo::service::onvif::ProbeStreamMetadata(
@@ -278,4 +304,58 @@ TEST_CASE("ONVIF media probing observes cancellation before opening", "[onvif][d
                           "rtsp://127.0.0.1:1/unused",
                           std::chrono::steady_clock::now() + std::chrono::seconds(5), &running),
                       "timeout");
+}
+
+TEST_CASE("RTSP video ignores a broken audio track during SETUP", "[onvif][demux-lifecycle]") {
+    std::vector<std::string> methods;
+    RtspPeer peer([&](int fd) {
+        for (int i = 1; i <= 5; ++i) {
+            auto request = ReadRequest(fd);
+            if (request.empty())
+                return;
+            const auto method = request.substr(0, request.find(' '));
+            methods.push_back(method);
+            if (method == "OPTIONS") {
+                Reply(fd, i, "200 OK", "Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN\r\n");
+            } else if (method == "DESCRIBE") {
+                Reply(fd, i, "200 OK", "Content-Type: application/sdp\r\n",
+                      "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=test\r\nc=IN IP4 127.0.0.1\r\nt=0 "
+                      "0\r\na=control:*\r\n"
+                      "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:video\r\n"
+                      "m=audio 0 RTP/AVP 0\r\na=control:audio\r\n");
+            } else if (method == "SETUP") {
+                if (request.find("/video ") == std::string::npos ||
+                    request.find("RTP/AVP/TCP") == std::string::npos) {
+                    Reply(fd, i, "500 Internal Server Error");
+                    return;
+                }
+                Reply(fd, i, "200 OK", "Session: 1234\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n");
+            } else if (method == "PLAY") {
+                Reply(fd, i, "200 OK", "Session: 1234\r\n");
+                return;
+            }
+        }
+    });
+    cosmo::media::VideoDemuxer demux;
+    demux.SetFile(peer.url);
+    REQUIRE(demux.OpenStream() == cosmo::util::ErrorEnum::Success);
+    peer.Stop();
+    CHECK(methods == std::vector<std::string>{"OPTIONS", "DESCRIBE", "SETUP", "PLAY"});
+}
+
+TEST_CASE("ONVIF distinguishes RTSP server errors from authentication and missing streams",
+          "[onvif][demux-lifecycle]") {
+    const auto probe = [](const std::string& status) {
+        RtspPeer peer([&](int fd) {
+            if (!ReadRequest(fd).empty())
+                Reply(fd, 1, status);
+        });
+        return cosmo::service::onvif::ProbeStreamMetadata(
+            peer.url, std::chrono::steady_clock::now() + std::chrono::seconds(3), nullptr);
+    };
+    CHECK_THROWS_WITH(probe("500 Internal Server Error"), "rtsp_server_error");
+    CHECK_THROWS_WITH(probe("503 Service Unavailable"), "rtsp_server_error");
+    CHECK_THROWS_WITH(probe("401 Unauthorized"), "rtsp_unauthorized");
+    CHECK_THROWS_WITH(probe("403 Forbidden"), "rtsp_unauthorized");
+    CHECK_THROWS_WITH(probe("404 Not Found"), "stream_probe_failed");
 }

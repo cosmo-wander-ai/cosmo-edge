@@ -21,6 +21,7 @@
 #include "util/Log.h"
 #include "util/TimeUtil.h"
 #include "util/UuidUtil.h"
+#include "util/dto/ChannelStatusDto.h"
 
 namespace cosmo {
 
@@ -221,6 +222,14 @@ std::string MessageCameraHandler::FallbackToCache(const std::string& channel_id,
         return (std::filesystem::path(query_.GetWebAccessPath()) / channelFileName).string();
     }
     errc = util::ErrorEnum::ImageCatchFailed;
+    MsgCameraAttr attr;
+    if (task_query_.GetChannelAttr(channel_id, attr)) {
+        const auto status = static_cast<service::camera::AlgDemuxStatus>(attr.dataStatus);
+        if (status == service::camera::AlgDemuxStatus::AlgDemuxRtspServerError)
+            errc = util::ErrorEnum::RtspServerError;
+        else if (status == service::camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized)
+            errc = util::ErrorEnum::DemuxOpenStreamUnauthorized;
+    }
     return {};
 }
 

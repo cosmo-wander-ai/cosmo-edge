@@ -102,6 +102,8 @@ std::string AlgChannelDemux::StatusString(service::camera::AlgDemuxStatus status
             return "Opened";
         case service::camera::AlgDemuxStatus::AlgDemuxOpenFailed:
             return "OpenFailed";
+        case service::camera::AlgDemuxStatus::AlgDemuxRtspServerError:
+            return "RtspServerError";
         case service::camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized:
             return "Unauthorized";
         case service::camera::AlgDemuxStatus::AlgDemuxReading:
@@ -132,9 +134,10 @@ bool AlgChannelDemux::GetAttr(MsgCameraAttr& attr) {
         attr.codec = "";
     }
 
-    if (service::camera::AlgDemuxStatus::AlgDemuxReading == status_.status) {
+    const auto status = status_.status.load();
+    if (service::camera::AlgDemuxStatus::AlgDemuxReading == status) {
         attr.channelStatus = ChannelStatus::ChannelStatusOnline;
-    } else if (service::camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized == status_.status) {
+    } else if (service::camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized == status) {
         attr.channelStatus = ChannelStatus::ChannelStatusUnauthorized;
     } else {
         attr.channelStatus = ChannelStatus::ChannelStatusOffline;
@@ -142,7 +145,7 @@ bool AlgChannelDemux::GetAttr(MsgCameraAttr& attr) {
 
     // VoD stream that finished reading is still considered online.
     if (!IsLiveStream()) {
-        if (service::camera::AlgDemuxStatus::AlgDemuxReadEnd == status_.status) {
+        if (service::camera::AlgDemuxStatus::AlgDemuxReadEnd == status) {
             attr.channelStatus = ChannelStatus::ChannelStatusOnline;
         }
     }
@@ -151,7 +154,7 @@ bool AlgChannelDemux::GetAttr(MsgCameraAttr& attr) {
             attr.channelStatus = ChannelStatus::ChannelStatusResolusionUnSupport;
         }
     }
-    attr.dataStatus    = static_cast<int>(status_.status);
+    attr.dataStatus    = static_cast<int>(status);
     attr.repeatPending = is_need_repeat_.load();
     return true;
 }
@@ -188,6 +191,7 @@ void AlgChannelDemux::run() {
             is_url_changed_ = true;
         // Stream open or read failed; need to re-fetch URL.
         if (((service::camera::AlgDemuxStatus::AlgDemuxOpenFailed == status_.status) ||
+             (service::camera::AlgDemuxStatus::AlgDemuxRtspServerError == status_.status) ||
              (service::camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized == status_.status) ||
              (service::camera::AlgDemuxStatus::AlgDemuxReadFailed == status_.status) ||
              (service::camera::AlgDemuxStatus::AlgDemuxInvalidUrl == status_.status))) {

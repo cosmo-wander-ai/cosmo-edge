@@ -119,7 +119,7 @@ private:
     mutable size_t check_active_frame_{0};
     mutable int64_t check_active_ts_{0};
     VideoPacketPtr last_frame_;
-    mutable util::ErrorEnum action_status_{util::ErrorEnum::Success};
+    mutable std::atomic<util::ErrorEnum> action_status_{util::ErrorEnum::Success};
     std::vector<std::shared_ptr<AsyncQueue<VideoPacketPtr>>> async_packet_queues_;
     AlgChannelMp4Ptr recorder_;
     media::VideoDemuxer demuxer_;

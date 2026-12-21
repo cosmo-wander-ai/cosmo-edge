@@ -7,7 +7,10 @@
       <div><dt>{{ t('field.resolution') }}</dt><dd>{{ props.detailChannel.resolution || '—' }}</dd></div>
       <div><dt>{{ t('field.videoCodec') }}</dt><dd>{{ props.detailChannel.codec || '—' }}</dd></div>
       <div><dt>{{ t('glossary.frameRate') }}</dt><dd>{{ props.detailChannel.fps || '—' }}</dd></div>
-      <div><dt>{{ t('field.status') }}</dt><dd><span class="channel-detail-status" :class="{ 'is-online': props.detailChannel.channelStatus === 1 }"><i aria-hidden="true" />{{ props.detailChannel.channelStatus === 1 ? t('status.online') : t('status.offline') }}</span></dd></div>
+      <div><dt>{{ t('field.status') }}</dt><dd>
+        <span v-if="isOnvifStreamPending(props.detailChannel)" class="channel-detail-status"><i aria-hidden="true" />{{ t('onvif.streamPending') }}</span>
+        <span v-else class="channel-detail-status" :class="{ 'is-online': props.detailChannel.channelStatus === 1 }"><i aria-hidden="true" />{{ props.detailChannel.channelStatus === 1 ? t('status.online') : t('status.offline') }}</span>
+      </dd></div>
       <div class="channel-detail-wide"><dt>{{ t('glossary.streamAddress') }}</dt><dd class="channel-detail-code">{{ props.detailChannel.url || '—' }}</dd></div>
       <div class="channel-detail-wide"><dt>{{ t('glossary.algorithmService') }}</dt><dd>
         <div v-for="(item, idx) in props.detailChannel.algorithms" :key="idx" class="channel-detail-task">
@@ -26,7 +29,7 @@
 <script setup>
 import { ref, watch } from 'vue'
 import { t } from '@/i18n'
-import { cameraStatusReason } from '@/utils/cameraStatus'
+import { cameraStatusReason, isOnvifStreamPending } from '@/utils/cameraStatus'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
 
 const props = defineProps({

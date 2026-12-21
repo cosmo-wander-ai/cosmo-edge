@@ -151,6 +151,7 @@ enum class ErrorEnum : uint32_t {
     LiveStreamPublishFailed = 0x3200,  // RTMP/SRS publisher connection or write failed
     LiveStreamReadyTimeout,            // Publisher did not deliver a first decodable frame in time
     LiveStreamStopped,                 // Preview startup was cancelled or the viewer was stopped
+    RtspServerError,                   // RTSP server returned a 5xx while opening the stream
 
     FaceIsNotInTheMiddle = 0x4000,  // Face is not in the middle
     FaceIsTooSmall,                 // Face is incomplete
