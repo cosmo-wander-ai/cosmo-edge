@@ -19,7 +19,7 @@ public:
     AiClassifierUnify(const AiClassifierUnify&)            = delete;
     AiClassifierUnify& operator=(const AiClassifierUnify&) = delete;
 
-    util::ErrorEnum Init();
+    util::ErrorEnum Init(bool force_box_crop = false);
 
     util::ErrorEnum Classify(const VideoFramePtr& image, std::vector<AiDetectRstEl>& io_rst,
                              bool use_box = true, const media::NativeVideoBufferPtr& native_buffer = {});

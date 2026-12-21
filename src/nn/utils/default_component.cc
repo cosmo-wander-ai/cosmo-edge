@@ -27,7 +27,10 @@ DefaultComponent::DefaultComponent(const Options& options, std::string json_path
     status = pipeline_utils::ParsePipelineConfig(json_content, config);
     if (!bool(status))
         throw std::invalid_argument("Failed to parse pipeline config: " + std::string(status.description()));
-    config.requested_input_size = options.input_size;
+    config.requested_input_size      = options.input_size;
+    config.force_classification_crop = options.force_classification_crop;
+    if (config.force_classification_crop && config.model_type != "classify")
+        throw std::invalid_argument("Secondary classifier requires a classification model");
     if (options.input_size && !SupportsInferenceInputSizes(config.model_type))
         throw std::invalid_argument(
             "Input size selection is supported only for YOLO26 detection and person attributes");

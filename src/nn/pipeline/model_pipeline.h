@@ -64,6 +64,7 @@ struct PUBLIC PipelineConfig {
     InferenceInputSizes input_sizes;
     std::optional<InferenceInputSize> requested_input_size;
     std::vector<std::string> person_attributes;
+    bool force_classification_crop = false;
 };
 
 // ─── Output Category ─────────────────────────────────────────────

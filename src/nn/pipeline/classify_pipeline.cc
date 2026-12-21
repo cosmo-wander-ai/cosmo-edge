@@ -34,7 +34,8 @@ Status ClassifyPipeline::Init(const PipelineConfig& config, const std::string& m
         bool is_bgr             = pipeline_utils::ReadBool(p, "is_bgr", false);
 
         std::vector<std::unique_ptr<Op>> preprocess;
-        bool has_crop = pipeline_utils::ReadBool(p, "crop", false);
+        // A detector's verifier always consumes the proposed ROI, even with a full-frame model config.
+        const bool has_crop = config.force_classification_crop || pipeline_utils::ReadBool(p, "crop", false);
         if (has_crop) {
             // Only new format supported: four directions each as a single float
             float top    = pipeline_utils::ReadFloat(p, "crop_h_top", 0.0f);
