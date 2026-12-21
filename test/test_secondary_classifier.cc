@@ -393,3 +393,21 @@ TEST_CASE("YoloE2EDecodeNode applies optional IoU NMS for multi-column decode", 
     REQUIRE(out_data[16 + 4] == Catch::Approx(0.60f));
     REQUIRE(YoloPost().nms_threshold == Catch::Approx(0.35f));
 }
+
+TEST_CASE("SecondaryClassifier blends scores in logit space", "[secondary_classifier]") {
+    SecondaryClassifierConfig cfg;
+    cfg.enabled         = true;
+    cfg.target          = "secondary";
+    cfg.blend_mode      = "logit";
+    cfg.blend_min_score = 0.02f;
+    cfg.blend_weights   = {{"attr_0", 0.75f}};
+
+    auto target = MakeSecondaryTarget(0.85f, {{"attr_0", 0.20f}});
+    std::vector<AiConfidence> stage2{{"attr_0", "9000001", 0.80f, AiAnnotationSource::Classification, "v0"}};
+    FuseSecondaryClassifierScores(target, stage2, cfg);
+
+    // logit(0.20) = -ln(4), logit(0.80) = +ln(4); 0.25*(-ln4) + 0.75*(+ln4) = 0.5*ln(4) = ln(2) => sigmoid = 2/3
+    const float expected = 2.0f / 3.0f;
+    REQUIRE(FindScore(target.classifyRst, "attr_0") == Catch::Approx(expected).margin(1e-5f));
+    REQUIRE(FindAttrScore(target.attrRst, "attr_0") == Catch::Approx(expected).margin(1e-5f));
+}
