@@ -149,7 +149,7 @@ void LogInit(const std::string& name, const std::string& basedir, const std::str
 
     // Log initialization
     auto log_path = std::filesystem::path(basedir) / "logs";
-    cosmo::log::LogInit(name.c_str(), log_path.c_str(), version.c_str());
+    cosmo::log::LogInit(name.c_str(), log_path.c_str(), version.c_str(), kMaxLogTotalBytes);
     cosmo::log::SetLogCleanLogMode(0);
     cosmo::log::SetMaxLogFileCount(kMaxLogFileCount);
     cosmo::log::SetMaxLogFileKeepDays(kMaxLogFileKeepDays);
