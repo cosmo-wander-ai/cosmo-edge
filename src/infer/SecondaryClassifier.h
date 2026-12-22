@@ -15,7 +15,7 @@ namespace cosmo {
 struct SecondaryClassifierConfig {
     bool enabled           = false;
     std::string target     = "secondary";  // "primary" (detection score) | "secondary" (attached scores)
-    std::string blend_mode = "linear";     // "linear" | "geometric"
+    std::string blend_mode = "linear";     // "linear" | "geometric" | "logit"
     std::string config_path;
     std::string model_path;
     float min_score      = 0.0f;             // primary detection score gate
