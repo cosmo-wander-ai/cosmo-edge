@@ -19,6 +19,7 @@ struct OpenAiVlmConfig {
     int max_tokens{256};
     float temperature{0.7f};
     float top_p{0.8f};
+    bool disable_thinking{false};
 
     bool Enabled() const {
         return provider == "openai_vlm" || provider == "openai" || provider == "openai_compatible";

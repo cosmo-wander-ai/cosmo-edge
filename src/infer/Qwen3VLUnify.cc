@@ -9,6 +9,12 @@
 #include "infer/AiComponment.h"
 #ifdef COSMO_NN_USE_RKLLM_BACKEND
 #include "infer/RkllmVlmBackend.h"
+#elif defined(COSMO_NN_USE_AXERA_BACKEND)
+#include <fstream>
+
+#include "infer/AxllmModel.h"
+#include "service/detail/ServiceRegistry.h"
+#include "service/network/IHttpClient.h"
 #endif
 #include "util/Log.h"
 #include "util/UuidUtil.h"
@@ -36,6 +42,28 @@ util::ErrorEnum Qwen3VLUnify::Init() {
     rkllm_backend_  = std::move(backend);
     max_batch_size_ = 1;
     LOG_INFO("RKLLM Qwen3.5 initialized. ModelPath:{}", model_path_);
+    return util::ErrorEnum::Success;
+#elif defined(COSMO_NN_USE_AXERA_BACKEND)
+    if (axllm_)
+        return util::ErrorEnum::Created;
+    try {
+        std::ifstream stream(cfg_path_);
+        auto config = std::make_unique<OpenAiVlmConfig>();
+        if (!stream || !axllm::ReadConfig(nlohmann::json::parse(stream), *config))
+            return util::ErrorEnum::InvalidParam;
+        const auto response = service::ServiceRegistry::Instance().Get<service::IHttpClient>().Get(
+            config->base_url + "/models");
+        if (response.statusCode != 200 ||
+            !axllm::ServesVision(nlohmann::json::parse(response.body), config->model)) {
+            LOG_WARN("AXLLM vision model unavailable: {} (HTTP {})", config->model, response.statusCode);
+            return util::ErrorEnum::NotInit;
+        }
+        axllm_          = std::move(config);
+        max_batch_size_ = 1;
+    } catch (const std::exception& e) {
+        LOG_WARN("AXLLM initialization failed: {}", e.what());
+        return util::ErrorEnum::Failed;
+    }
     return util::ErrorEnum::Success;
 #else
     if (generator_) {
@@ -76,6 +104,8 @@ util::ErrorEnum Qwen3VLUnify::Generate(const std::vector<VideoFramePtr>& images,
     auto start = std::chrono::high_resolution_clock::now();
 #ifdef COSMO_NN_USE_RKLLM_BACKEND
     if (!rkllm_backend_) {
+#elif defined(COSMO_NN_USE_AXERA_BACKEND)
+    if (!axllm_) {
 #else
     if (!generator_) {
 #endif
@@ -138,6 +168,14 @@ util::ErrorEnum Qwen3VLUnify::Forward(const std::vector<VideoFramePtr>& images,
                                       std::vector<Qwen3VLResult>& results) {
 #ifdef COSMO_NN_USE_RKLLM_BACKEND
     return rkllm_backend_->Generate(images, prompts, gen_param, results);
+#elif defined(COSMO_NN_USE_AXERA_BACKEND)
+    auto status = OpenAiVlmClient::Generate(*axllm_, images, prompts, gen_param, results);
+    if (status != util::ErrorEnum::Success)
+        return status;
+    if (results.size() != images.size() ||
+        std::any_of(results.begin(), results.end(), [](const auto& result) { return result.text.empty(); }))
+        return util::ErrorEnum::AI_PARSE_OUTPUT_FAILED;
+    return util::ErrorEnum::Success;
 #else
     static_cast<void>(gen_param);
     // Qwen3VL uses host-memory BGR blobs (VideoFrame is decoded host memory)
@@ -243,7 +281,7 @@ util::ErrorEnum Qwen3VLUnify::Forward(const std::vector<VideoFramePtr>& images,
 }
 
 util::ErrorEnum Qwen3VLUnify::PrepareText(const std::string& input, std::string& output) {
-#ifndef COSMO_NN_USE_RKLLM_BACKEND
+#if !defined(COSMO_NN_USE_RKLLM_BACKEND) && !defined(COSMO_NN_USE_AXERA_BACKEND)
     if (generator_) {
         auto status = generator_->PrepareText(input, output);
         if (bool(status))
@@ -257,6 +295,8 @@ util::ErrorEnum Qwen3VLUnify::PrepareText(const std::string& input, std::string&
 util::ErrorEnum Qwen3VLUnify::GetMaxBatchSize(size_t* value) const {
 #ifdef COSMO_NN_USE_RKLLM_BACKEND
     if (!rkllm_backend_) {
+#elif defined(COSMO_NN_USE_AXERA_BACKEND)
+    if (!axllm_) {
 #else
     if (!generator_) {
 #endif

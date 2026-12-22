@@ -6,7 +6,7 @@
 
 #include "flow/common/LlmYesNoJudge.h"
 #include "flow/common/VisualRoi.h"
-#include "flow/qwen3vl/OpenAiVlmClient.h"
+#include "infer/OpenAiVlmClient.h"
 #include "service/ai/ILlmInferService.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/media/IVideoFrameCodec.h"

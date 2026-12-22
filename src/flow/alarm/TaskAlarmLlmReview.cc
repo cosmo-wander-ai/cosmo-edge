@@ -10,7 +10,7 @@
 #include "flow/alarm/TaskAlarm.h"
 #include "flow/alarm/TaskAlarmInternalTypes.h"
 #include "flow/common/LlmYesNoJudge.h"
-#include "flow/qwen3vl/OpenAiVlmClient.h"
+#include "infer/OpenAiVlmClient.h"
 #include "media/VideoFrame.h"
 #include "service/ai/ILlmInferService.h"
 #include "service/detail/ServiceRegistry.h"

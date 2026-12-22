@@ -14,6 +14,8 @@
 namespace cosmo {
 #ifdef COSMO_NN_USE_RKLLM_BACKEND
 class RkllmVlmBackend;
+#elif defined(COSMO_NN_USE_AXERA_BACKEND)
+struct OpenAiVlmConfig;
 #endif
 struct Qwen3VLGenerationParam {
     bool do_sample{true};
@@ -58,6 +60,8 @@ private:
     std::string tokenizer_path_;
 #ifdef COSMO_NN_USE_RKLLM_BACKEND
     std::unique_ptr<RkllmVlmBackend> rkllm_backend_;
+#elif defined(COSMO_NN_USE_AXERA_BACKEND)
+    std::unique_ptr<OpenAiVlmConfig> axllm_;
 #else
     std::unique_ptr<cosmo::nn::DefaultComponent> generator_;
 #endif

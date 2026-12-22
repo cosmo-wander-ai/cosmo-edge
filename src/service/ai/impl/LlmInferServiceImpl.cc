@@ -15,11 +15,10 @@ static constexpr const char* kTag = "LlmInferService ";
 namespace cosmo::service {
 
 bool LlmInferServiceImpl::EnsureInit(const std::string& atomic_code) {
-#if (defined(COSMO_NN_USE_HOST_BACKEND) && !defined(COSMO_NN_USE_RKNN_BACKEND)) ||                           \
+#if (defined(COSMO_NN_USE_HOST_BACKEND) && !defined(COSMO_NN_USE_RKNN_BACKEND) &&                            \
+     !defined(COSMO_NN_USE_AXERA_BACKEND)) ||                                                                \
     (defined(COSMO_NN_USE_RKNN_BACKEND) && !defined(COSMO_NN_USE_RKLLM_BACKEND))
-    // LLM inference (Qwen3VL/Qwen3.5) is not supported on x86 platform
-    LOG_WARN("{}EnsureInit: LLM inference is not supported on x86 platform (atomicCode: {})", kTag,
-             atomic_code);
+    LOG_WARN("{}EnsureInit: no local VLM backend (atomicCode: {})", kTag, atomic_code);
     return false;
 #else
     std::lock_guard<std::mutex> lk(lifecycle_mtx_);
@@ -45,8 +44,13 @@ bool LlmInferServiceImpl::EnsureInit(const std::string& atomic_code) {
         return false;
     }
 
-    std::string model_dir      = model_path.substr(0, model_path.find_last_of("/\\"));
+    std::string model_dir = cfg_path.substr(0, cfg_path.find_last_of("/\\"));
+#ifdef COSMO_NN_USE_AXERA_BACKEND
+    // AXLLM owns its tokenizer and reads it from the same model package.
+    std::string tokenizer_path;
+#else
     std::string tokenizer_path = model_dir + "/tokenizer.json";
+#endif
 
     LOG_INFO("{}EnsureInit: atomicCode:{} cfgPath:{} modelPath:{} tokenizerPath:{}", kTag, atomic_code,
              cfg_path, model_path, tokenizer_path);

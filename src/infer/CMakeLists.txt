@@ -16,6 +16,7 @@ add_library(cosmo_infer OBJECT
     DinoDetectorUnify.cc            DinoDetectorUnify.h
     InferPoolTypes.h
     SecondaryClassifier.cc          SecondaryClassifier.h
+    OpenAiVlmClient.cc             OpenAiVlmClient.h
     Qwen3VLUnify.cc                 Qwen3VLUnify.h
     Sam2SegmenterUnify.cc           Sam2SegmenterUnify.h
 )

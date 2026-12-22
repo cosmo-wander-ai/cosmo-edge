@@ -1,6 +1,6 @@
 // OpenAiVlmClient — Open Ai Vlm Client implementation.
 
-#include "flow/qwen3vl/OpenAiVlmClient.h"
+#include "infer/OpenAiVlmClient.h"
 
 #include <algorithm>
 #include <chrono>
@@ -118,9 +118,11 @@ util::ErrorEnum OpenAiVlmClient::Generate(const OpenAiVlmConfig& config,
         content.push_back({{"type", "image_url"}, {"image_url", {{"url", image_url}}}});
 
         nlohmann::json body;
-        body["model"]       = config.model;
-        body["messages"]    = nlohmann::json::array({{{"role", "user"}, {"content", content}}});
-        body["max_tokens"]  = config.max_tokens > 0 ? config.max_tokens : 256;
+        body["model"]      = config.model;
+        body["messages"]   = nlohmann::json::array({{{"role", "user"}, {"content", content}}});
+        body["max_tokens"] = config.max_tokens > 0 ? config.max_tokens : 256;
+        if (config.disable_thinking)
+            body["enable_thinking"] = false;
         body["temperature"] = gen_param.temperature;
         body["top_p"]       = gen_param.top_p;
         if (config.temperature >= 0.0f) {

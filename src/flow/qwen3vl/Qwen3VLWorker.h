@@ -12,8 +12,8 @@
 
 #include "flow/action/AlgActionBase.h"
 #include "flow/common/VisualJudgment.h"
-#include "flow/qwen3vl/OpenAiVlmClient.h"
 #include "flow/task/TaskBaseParam.h"
+#include "infer/OpenAiVlmClient.h"
 #include "infer/Qwen3VLUnify.h"
 #include "service/media/IVideoFrameCodec.h"
 #include "service/media/IVideoFrameOSD.h"
