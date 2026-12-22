@@ -711,6 +711,8 @@ export default {
     deleteModelWarn: '删除后无法恢复，请谨慎操作！',
     selectModelPackage: '请选择模型压缩包文件：',
     importModelTip: '*请选择包含{modelFile} + config.json的tar.gz模型压缩包，容量以设备当前安全可用空间为准。',
+    axeraAddModelTip: '此处添加单个 .axmodel 文件。Qwen3.5 和 Grounding DINO 请使用“导入模型”上传完整模型包。',
+    axeraImportModelTip: '请选择完整的 AX650N 模型包，保留模型目录、config.json 和全部模型文件。Grounding DINO 需要 vocab.txt，Qwen3.5 需要配套的分词器和本机 AXLLM 服务。',
     selectModelFileTip: '*请选择{ext}格式的模型文件',
     selectEncoderTip: '*请选择SAM2 Encoder的{ext}文件',
     selectDecoderTip: '*请选择SAM2 Decoder的{ext}文件',

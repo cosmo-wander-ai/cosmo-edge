@@ -44,6 +44,9 @@ const page = await mountComponent('views/gam/countManagement/atomicModel/index.v
   },
   globals: { setTimeout: callback => { delayedRefresh = callback } },
   api: {
+    queryDeviceInfo: async () => ({
+      resData: { devInfoList: [{ key: 'acceleratorBackend', value: 'AXERA' }] }
+    }),
     getAtomicModelPage: async params => {
       requests.push(params)
       const start = (params.pageNum - 1) * params.pageSize
@@ -94,6 +97,12 @@ try {
     await page.settle()
   }
   assertRefresh(0, 'load both API pages on first open')
+  assert.ok(texts().includes('glossary.axeraAddModelTip'))
+  assert.ok(texts().includes('glossary.axeraImportModelTip'))
+  assert.ok(!texts().includes('glossary.importModelTip'))
+  const singleFileOptions = page.all(n => n.type === 'el-option').map(n => n.props.value)
+  assert.ok(singleFileOptions.includes('detect') && singleFileOptions.includes('classify'))
+  assert.ok(!singleFileOptions.includes('foundation'), 'AX multi-file models use package import')
   assert.equal(cards().length, 12)
   assert.equal(tabCount('common.all'), 102, 'include records without a recognized type')
   assertType('legacy-other', 'other', 'other')

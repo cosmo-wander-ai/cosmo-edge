@@ -711,6 +711,8 @@ export default {
     deleteModelWarn: 'This action cannot be undone!',
     selectModelPackage: 'Select model package file:',
     importModelTip: '*Select a tar.gz model package containing {modelFile} + config.json. Capacity follows the device’s current safe available storage.',
+    axeraAddModelTip: 'Add one .axmodel file here. For Qwen3.5 and Grounding DINO, choose Import Model and upload the complete package.',
+    axeraImportModelTip: 'Select an AX650N package with its model directory, config.json and all model files. Grounding DINO needs vocab.txt. Qwen3.5 needs its tokenizer and a local AXLLM service.',
     selectModelFileTip: '*Select a {ext} format model file',
     selectEncoderTip: '*Select SAM2 Encoder {ext} file',
     selectDecoderTip: '*Select SAM2 Decoder {ext} file',

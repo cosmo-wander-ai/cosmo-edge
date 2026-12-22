@@ -91,6 +91,7 @@
 
     <!-- 添加模型对话框 -->
     <el-dialog :title="addModelDialogTitle" v-model="uploadAlgorithmicVisible" width="500px" center @close="uploadAlgorithmicClosed" class="ui-admin-dialog">
+      <p v-if="isAxera" class="axera-package-tip">{{ t('glossary.axeraAddModelTip') }}</p>
       <el-form ref="addModelFormRef" :model="addModelForm" :rules="addModelRules" :label-width="currentLocale === 'en-US' ? '180px' : '120px'" size="small">
         <el-form-item :label="t('glossary.mainType')" prop="modelMainType">
           <el-select v-model="addModelForm.modelMainType" :placeholder="t('validate.selectMainType')" class="form-content" @change="handleModelMainTypeChange">
@@ -292,7 +293,8 @@
             <el-button size="small">{{ t('action.browse') }}</el-button>
           </el-upload>
         </div>
-        <div class="upload-warn" style="margin-left: 20px;">{{ t('glossary.importModelTip', { modelFile: importedModelFileName }) }}</div>
+        <div v-if="isAxera" class="axera-package-tip">{{ t('glossary.axeraImportModelTip') }}</div>
+        <div v-else class="upload-warn" style="margin-left: 20px;">{{ t('glossary.importModelTip', { modelFile: importedModelFileName }) }}</div>
       </div>
       <template #footer>
         <div class="dialog-footer">
@@ -505,7 +507,7 @@ const addModelPrimaryFileExtension = computed(() =>
     ? '.rkllm'
     : modelFileExtension.value
 )
-const importedModelFileName = computed(() => isAxera.value ? 'model.axmodel' : (isRknn.value ? 'model.rknn' : (isX86.value ? 'model.onnx' : 'model.nn')))
+const importedModelFileName = computed(() => isRknn.value ? 'model.rknn' : (isX86.value ? 'model.onnx' : 'model.nn'))
 const addModelDialogTitle = computed(() => addModelMode.value === 'edit' ? t('action.editModel') : t('action.addModel'))
 const addModelMode = ref('add')
 
@@ -588,9 +590,11 @@ const modelTypeGroups = computed(() => {
     ]
   }
   ]
-  if (!isRknn.value) return groups
+  if (!isRknn.value && !isAxera.value) return groups
   const supported = new Set(['yolov8_det', 'classify'])
-  if (isRkllm.value) supported.add('qwen3_5')
+  // AXLLM and Grounding DINO need complete directory packages. Only the RKLLM
+  // form can upload the individual Qwen files through the add-model endpoint.
+  if (isRknn.value && isRkllm.value) supported.add('qwen3_5')
   return groups
     .map(group => ({ ...group, children: group.children.filter(item => supported.has(item.value)) }))
     .filter(group => group.children.length > 0)
@@ -1389,7 +1393,7 @@ const sureAddModel = async () => {
 }
 
 onMounted(() => {
-  // Detect if platform is X86
+  // Select the upload form from the active inference backend.
   if (proxy.$API.queryDeviceInfo) {
     proxy.$API.queryDeviceInfo().then(res => {
       const devInfoList = res?.resData?.devInfoList || []
@@ -1415,6 +1419,13 @@ onMounted(() => {
 </script>
 
 <style lang="scss" scoped>
+.axera-package-tip {
+  margin: 12px 20px 18px;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 .model-repo-page {
   padding: 0 0 24px;
   min-height: 100%;
