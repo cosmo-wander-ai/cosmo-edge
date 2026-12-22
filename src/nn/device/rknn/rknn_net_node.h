@@ -42,19 +42,6 @@ bool RknnDirectCandidatesEnabled();
 bool RknnBoundInputEnabled();
 bool RknnRgaBoundInputEnabled();
 
-enum class RknnCoreMode : uint8_t {
-    Auto = 0,
-    Core0,
-    Core1,
-    Core01,
-    Split,
-};
-
-RknnCoreMode ParseRknnCoreMode(const std::string& value, bool* valid = nullptr);
-rknn_core_mask ResolveRknnCoreMask(RknnCoreMode mode, uint64_t context_sequence);
-bool ShouldConfigureRknnCoreMask(RknnCoreMode mode);
-const char* RknnCoreModeName(RknnCoreMode mode);
-
 class RknnNetNode final : public NetNode, public RknnBoundInputProvider {
 public:
     RknnNetNode();
