@@ -30,6 +30,10 @@
 #include "util/DurationLogger.h"
 #include "util/PathUtil.h"
 
+#ifdef COSMO_NN_USE_AXERA_BACKEND
+#include "nn/device/axera/axera_net_node.h"
+#endif
+
 #ifdef COSMO_NN_USE_SOPHON_BACKEND
 #include "nn/device/sophon/sophon_net_node.h"
 #include "nn/guard/CemV2SophonLoader.h"
@@ -873,6 +877,12 @@ Status Graph::LoadWeight(const std::string& model_path) {
     }
 
 #ifdef COSMO_NN_USE_AXERA_BACKEND
+    if (net_node_num == 1 && model_infos_[0].input_contract == kAxeraDinoInputContract) {
+        auto* net = dynamic_cast<AxeraNetNode*>(GetNodeByName("net_0"));
+        if (!net)
+            return Status(COSMO_NN_ERR_LOAD_MODEL, "Cannot find the AX Grounding DINO network");
+        return net->LoadDinoDirectory(base_path.string(), model_infos_[0].axera_stages);
+    }
     if (net_node_num > 1) {
         std::vector<std::string> names;
         names.reserve(model_infos_.size());

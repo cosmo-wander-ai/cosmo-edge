@@ -134,8 +134,8 @@ bool DinoDetector::DinoSdkInit() {
         return false;
     }
 
-    // Get vocab path (same directory as model)
-    std::string modelDir  = modelPath.substr(0, modelPath.find_last_of("/\\"));
+    // A multi-file model resolves to the directory itself, while the configuration is always a file.
+    std::string modelDir  = cfgPath.substr(0, cfgPath.find_last_of("/\\"));
     std::string vocabPath = modelDir + "/vocab.txt";
 
     LOG_INFO("{}cfgPath:{}, modelPath:{}, vocabPath:{}", kTag, cfgPath, modelPath, vocabPath);

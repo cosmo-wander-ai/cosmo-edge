@@ -11,6 +11,8 @@
 #include "ax_engine_api.h"
 #include "ax_sys_api.h"
 #include "nn/core/inference_pipeline_metrics.h"
+#include "nn/core/model_file_safety.h"
+#include "nn/device/axera/axera_dino_executor.h"
 #include "nn/node/node_type_utils.h"
 
 namespace cosmo::nn {
@@ -117,6 +119,7 @@ DeviceType AxeraNetNode::GetTopBlobDeviceType() {
 }
 
 void AxeraNetNode::ResetModel() noexcept {
+    dino_.reset();
     for (const auto& buffer : input_buffers_)
         if (buffer.data)
             AX_SYS_MemFree(buffer.phy, buffer.data);
@@ -137,6 +140,8 @@ void AxeraNetNode::ResetModel() noexcept {
 Status AxeraNetNode::LoadWeight(const char* data, size_t size) {
     std::lock_guard<std::mutex> lock(mutex_);
     ResetModel();
+    if (input_contract_ == kAxeraDinoInputContract)
+        return Status(COSMO_NN_ERR_LOAD_MODEL, "AX Grounding DINO requires a model directory");
     if (!data || size == 0 || size > std::numeric_limits<AX_U32>::max())
         return Status(COSMO_NN_ERR_LOAD_MODEL, "AX model is empty or exceeds the SDK size limit");
     try {
@@ -198,6 +203,40 @@ Status AxeraNetNode::LoadWeight(const char* data, size_t size) {
     return Status{COSMO_NN_OK};
 }
 
+Status AxeraNetNode::LoadDinoDirectory(const std::string& path, const std::vector<std::string>& stages) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ResetModel();
+    if (input_contract_ != kAxeraDinoInputContract ||
+        !axera::dino::ValidNames(network_input_names, network_output_names) ||
+        !model_file_safety::ValidAxStageNames(stages))
+        return Status(COSMO_NN_ERR_LOAD_MODEL, "Invalid AX Grounding DINO stage or tensor configuration");
+    model_file_safety::AxStageDirectory directory(path);
+    if (!directory.valid())
+        return Status(COSMO_NN_ERR_LOAD_MODEL, "Cannot open AX Grounding DINO model directory");
+    const int rc = engine_.Acquire();
+    if (rc != 0)
+        return AxeraError("AX engine initialization", rc);
+    try {
+        std::set<std::pair<std::uintmax_t, std::uintmax_t>> identities;
+        auto model = std::make_unique<axera::dino::Executor>();
+        for (const auto& name : stages) {
+            std::vector<char> bytes;
+            model_file_safety::FileIdentity id{};
+            if (!directory.Read(name, bytes, id) || !model_file_safety::InsertIdentity(identities, id))
+                throw std::runtime_error("Unable to read distinct AX Grounding DINO stage " + name);
+            model->Append(name, std::move(bytes));
+        }
+        const int tokens = model->Finalize();
+        outputs_.push_back({{1, axera::dino::kQueries, tokens}});
+        outputs_.push_back({{1, axera::dino::kQueries, 4}});
+        dino_ = std::move(model);
+    } catch (const std::exception& e) {
+        ResetModel();
+        return Status(COSMO_NN_ERR_LOAD_MODEL, e.what());
+    }
+    return Status{COSMO_NN_OK};
+}
+
 Status AxeraNetNode::QueryMetadata() {
     AX_ENGINE_IO_INFO_T* info = nullptr;
     const int result = static_cast<int>(AX_ENGINE_GetIOInfo(static_cast<AX_ENGINE_HANDLE>(handle_), &info));
@@ -245,7 +284,7 @@ Status AxeraNetNode::QueryMetadata() {
 
 Status AxeraNetNode::InferTopShapes() {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!handle_)
+    if (!handle_ && !dino_)
         return Status(COSMO_NN_ERR_GRAPH_NOT_INIT, "AX model is not initialized");
     top_blob_shapes.clear();
     top_blob_data_types.clear();
@@ -295,9 +334,44 @@ Status AxeraNetNode::CopyInput(Blob& blob) {
     return Status{COSMO_NN_OK};
 }
 
+Status AxeraNetNode::ForwardDino(const std::vector<std::shared_ptr<Blob>>& inputs,
+                                 const std::vector<std::shared_ptr<Blob>>& outputs) {
+    axera::dino::Inputs frame{};
+    if (inputs.size() != frame.size() || outputs.size() != 2)
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "AX DINO input/output count mismatch");
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        const auto& spec = axera::dino::kInputs[i];
+        if (!inputs[i] || !inputs[i]->GetHandle().base || inputs[i]->GetBlobDesc().dims != spec.shape ||
+            inputs[i]->GetBlobDesc().data_type != (spec.integer ? DATA_TYPE_INT32 : DATA_TYPE_FLOAT))
+            return Status(COSMO_NN_ERR_INVALID_INPUT, "AX DINO input mismatch: " + std::string(spec.name));
+        frame[i] = inputs[i]->GetHandle().base;
+    }
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+        if (!outputs[i] || !outputs[i]->GetHandle().base ||
+            outputs[i]->GetBlobDesc().dims != outputs_[i].shape ||
+            outputs[i]->GetBlobDesc().data_type != DATA_TYPE_FLOAT)
+            return Status(COSMO_NN_ERR_INVALID_INPUT, "AX DINO output mismatch");
+    }
+    const auto start = std::chrono::steady_clock::now();
+    Status result{COSMO_NN_OK};
+    try {
+        dino_->Run(frame, static_cast<float*>(outputs[0]->GetHandle().base),
+                   static_cast<float*>(outputs[1]->GetHandle().base));
+    } catch (const std::exception& e) {
+        result = Status(COSMO_NN_ERR_NET, e.what());
+    }
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start);
+    GetInferencePipelineMetrics().RecordGraphForward(static_cast<std::uint64_t>(elapsed.count()), 1,
+                                                     static_cast<bool>(result));
+    return result;
+}
+
 Status AxeraNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
                              std::vector<std::shared_ptr<Blob>>& top_blobs) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (dino_)
+        return ForwardDino(bottom_blobs, top_blobs);
     if (!handle_)
         return Status(COSMO_NN_ERR_GRAPH_NOT_INIT, "AX model is not initialized");
     if (bottom_blobs.size() != 1 || !bottom_blobs[0] || top_blobs.size() != outputs_.size())

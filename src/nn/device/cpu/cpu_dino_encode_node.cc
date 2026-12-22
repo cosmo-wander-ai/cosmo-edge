@@ -9,6 +9,9 @@
 #include <cstring>
 #include <fstream>
 
+#if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(__aarch64__)
+#include "nn/device/axera/axera_dino_resize.h"
+#endif
 #include "nn/node/node_type_utils.h"
 #include "nn/utils/dims_vector_utils.h"
 #include "nn/utils/op.h"
@@ -93,6 +96,71 @@ namespace {
         return !DecodeUtf8(token, 0, value, length) || !IsUnicodePunctuation(value);
     }
 
+    void ResizeDinoImage(const uint8_t* src_data, int src_w, int src_h, float* top_img_ptr, int dst_width,
+                         int dst_height, bool swap_rb, const float* mean, const float* scale) {
+#if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(__aarch64__)
+        if (axera::dino::ResizeNormalize(src_data, src_w, src_h, top_img_ptr, dst_width, dst_height, swap_rb,
+                                         mean, scale))
+            return;
+#endif
+        constexpr int channels = 3;
+        // Bilinear resize to dst_height x dst_width
+        std::vector<uint8_t> resized(dst_height * dst_width * channels);
+        {
+            const float x_ratio = static_cast<float>(src_w) / dst_width;
+            const float y_ratio = static_cast<float>(src_h) / dst_height;
+            for (int dy = 0; dy < dst_height; dy++) {
+                float fy     = (dy + 0.5f) * y_ratio - 0.5f;
+                int sy       = static_cast<int>(std::floor(fy));
+                float frac_y = fy - static_cast<float>(sy);
+                if (sy < 0) {
+                    sy     = 0;
+                    frac_y = 0.0f;
+                } else if (sy >= src_h - 1) {
+                    sy     = src_h - 1;
+                    frac_y = 0.0f;
+                }
+                int sy1 = std::min(sy + 1, src_h - 1);
+                for (int dx = 0; dx < dst_width; dx++) {
+                    float fx     = (dx + 0.5f) * x_ratio - 0.5f;
+                    int sx       = static_cast<int>(std::floor(fx));
+                    float frac_x = fx - static_cast<float>(sx);
+                    if (sx < 0) {
+                        sx     = 0;
+                        frac_x = 0.0f;
+                    } else if (sx >= src_w - 1) {
+                        sx     = src_w - 1;
+                        frac_x = 0.0f;
+                    }
+                    int sx1 = std::min(sx + 1, src_w - 1);
+                    for (int c = 0; c < channels; c++) {
+                        float v00 = src_data[(sy * src_w + sx) * channels + c];
+                        float v01 = src_data[(sy * src_w + sx1) * channels + c];
+                        float v10 = src_data[(sy1 * src_w + sx) * channels + c];
+                        float v11 = src_data[(sy1 * src_w + sx1) * channels + c];
+                        float val = v00 * (1 - frac_x) * (1 - frac_y) + v01 * frac_x * (1 - frac_y) +
+                                    v10 * (1 - frac_x) * frac_y + v11 * frac_x * frac_y;
+                        resized[(dy * dst_width + dx) * channels + c] =
+                            static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, val + 0.5f)));
+                    }
+                }
+            }
+        }
+
+        // Normalize HWC uint8 -> NCHW float32: (pixel/255 - mean) / std
+        int spatial = dst_height * dst_width;
+        for (int c = 0; c < channels; c++) {
+            const int source_channel = swap_rb ? channels - 1 - c : c;
+            float alpha              = (1.0f / 255.0f) * scale[c];
+            float beta               = -mean[c] * scale[c];
+            for (int y = 0; y < dst_height; y++) {
+                for (int x = 0; x < dst_width; x++) {
+                    top_img_ptr[c * spatial + y * dst_width + x] =
+                        resized[(y * dst_width + x) * channels + source_channel] * alpha + beta;
+                }
+            }
+        }
+    }
 }  // namespace
 
 // ==================== CpuTokenizer Implementation ====================
@@ -420,72 +488,17 @@ Status CpuDinoEncodeNode::Forward(std::vector<std::shared_ptr<Blob>>& images,
         (!ImageFormatIsBGR(image_desc.image_format) && !ImageFormatIsRGB(image_desc.image_format))) {
         return Status(COSMO_NN_ERR_PARAM, "GroundingDINO image must be NHWC packed BGR/RGB UINT8");
     }
-    int src_h    = img_dims.at(1);
-    int src_w    = img_dims.at(2);
-    int channels = 3;
+    int src_h = img_dims.at(1);
+    int src_w = img_dims.at(2);
     if (src_h <= 0 || src_w <= 0 || !image_blob->GetHandle().base)
         return Status(COSMO_NN_ERR_PARAM, "GroundingDINO image dimensions or buffer are invalid");
 
     auto* src_data = static_cast<const uint8_t*>(image_blob->GetHandle().base);
 
-    // Bilinear resize to dst_height x dst_width
-    std::vector<uint8_t> resized(dst_height * dst_width * channels);
-    {
-        const float x_ratio = static_cast<float>(src_w) / dst_width;
-        const float y_ratio = static_cast<float>(src_h) / dst_height;
-        for (int dy = 0; dy < dst_height; dy++) {
-            float fy     = (dy + 0.5f) * y_ratio - 0.5f;
-            int sy       = static_cast<int>(std::floor(fy));
-            float frac_y = fy - static_cast<float>(sy);
-            if (sy < 0) {
-                sy     = 0;
-                frac_y = 0.0f;
-            } else if (sy >= src_h - 1) {
-                sy     = src_h - 1;
-                frac_y = 0.0f;
-            }
-            int sy1 = std::min(sy + 1, src_h - 1);
-            for (int dx = 0; dx < dst_width; dx++) {
-                float fx     = (dx + 0.5f) * x_ratio - 0.5f;
-                int sx       = static_cast<int>(std::floor(fx));
-                float frac_x = fx - static_cast<float>(sx);
-                if (sx < 0) {
-                    sx     = 0;
-                    frac_x = 0.0f;
-                } else if (sx >= src_w - 1) {
-                    sx     = src_w - 1;
-                    frac_x = 0.0f;
-                }
-                int sx1 = std::min(sx + 1, src_w - 1);
-                for (int c = 0; c < channels; c++) {
-                    float v00 = src_data[(sy * src_w + sx) * channels + c];
-                    float v01 = src_data[(sy * src_w + sx1) * channels + c];
-                    float v10 = src_data[(sy1 * src_w + sx) * channels + c];
-                    float v11 = src_data[(sy1 * src_w + sx1) * channels + c];
-                    float val = v00 * (1 - frac_x) * (1 - frac_y) + v01 * frac_x * (1 - frac_y) +
-                                v10 * (1 - frac_x) * frac_y + v11 * frac_x * frac_y;
-                    resized[(dy * dst_width + dx) * channels + c] =
-                        static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, val + 0.5f)));
-                }
-            }
-        }
-    }
-
-    // Normalize HWC uint8 -> NCHW float32: (pixel/255 - mean) / std
-    float* top_img_ptr = static_cast<float*>(top_image->GetHandle().base);
-    int spatial        = dst_height * dst_width;
-    for (int c = 0; c < channels; c++) {
-        float alpha = (1.0f / 255.0f) * scale[c];
-        float beta  = -mean[c] * scale[c];
-        for (int y = 0; y < dst_height; y++) {
-            for (int x = 0; x < dst_width; x++) {
-                const bool input_is_bgr  = ImageFormatIsBGR(image_desc.image_format);
-                const int source_channel = (is_bgr == input_is_bgr) ? c : channels - 1 - c;
-                top_img_ptr[c * spatial + y * dst_width + x] =
-                    resized[(y * dst_width + x) * channels + source_channel] * alpha + beta;
-            }
-        }
-    }
+    auto* top_img_ptr  = static_cast<float*>(top_image->GetHandle().base);
+    const bool swap_rb = is_bgr != ImageFormatIsBGR(image_desc.image_format);
+    ResizeDinoImage(src_data, src_w, src_h, top_img_ptr, dst_width, dst_height, swap_rb, mean.data(),
+                    scale.data());
 
     // ========== Process Text Inputs ==========
     auto* pos_ids_ptr    = static_cast<int32_t*>(top_position_ids->GetHandle().base);
@@ -547,7 +560,6 @@ Status CpuDinoEncodeNode::Forward(std::vector<std::shared_ptr<Blob>>& images,
     }
 
     // Generate proposals
-    const int proposals_count = 100 * 100 + 50 * 50 + 25 * 25 + 13 * 13;
     std::vector<std::vector<int>> spatial_shapes{{100, 100}, {50, 50}, {25, 25}, {13, 13}};
     int pidx = 0;
     for (size_t i = 0; i < spatial_shapes.size(); i++) {

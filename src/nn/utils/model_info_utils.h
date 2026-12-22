@@ -46,6 +46,9 @@ struct PUBLIC ModelInfo {
 
     std::vector<InputNodeInfo> input_node_infos   = {};
     std::vector<OutputNodeInfo> output_node_infos = {};
+#ifdef COSMO_NN_USE_AXERA_BACKEND
+    std::vector<std::string> axera_stages;
+#endif
 };
 
 struct PUBLIC InstructionOutputInfo {

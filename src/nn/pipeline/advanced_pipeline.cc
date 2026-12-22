@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <string_view>
 
+#include "nn/core/model_input_contracts.h"
 #include "nn/core/shared_resource.h"
 #include "nn/pipeline/pipeline_utils.h"
 #include "util/Log.h"
@@ -219,12 +220,24 @@ Status DinoPipeline::Init(const PipelineConfig& config, const std::string& model
         nlohmann::json p = pipeline_utils::ParseJsonObject(mc.params_json);
 
         ModelInfo model;
-        model.name           = mc.name;
-        model.filename       = mc.file_name;
-        model.file_md5       = mc.file_md5;
+        model.name     = mc.name;
+        model.filename = mc.file_name;
+        model.file_md5 = mc.file_md5;
+#ifdef COSMO_NN_USE_AXERA_BACKEND
+        model.input_contract = pipeline_utils::ReadString(p, "axera_input_contract");
+        if (model.input_contract != kAxeraDinoInputContract || config.models.size() != 1 ||
+            mc.max_batch != 1 || !p.contains("axera_stages") || !p.at("axera_stages").is_array())
+            return Status(COSMO_NN_ERR_PARAM, "Expected one staged AX Grounding DINO network");
+        for (const auto& stage : p.at("axera_stages")) {
+            if (!stage.is_string())
+                return Status(COSMO_NN_ERR_PARAM, "Expected an AX model stage filename");
+            model.axera_stages.emplace_back(stage.get<std::string>());
+        }
+#else
         model.input_contract = pipeline_utils::ReadString(p, "rknn_input_contract", std::string());
-        model.max_batch      = mc.max_batch;
-        max_batch_           = mc.max_batch;
+#endif
+        model.max_batch = mc.max_batch;
+        max_batch_      = mc.max_batch;
 
         int dst_w   = pipeline_utils::ReadInt(p, "input_width", 800);
         int dst_h   = pipeline_utils::ReadInt(p, "input_height", 800);

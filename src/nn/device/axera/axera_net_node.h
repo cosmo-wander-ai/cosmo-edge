@@ -2,6 +2,7 @@
 
 #ifdef COSMO_NN_USE_AXERA_BACKEND
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -11,6 +12,10 @@
 #include "nn/node/net_node.h"
 
 namespace cosmo::nn {
+
+namespace axera::dino {
+    class Executor;
+}
 
 class AxeraEngineLease {
 public:
@@ -37,6 +42,7 @@ public:
     DeviceType GetTopBlobDeviceType() override;
     Status InferTopShapes() override;
     Status LoadWeight(const char* data, size_t size) override;
+    Status LoadDinoDirectory(const std::string& path, const std::vector<std::string>& stages);
     Status Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
                    std::vector<std::shared_ptr<Blob>>& top_blobs) override;
 
@@ -56,8 +62,11 @@ private:
     void ResetModel() noexcept;
     Status QueryMetadata();
     Status CopyInput(Blob& blob);
+    Status ForwardDino(const std::vector<std::shared_ptr<Blob>>& inputs,
+                       const std::vector<std::shared_ptr<Blob>>& outputs);
 
     AxeraEngineLease engine_;
+    std::unique_ptr<axera::dino::Executor> dino_;
     void* handle_{nullptr};
     std::vector<unsigned char> model_data_;
     std::vector<TensorMeta> inputs_;

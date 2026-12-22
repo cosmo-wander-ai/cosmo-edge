@@ -69,7 +69,7 @@ bool PDinoDetector::ActionInit() {
         return false;
     }
 
-    std::string modelDir  = modelPath.substr(0, modelPath.find_last_of("/\\"));
+    std::string modelDir  = cfgPath.substr(0, cfgPath.find_last_of("/\\"));
     std::string vocabPath = modelDir + "/vocab.txt";
     if (vocabPath.empty()) {
         LOG_WARN("Warn: vocab file not found for Dino: {}", GetAtomicCode());
