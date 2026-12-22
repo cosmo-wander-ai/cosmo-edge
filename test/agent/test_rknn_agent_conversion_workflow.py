@@ -397,6 +397,24 @@ with mock.patch.object(dispatch, 'workflow_family', return_value=family), \
                 (output / "licenses/model-assets/AGPL-3.0.txt").is_file()
             )
 
+    def test_staging_keeps_matching_factory_scene_and_checks_its_contents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            profile, _, artifact = self._resource_staging_fixture(root)
+            resource = root / "data/resource/template"
+            source = resource / "algorithm/fixture_RK3576.json"
+            factory = resource / "algorithm_template" / source.name
+            factory.parent.mkdir()
+            factory.write_bytes(source.read_bytes())
+            with mock.patch.object(staging, "PROJECT_ROOT", root):
+                staging.stage_platform_resources(profile, [("yolov8", artifact)])
+                out = root / "output/platform-artifacts/rv1126b/resource-overlay"
+                staged = out / "algorithm_template/fixture_RV1126B.json"
+                self.assertEqual(staged.read_bytes(), (out / "algorithm" / staged.name).read_bytes())
+                staged.write_text("{}", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                    staging.verify_staged_resources(profile)
+
     def test_artifact_manifest_rejects_tampered_archived_model(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

@@ -57,6 +57,13 @@ std::optional<SecondaryClassifierConfig> LoadSecondaryClassifierConfig(const std
         error_out = "Cannot read detector configuration";
         return std::nullopt;
     }
+    return ParseSecondaryClassifierConfig(doc, detector_cfg_path, error_out);
+}
+
+std::optional<SecondaryClassifierConfig> ParseSecondaryClassifierConfig(const nlohmann::json& doc,
+                                                                        const std::string& detector_cfg_path,
+                                                                        std::string& error_out) {
+    error_out.clear();
     const auto it = doc.find("secondary_classifier");
     if (it == doc.end() || it->is_null()) {
         return std::nullopt;
