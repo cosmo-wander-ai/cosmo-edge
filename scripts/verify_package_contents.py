@@ -420,8 +420,56 @@ def verify_model_bundle(
             raise PackageAuditError(f"packaged model size mismatch: {model_name}")
         if artifact.get("sha256") != content_sha256(contents[package_model]):
             raise PackageAuditError(f"packaged model hash mismatch: {model_name}")
+        extras = record.get("additional_files", {})
+        if not isinstance(extras, dict):
+            raise PackageAuditError(f"invalid additional files: {model_name}")
+        for name, extra in extras.items():
+            if (not re.fullmatch(r"[\w.-]+\.(rknn|cfg)", name)
+                    or name == "model.rknn" or not isinstance(extra, dict)):
+                raise PackageAuditError(f"invalid additional file: {model_name}")
+            path = f"resource/models/{package_directory}/{name}"
+            if (path not in contents or extra.get("size_bytes") != len(contents[path])
+                    or extra.get("sha256") != content_sha256(contents[path])):
+                raise PackageAuditError(f"additional model file mismatch: {path}")
+            if name.endswith(".rknn"):
+                expected_models.add(path)
     if expected_models != set(package_rknn_models):
         raise PackageAuditError("packaged RKNN model inventory differs from its bundle")
+
+
+def verify_detector_variants(contents: dict[str, bytes], chip: str | None) -> None:
+    for path, data in contents.items():
+        if not re.fullmatch(r"resource/models/[^/]+/config\.json", path) or b"input_variants" not in data:
+            continue
+        directory = path.rsplit("/", 1)[0]
+        try:
+            doc = json.loads(data)
+            model = doc["models"][0]
+            params = model["params"]
+            variants = params["input_variants"]
+            secondary = doc["secondary_classifier"]
+            if chip != doc["chip_type"].lower() or "input_sizes" in params:
+                raise PackageAuditError(f"invalid detector chip or profile: {path}")
+            sizes = {tuple(v["input_size"]) for v in variants}
+            if (len(variants) != 4 or sizes != {(736,1280), (544,960), (448,768), (384,640)}
+                    or params["input_size"] != [544, 960] or model["inputs"][0]["shape"] != [1,3,544,960]):
+                raise PackageAuditError(f"invalid four-size detector config: {path}")
+            suffix = ".rknn" if chip in ROCKCHIP_CHIPS else ".nn"
+            files = [(v["file_name"], v["sha256"], suffix) for v in variants]
+            files.extend([
+                (secondary["config_file"], secondary["config_sha256"], ".cfg"),
+                (secondary["model_file"], secondary["model_sha256"], ".rknn" if suffix == ".rknn" else ".cenn"),
+            ])
+            if len({name for name, _, _ in files}) != len(files):
+                raise PackageAuditError(f"duplicate detector files: {path}")
+            for name, digest, extension in files:
+                if not re.fullmatch(r"[\w.-]+", name) or not name.endswith(extension):
+                    raise PackageAuditError(f"invalid detector asset name: {path}")
+                asset = f"{directory}/{name}"
+                if not contents.get(asset) or content_sha256(contents[asset]) != digest:
+                    raise PackageAuditError(f"missing or mismatched detector asset: {asset}")
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as error:
+            raise PackageAuditError(f"invalid detector package: {path}") from error
 
 
 def verify_package(
@@ -542,6 +590,7 @@ def verify_package(
     verify_runtime_license_bundle(contents, effective_chip, profile)
 
     verify_model_bundle(entries, contents, effective_chip)
+    verify_detector_variants(contents, effective_chip)
 
     if effective_chip is not None:
         if effective_chip in ROCKCHIP_CHIPS:
@@ -617,7 +666,7 @@ def verify_package(
         name: data
         for name, data in contents.items()
         if name.startswith("resource/models/")
-        and (name.endswith("/model.nn") or name.endswith(".rknn"))
+        and name.endswith((".nn", ".cenn", ".rknn"))
     }
     for name, data in models.items():
         encrypted = data.startswith(b"CEMC")

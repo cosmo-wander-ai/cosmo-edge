@@ -519,8 +519,11 @@ namespace pipeline_utils {
     }
 
     Status ParsePipelineConfig(const std::string& json_content, PipelineConfig& config) {
+        return ParsePipelineDocument(nlohmann::json::parse(json_content, nullptr, false), config);
+    }
+
+    Status ParsePipelineDocument(const nlohmann::json& root, PipelineConfig& config) {
         try {
-            auto root = nlohmann::json::parse(json_content, nullptr, false);
             if (root.is_discarded())
                 return Status(COSMO_NN_ERR_JSON_PARSE, "Failed to parse pipeline JSON");
 
@@ -535,6 +538,9 @@ namespace pipeline_utils {
             std::string size_error;
             if (!ReadInferenceInputSizes(root, config.input_sizes, size_error))
                 return Status(COSMO_NN_ERR_INVALID_CFG, size_error);
+            if (!config.input_sizes.sizes.empty() && root["models"][0]["params"].contains("input_variants"))
+                return Status(COSMO_NN_ERR_INVALID_CFG,
+                              "A fixed detector variant must be selected before initialization");
 
             const nlohmann::json* models_json = FindObjectMember(root, "models");
             if (!models_json || !models_json->is_array() || models_json->empty())
