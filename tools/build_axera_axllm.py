@@ -6,7 +6,10 @@ Tested source layout: c4cb2e264d0d03cdf186f07b0bd7f4fa3409f151. Use a
 native AX650N SDK or provide a Linux ARM64 cross toolchain to CMake. The
 original checkout is left unchanged. Run the resulting executable from
 the package directory with "axllm serve . --port 18891 --server_timeout_ms
-120000". This tool never installs software or starts services.
+120000". For systemd use the model directory as WorkingDirectory and set
+ExecStartPost=/usr/bin/python3 /path/to/axllm_ready.py with TimeoutStartSec=45.
+Order the engine After the runner so restored tasks see the loaded model.
+This tool never installs software or starts services.
 """
 from __future__ import annotations
 
@@ -63,6 +66,7 @@ def build(args):
         package = root / "runner"
         package.mkdir(mode=0o700)
         shutil.copy(binary / "axllm", package / "axllm")
+        shutil.copyfile(Path(__file__).with_name("axllm_ready.py"), package / "axllm_ready.py")
         shutil.copyfile(source / "LICENSE", package / "LICENSE.axllm")
         package.rename(args.output)
 
