@@ -35,7 +35,8 @@ std::vector<uint8_t> Reference(const std::vector<uint8_t>& input, int width, int
 
 TEST_CASE("I420 packed conversion preserves legacy CPU colors", "[media][i420][equivalence]") {
     std::mt19937 random(3588);
-    for (const auto dimensions : {std::array<int, 2>{2, 2}, {8, 4}, {54, 142}, {640, 360}, {1920, 1080}}) {
+    for (const auto dimensions :
+         {std::array<int, 2>{2, 2}, {8, 4}, {18, 8}, {54, 142}, {640, 360}, {1920, 1080}}) {
         const int width   = dimensions[0];
         const int height  = dimensions[1];
         const auto pixels = static_cast<size_t>(width) * height;
@@ -57,6 +58,7 @@ TEST_CASE("I420 packed conversion rejects invalid dimensions and pointers", "[me
     std::array<uint8_t, 12> bytes{};
     REQUIRE_FALSE(cosmo::media::detail::I420ToPacked<true>(bytes.data(), bytes.data(), 1, 2));
     REQUIRE_FALSE(cosmo::media::detail::I420ToPacked<false>(bytes.data(), bytes.data(), 2, 1));
+    REQUIRE_FALSE(cosmo::media::detail::I420ToPacked<true>(bytes.data(), bytes.data(), 2, 2, 5));
     REQUIRE_FALSE(cosmo::media::detail::I420ToPacked<true>(nullptr, bytes.data(), 2, 2));
     REQUIRE_FALSE(cosmo::media::detail::I420ToPacked<true>(bytes.data(), nullptr, 2, 2));
 }

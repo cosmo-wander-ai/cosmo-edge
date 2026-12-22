@@ -6,6 +6,9 @@
 #include <limits>
 #include <new>
 
+#ifdef COSMO_NN_USE_HOST_BACKEND
+#include "media/I420PackedCpu.h"
+#endif
 #include "nn/utils/blob_memory_size_info.h"
 
 #ifdef COSMO_NN_USE_SOPHON_BACKEND
@@ -88,39 +91,8 @@ util::ErrorEnum detail::ConvertImagesToBlobsForDevice(
             auto bgr_blob = std::make_shared<cosmo::nn::Blob>(bgr_desc, true);
             auto* src     = image->GetData();
             auto* dst     = static_cast<uint8_t*>(bgr_blob->GetHandle().base);
-            if (!src || !dst)
+            if (!media::detail::I420ToPacked<true>(src, dst, w, h, image->GetSize()))
                 return util::ErrorEnum::InvalidParam;
-
-            // I420 plane pointers: Y[w*h], U[w*h/4], V[w*h/4]
-            const uint8_t* yp = src;
-            const uint8_t* up = src + w * h;
-            const uint8_t* vp = up + (w / 2) * (h / 2);
-
-            auto clamp8 = [](int v) -> uint8_t {
-                return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
-            };
-
-            for (int row = 0; row < h; row++) {
-                for (int col = 0; col < w; col++) {
-                    int yv = yp[row * w + col];
-                    int uv = up[(row / 2) * (w / 2) + (col / 2)];
-                    int vv = vp[(row / 2) * (w / 2) + (col / 2)];
-
-                    // BT.601 YUV -> RGB
-                    int c = yv - 16;
-                    int d = uv - 128;
-                    int e = vv - 128;
-
-                    int r = (298 * c + 409 * e + 128) >> 8;
-                    int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
-                    int b = (298 * c + 516 * d + 128) >> 8;
-
-                    int idx      = (row * w + col) * 3;
-                    dst[idx + 0] = clamp8(b);  // B
-                    dst[idx + 1] = clamp8(g);  // G
-                    dst[idx + 2] = clamp8(r);  // R
-                }
-            }
 
             LOG_DEBUG("ConvertImagesToBlobs: I420 {}x{} -> BGR for CPU pipeline", w, h);
             blobs.push_back(bgr_blob);
@@ -214,36 +186,8 @@ std::shared_ptr<cosmo::nn::Blob> ConvertImageToBlob(VideoFramePtr image) {
         auto bgr_blob = std::make_shared<cosmo::nn::Blob>(bgr_desc, true);
         auto* src     = image->GetData();
         auto* dst     = static_cast<uint8_t*>(bgr_blob->GetHandle().base);
-        if (!src || !dst)
+        if (!media::detail::I420ToPacked<true>(src, dst, w, h, image->GetSize()))
             return nullptr;
-
-        const uint8_t* yp = src;
-        const uint8_t* up = src + w * h;
-        const uint8_t* vp = up + (w / 2) * (h / 2);
-
-        auto clamp8 = [](int v) -> uint8_t { return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v)); };
-
-        for (int row = 0; row < h; row++) {
-            for (int col = 0; col < w; col++) {
-                int yv = yp[row * w + col];
-                int uv = up[(row / 2) * (w / 2) + (col / 2)];
-                int vv = vp[(row / 2) * (w / 2) + (col / 2)];
-
-                int c = yv - 16;
-                int d = uv - 128;
-                int e = vv - 128;
-
-                int r = (298 * c + 409 * e + 128) >> 8;
-                int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
-                int b = (298 * c + 516 * d + 128) >> 8;
-
-                int idx      = (row * w + col) * 3;
-                dst[idx + 0] = clamp8(b);
-                dst[idx + 1] = clamp8(g);
-                dst[idx + 2] = clamp8(r);
-            }
-        }
-
         return bgr_blob;
     }
 #endif

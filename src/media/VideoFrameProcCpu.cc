@@ -65,8 +65,8 @@ namespace media {
             }
 
             const bool dst_bgr   = (dst_fmt == PixelFormat::PIXEL_BGR8);
-            const bool converted = dst_bgr ? detail::I420ToPacked<true>(yuv, out, w, h)
-                                           : detail::I420ToPacked<false>(yuv, out, w, h);
+            const bool converted = dst_bgr ? detail::I420ToPacked<true>(yuv, out, w, h, frame->GetSize())
+                                           : detail::I420ToPacked<false>(yuv, out, w, h, frame->GetSize());
             if (!converted)
                 return nullptr;
 
@@ -511,34 +511,9 @@ namespace media {
         // Convert to RGB if needed
         VideoFramePtr rgb_frame = nullptr;
         if (src->GetPixelFormat() == PixelFormat::PIXEL_I420) {
-            // Hand-coded I420→RGB8 conversion to avoid potential sws_scale issues
-            // on x86 with --disable-x86asm builds
-            rgb_frame = std::make_shared<VideoFrame>(w, h, PixelFormat::PIXEL_RGB8);
-            if (!VideoFrameValid(rgb_frame)) {
+            rgb_frame = ConvertI420ToPacked(src, PixelFormat::PIXEL_RGB8, "EncodeJpeg");
+            if (!rgb_frame)
                 return {};
-            }
-            auto* yuv             = src->GetData();
-            auto* rgb             = rgb_frame->GetData();
-            const uint8_t* yPlane = yuv;
-            const uint8_t* uPlane = yuv + w * h;
-            const uint8_t* vPlane = uPlane + (w / 2) * (h / 2);
-            for (int py = 0; py < h; py++) {
-                for (int px = 0; px < w; px++) {
-                    int Y        = yPlane[py * w + px];
-                    int U        = uPlane[(py / 2) * (w / 2) + (px / 2)];
-                    int V        = vPlane[(py / 2) * (w / 2) + (px / 2)];
-                    int C        = Y - 16;
-                    int D        = U - 128;
-                    int E        = V - 128;
-                    int R        = std::clamp((298 * C + 409 * E + 128) >> 8, 0, 255);
-                    int G        = std::clamp((298 * C - 100 * D - 208 * E + 128) >> 8, 0, 255);
-                    int B        = std::clamp((298 * C + 516 * D + 128) >> 8, 0, 255);
-                    int idx      = (py * w + px) * 3;
-                    rgb[idx]     = static_cast<uint8_t>(R);
-                    rgb[idx + 1] = static_cast<uint8_t>(G);
-                    rgb[idx + 2] = static_cast<uint8_t>(B);
-                }
-            }
         } else if (src->GetPixelFormat() == PixelFormat::PIXEL_BGR8) {
             rgb_frame = ConvertBgrToRgb(src, "EncodeJpeg");
             if (!rgb_frame) {
