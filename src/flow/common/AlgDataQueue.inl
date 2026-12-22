@@ -50,8 +50,8 @@ bool AlgDataQueue<DataType, QueueType>::InsertLatestIfLifecycle(T&& data, Lifecy
             replaced = std::move(m_queue.front());
             m_queue.pop();
         }
-        const auto now = std::chrono::steady_clock::now();
-        m_infps = m_inputFps.FpsWithFrame().second;
+        const auto now      = std::chrono::steady_clock::now();
+        m_infps             = m_inputFps.FpsWithFrame().second;
         m_timePointLastData = now;
         m_stats.RecordInsert(now);
         m_queue.push(std::forward<T>(data));
@@ -81,9 +81,9 @@ DataType AlgDataQueue<DataType, QueueType>::RetirePendingIfLifecycle(LifecycleSn
 }
 
 template <typename DataType, typename QueueType>
-template <typename T>
-bool AlgDataQueue<DataType, QueueType>::InsertChecked(T&& Data, bool force,
-                                                      const LifecycleSnapshot* expected) {
+template <typename T, typename Matches>
+bool AlgDataQueue<DataType, QueueType>::InsertChecked(T&& Data, bool force, const LifecycleSnapshot* expected,
+                                                      Matches matches) {
     {
         auto now = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lock(m_mtxQueue);
@@ -96,6 +96,13 @@ bool AlgDataQueue<DataType, QueueType>::InsertChecked(T&& Data, bool force,
         m_timePointLastData = now;
         m_stats.RecordInsert(now);
 
+        if constexpr (!std::is_same_v<Matches, std::nullptr_t>) {
+            // Data owns the replaced payload until after the lock is released.
+            if (m_queue.Replace(Data, matches)) {
+                ++m_supersededCount;
+                return true;
+            }
+        }
         for (; m_queue.size() >= m_maxSize;) {
             m_stats.RecordDiscard(now);
 

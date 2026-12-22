@@ -101,6 +101,8 @@ private:
 #endif
 #if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
     bool MarkCameraOwnedTask(const std::string& task_id);
+    bool OnlySampledOrMetadataConsumers();
+    bool PromoteSampledStream(std::unique_lock<std::shared_mutex>& lock);
 #endif
     mutable std::shared_mutex mtx_;
     // Serializes start/stop operations without holding mtx_ during worker joins.

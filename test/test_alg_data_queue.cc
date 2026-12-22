@@ -170,6 +170,34 @@ TEST_CASE("AlgDataQueue reports immediate insert capacity", "[AlgDataQueue]") {
     CHECK(queue.CanAccept());
 }
 
+TEST_CASE("AlgDataQueue keeps the latest analysis frame per source without starving peers",
+          "[AlgDataQueue][sampled-vision]") {
+    using Frame = std::pair<int, int>;
+    AlgDataQueue<Frame> queue("sampled", 3);
+    const auto lifecycle = queue.Lifecycle();
+    const auto offer     = [&](int channel, int index) {
+        return queue.InsertLatestMatchingIfLifecycle(
+            {channel, index}, lifecycle, [channel](const Frame& frame) { return frame.first == channel; });
+    };
+    REQUIRE(offer(1, 10));
+    REQUIRE(offer(2, 11));
+    REQUIRE(offer(3, 12));
+    REQUIRE_FALSE(offer(4, 13));
+    for (int i = 14; i < 120; ++i)
+        REQUIRE(offer(2, i));
+    REQUIRE(offer(1, 120));
+    REQUIRE(queue.RestSize() == 3);
+    CHECK(queue.Pop() == Frame{1, 120});
+    CHECK(queue.Pop() == Frame{2, 119});
+    CHECK(queue.Pop() == Frame{3, 12});
+    CHECK(queue.RestSize() == 0);
+    queue.Stop();
+    queue.Resume();
+    REQUIRE(queue.Insert(Frame{1, 121}));
+    CHECK_FALSE(offer(1, 122));
+    CHECK(queue.Pop() == Frame{1, 121});
+}
+
 TEST_CASE("AlgDataQueue retires only the matching pending frame in the expected lifecycle",
           "[AlgDataQueue]") {
     AlgDataQueue<int> queue("latest_q", 2);

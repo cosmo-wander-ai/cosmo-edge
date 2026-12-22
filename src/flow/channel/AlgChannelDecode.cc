@@ -110,6 +110,9 @@ AlgChannelDecode::AlgChannelDecode(AlgChannel& channel_inst, const std::string& 
       util::Thread(channel_id + " Decode"),
       channel_inst_(channel_inst),
       channel_id_(channel_id),
+#if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
+      sampled_vision_(channel_id + " Sampled Vision"),
+#endif
       duration_stat_(channel_id + " Decode"),
       dec_queue_(std::make_shared<AlgDataQueue<AlgDataPtr>>(channel_id + " Decode", 100)) {
     action_status_ = util::ErrorEnum::NotInit;
@@ -128,6 +131,15 @@ bool AlgChannelDecode::SetNativeFaceRequiredBeforeStart(bool required) {
     native_face_required_ = required;
     return true;
 }
+
+void AlgChannelDecode::DeliverSampledVision(const AlgFrameDistributionPlan& plan, const AlgDataPtr& source,
+                                            const VideoFramePtr& host) {
+    if (plan.Empty() || !host)
+        return;
+    // Only the CPU-owned I420 is retained. The first consumer requesting
+    // pixels packs BGR once, outside the VDEC thread and its lease lifetime.
+    sampled_vision_.DistributorSampledVision(plan, ColorConvert(source, host, nullptr, true));
+}
 #endif
 
 bool AlgChannelDecode::Start() {
@@ -140,6 +152,7 @@ bool AlgChannelDecode::Start() {
     frame_index_  = -1;
     stream_index_ = -1;
 #if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
+    sampled_vision_.ResetDistributor();
     native_presentation_order_.Reset();
 #endif
     decode_count_                = 0;
@@ -209,6 +222,10 @@ void AlgChannelDecode::QueueStatus(std::vector<AlgActionDataQueueStatus>& que_st
 
 void AlgChannelDecode::ActionInfo(std::vector<ActionRuntimeInfo>& action_infos) {
     auto bind_tasks = GetBindTasks();
+#if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
+    const auto sampled = sampled_vision_.GetBindTasks();
+    bind_tasks.insert(bind_tasks.end(), sampled.begin(), sampled.end());
+#endif
     for (auto& bind_task : bind_tasks) {
         ActionRuntimeInfo action_info_el;
         action_info_el.actionId   = std::string(BAStreamChannel_Code) + " DECODE";
@@ -401,6 +418,10 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
 
     bool just_need_i_frame = (GetMaxFps() < 1.0f) && (viewer_queue_.empty());
 #if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
+    // A long GOP is unrelated to the configured analysis cadence.
+    const bool has_sampled_vision = sampled_vision_.GetTaskCount() != 0;
+    if (has_sampled_vision)
+        just_need_i_frame = false;
     if (native_face_required_) {
         // Decoding only I-frames breaks parser state and reordered VDEC tokens.
         just_need_i_frame = false;
@@ -627,15 +648,21 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
         if (matched_witness && native_face_required_ && !incompatible_consumers) {
             try {
                 const auto preview_plan = PrepareViewerDistribution();
-                if (native_capture || !preview_plan.empty()) {
+                AlgFrameDistributionPlan sampled;
+                if (has_sampled_vision)
+                    sampled = sampled_vision_.PrepareFrameDistribution(output_data,
+                                                                       native->frame_witness->Generation());
+                if (native_capture || !preview_plan.empty() || !sampled.Empty()) {
                     auto host = CopyNativePreview(native, output_timestamp, output_stream_index);
                     if (host && native_capture)
                         DoCaptureImage(host);
+                    if (host && !sampled.Empty())
+                        DeliverSampledVision(sampled, output_data, host);
                     if (host && !preview_plan.empty())
                         DistributePreparedViewer(preview_plan, std::move(host));
                 }
             } catch (...) {
-                LOG_WARN("{} AX native preview copy failed", decoder_name_);
+                LOG_WARN("{} AX native frame copy failed", decoder_name_);
             }
         }
         if (task_plan.CanDiscardNativeFrame() && IsCurrentPlan(task_plan) && !incompatible_consumers) {
@@ -722,8 +749,17 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
     constexpr bool prepared_viewer_distribution = false;
 #endif
 
-    const bool host_frame_required = !decoded_frame.IsDeferred() || !task_plan.Empty() ||
-                                     !viewer_plan.empty() || NeedsHostFrame(output_stream_index);
+    bool sampled_frame_required = false;
+#if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
+    AlgFrameDistributionPlan sampled;
+    if (has_sampled_vision) {
+        sampled                = sampled_vision_.PrepareFrameDistribution(output_data);
+        sampled_frame_required = !sampled.Empty();
+    }
+#endif
+    const bool host_frame_required = sampled_frame_required || !decoded_frame.IsDeferred() ||
+                                     !task_plan.Empty() || !viewer_plan.empty() ||
+                                     NeedsHostFrame(output_stream_index);
     const auto take_host_frame = [&]() -> VideoFramePtr {
         if (host_frame_required)
             return decoded_frame.Materialize();
@@ -810,6 +846,10 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
     }
     DoCaptureImage(output_frame);
     CaptureJpeg(output_frame);
+#if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
+    if (sampled_frame_required)
+        DeliverSampledVision(sampled, output_data, output_frame);
+#endif
     const auto color_convert = [this, native_inference_buffer](AlgDataPtr frame, VideoFramePtr in_data) {
         return ColorConvert(frame, in_data, native_inference_buffer);
     };
@@ -852,7 +892,7 @@ AlgFrameInfo AlgChannelDecode::FrameInfoGet(int64_t index) {
 // Image capture and viewer distribution — moved to AlgChannelDecodeCapture.cc
 
 AlgDataPtr AlgChannelDecode::ColorConvert(AlgDataPtr demux_data, VideoFramePtr in_data,
-                                          media::NativeVideoBufferPtr native_buffer) {
+                                          media::NativeVideoBufferPtr native_buffer, bool defer_packing) {
     if (!VideoFrameValid(in_data, true)) {
         return nullptr;
     }
@@ -888,13 +928,13 @@ AlgDataPtr AlgChannelDecode::ColorConvert(AlgDataPtr demux_data, VideoFramePtr i
                                 native_buffer->height == static_cast<int>(in_data->GetHeight()) &&
                                 (native_buffer->format == media::NativeVideoBufferFormat::NV12 ||
                                  native_buffer->format == media::NativeVideoBufferFormat::I420);
-    if (native_matches && in_data->GetPixelFormat() == media::PixelFormat::PIXEL_I420) {
+    defer_packing = defer_packing || native_matches;
+#endif
+    if (defer_packing && in_data->GetPixelFormat() == media::PixelFormat::PIXEL_I420) {
         ai_frame = std::make_shared<media::VideoFrame>(
             static_cast<int>(in_data->GetWidth()), static_cast<int>(in_data->GetHeight()),
             media::PixelFormat::PIXEL_BGR8, in_data->GetFrameIndex(), in_data->GetTimestamp(), convert);
-    } else
-#endif
-    {
+    } else {
         ai_frame = convert();
     }
     if ((!ai_frame) || (!ai_frame->Active())) {

@@ -15,6 +15,7 @@
 #include "util/VideoInfo.h"
 #include "util/dto/ActionCodes.h"
 #ifdef COSMO_NN_USE_AXERA_BACKEND
+#include "flow/channel/SampledVision.h"
 #include "flow/common/NativeFacePairPolicy.h"
 #include "flow/detect/NativeFaceRoute.h"
 #endif
@@ -423,8 +424,14 @@ AlgFrameDistributionPlan AlgDataQueueDistributor::PrepareFrameDistribution(AlgDa
         bool skip_frame   = false;
         bool latest_frame = false;
 #ifdef COSMO_NN_USE_AXERA_BACKEND
-        latest_frame =
-            detector_group && group_registration && group_registration->UsesLatestFrameScheduling();
+        const bool sampled =
+            !detector_group && !task_group.tasks.empty() &&
+            std::all_of(task_group.tasks.begin(), task_group.tasks.end(),
+                        [](const auto& task) { return sampled_vision::IsVideoAction(task.actionId); });
+        latest_frame = sampled || (detector_group && group_registration &&
+                                   group_registration->UsesLatestFrameScheduling());
+        if (sampled && !queue_lifecycle.running)
+            continue;
 #endif
         const float task_fps = task_group.max_task_fps;
         if (latest_frame && task_group.que && std::isfinite(task_fps) && task_fps > 0.0f &&
@@ -547,6 +554,32 @@ AlgFrameDistributionPlan AlgDataQueueDistributor::SnapshotNativeOutput(const std
 }
 
 #ifdef COSMO_NN_USE_AXERA_BACKEND
+int AlgDataQueueDistributor::DistributorSampledVision(const AlgFrameDistributionPlan& plan,
+                                                      const AlgDataPtr& data) {
+    std::shared_lock<std::shared_mutex> lock(task_mtx_);
+    if (!data || data->channelId.empty() || data->dataType != AlgDataType::ChannelDataDec ||
+        !data->chanDataDec.frame || data->chanDataDec.native_buffer || !IsCurrentPlanLocked(plan))
+        return 0;
+    int delivered = 0;
+    for (size_t i = 0; i < plan.queues.size(); ++i) {
+        const auto& queue     = plan.queues[i];
+        const auto registered = std::find_if(plan.registered_queues.begin(), plan.registered_queues.end(),
+                                             [&](const auto& entry) { return entry.queue == queue; });
+        if (registered == plan.registered_queues.end())
+            continue;
+        // Multiple channels can share one worker. Keep one pending frame per
+        // channel without replacing another channel's frame or an upstream ROI.
+        const auto same_source = [&](const AlgDataPtr& pending) {
+            return pending && pending->channelId == data->channelId && pending->taskId.empty() &&
+                   pending->dataType == AlgDataType::ChannelDataDec && !pending->chanDataDec.native_buffer;
+        };
+        auto queued = i + 1 == plan.queues.size() ? data : AlgDataCopy(data);
+        if (queue->InsertLatestMatchingIfLifecycle(std::move(queued), registered->lifecycle, same_source))
+            ++delivered;
+    }
+    return delivered;
+}
+
 bool AlgDataQueueDistributor::HasE24NativeCapture() {
     std::shared_lock<std::shared_mutex> lock(task_mtx_);
     for (const auto& group : tasks_) {

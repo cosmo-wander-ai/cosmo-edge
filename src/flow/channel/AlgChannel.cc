@@ -5,6 +5,7 @@
 #include "flow/channel/ChannelStartTransaction.h"
 #include "flow/channel/ChannelStopTransaction.h"
 #include "flow/channel/NativeRawPreview.h"
+#include "flow/channel/SampledVision.h"
 #include "util/Keys.h"
 #include "util/Log.h"
 #include "util/ProcessShutdown.h"
@@ -32,6 +33,14 @@ AlgChannel::AlgChannel(const std::string& channel_id, const std::string& init_ta
 bool AlgChannel::RegistTaskQueue(AlgTaskUnit& param) {
 #if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
     std::shared_lock<std::shared_mutex> lock(mtx_);
+    if (lifecycle_transition_)
+        return false;
+    if (sampled_vision::IsVideoAction(param.actionId)) {
+        return param.dataType == AlgDataType::ChannelDataDec && param.channel_id == channel &&
+               !param.native_face_registration &&
+               std::find(tasks_.begin(), tasks_.end(), param.task_id) != tasks_.end() &&
+               decoder_.sampled_vision_.RegistProcQueue(param);
+    }
     if (!native_face_reservation_.AllowsTask(param.task_id))
         return false;
 #endif
@@ -43,15 +52,82 @@ bool AlgChannel::RegistTaskQueue(AlgTaskUnit& param) {
 }
 
 #if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
+bool AlgChannel::OnlySampledOrMetadataConsumers() {
+    // Sampled actions use their own distributor. The ordinary distributors
+    // must contain only the demux→decode link and camera bookkeeping.
+    const auto packets = demuxer_.GetBindTasks();
+    if (packets.size() != 1 || packets.front().que != decoder_.GetQueue() ||
+        packets.front().tasks.size() != 1 || packets.front().tasks.front().task_id != decoder_.GetName())
+        return false;
+    for (const auto& group : decoder_.GetBindTasks()) {
+        for (const auto& task : group.tasks)
+            if (camera_owned_task_.empty() || task.task_id != camera_owned_task_ ||
+                task.actionId != BAStreamChannel_Code || task.native_face_registration)
+                return false;
+    }
+    return true;
+}
+
+bool AlgChannel::PromoteSampledStream(std::unique_lock<std::shared_mutex>& lock) {
+    // Keep the channel base and consumers alive. Joining workers with mtx_
+    // held can deadlock a demux callback that reads channel metadata.
+    lifecycle_transition_ = true;
+    lock.unlock();
+    auto mode = sampled_vision::StreamMode::Failed;
+    try {
+        mode = sampled_vision::Promote(
+            [&]() {
+                demux_worker_stopped_   = demuxer_.Stop();
+                decoder_worker_stopped_ = decoder_.Stop();
+                return demux_worker_stopped_.load() && decoder_worker_stopped_.load();
+            },
+            [&](bool native) {
+                if (!demuxer_.SetNativeFaceWitnessBeforeStart(native) ||
+                    !decoder_.SetNativeFaceRequiredBeforeStart(native))
+                    return false;
+                decoder_worker_stopped_ = false;
+                if (!decoder_.Start())
+                    return false;
+                demux_worker_stopped_ = false;
+                return demuxer_.Start();
+            });
+    } catch (...) {
+        LOG_ERRO("Channel:{} sampled stream restart failed", channel);
+    }
+    lock.lock();
+    lifecycle_transition_ = false;
+    if (mode == sampled_vision::StreamMode::Failed)
+        LOG_ERRO("Channel:{} could not restore sampled stream", channel);
+    return mode == sampled_vision::StreamMode::Native;
+}
+
 bool AlgChannel::ReserveNativeFace(const std::shared_ptr<const void>& token,
                                    const std::string& expected_task_id) {
-    std::lock_guard<std::shared_mutex> lock(mtx_);
+    std::unique_lock<std::mutex> lifecycle_lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lifecycle_lock.owns_lock())
+        return false;
+    std::unique_lock<std::shared_mutex> lock(mtx_);
+    if (lifecycle_transition_ || active_capture_requests_ || demuxer_.HasUnisolatedPacketViewers() ||
+        decoder_.HasNativeIncompatibleConsumers())
+        return false;
+    if (is_started_ && !native_face_reservation_.Active()) {
+        const auto codec = demuxer_.GetVideoCodecType();
+        if ((codec != media::VideoCodecType::kH264 && codec != media::VideoCodecType::kInvalid) ||
+            !decoder_.sampled_vision_.GetTaskCount() || !OnlySampledOrMetadataConsumers())
+            return false;
+        NativeFaceReservation pending;
+        if (!pending.Reserve(false, tasks_, token, expected_task_id, camera_owned_task_) ||
+            !PromoteSampledStream(lock))
+            return false;
+        native_face_reservation_ = std::move(pending);
+        LOG_INFO("Channel:{} native video shared with sampled vision", channel);
+        return true;
+    }
     const bool joining =
         is_started_ && native_face_reservation_.CanJoin(expected_task_id, decoder_.NativeSourceIs1080p());
     const bool stopped = !is_started_ && base_worker_stopped_.load() && demux_worker_stopped_.load() &&
                          decoder_worker_stopped_.load() && decoder_.NativeFaceStoppedCleanly();
-    return !lifecycle_transition_ && (joining || stopped) && active_capture_requests_ == 0 &&
-           !demuxer_.HasUnisolatedPacketViewers() && !decoder_.HasNativeIncompatibleConsumers() &&
+    return (joining || stopped) &&
            native_face_reservation_.Reserve(is_started_, tasks_, token, expected_task_id, camera_owned_task_);
 }
 
@@ -72,18 +148,23 @@ bool AlgChannel::MarkCameraOwnedTask(const std::string& camera_task_id) {
 
 bool AlgChannel::ReleaseNativeFace(const std::shared_ptr<const void>& token) {
     std::lock_guard<std::shared_mutex> lock(mtx_);
-    // Keep the reservation if the channel is still running. Stop() alone does
-    // not join demux/decode; Quit() must complete first.
     if (lifecycle_transition_)
         return false;
     if (native_face_reservation_.HasOther(token))
         return native_face_reservation_.Release(is_started_, token);
+    if (is_started_ && (decoder_.sampled_vision_.GetTaskCount() || !camera_owned_task_.empty()) &&
+        OnlySampledOrMetadataConsumers())
+        return native_face_reservation_.Release(true, token, true);
     return base_worker_stopped_.load() && demux_worker_stopped_.load() && decoder_worker_stopped_.load() &&
            decoder_.NativeFaceStoppedCleanly() && native_face_reservation_.Release(is_started_, token);
 }
 #endif
 
 bool AlgChannel::RemoveTaskQueue(AlgTaskUnit& param) {
+#if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
+    if (sampled_vision::IsVideoAction(param.actionId))
+        return decoder_.sampled_vision_.RemoveProcQueue(param);
+#endif
     if (AlgDataType::ChannelDataOrig == param.dataType) {
         return demuxer_.RemoveProcQueue(param);
     }
@@ -97,6 +178,9 @@ int AlgChannel::ForceRemoveByTaskId(const std::string& target_task_id) {
     int count = 0;
     count += demuxer_.ForceRemoveByTaskId(target_task_id);
     count += decoder_.ForceRemoveByTaskId(target_task_id);
+#if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
+    count += decoder_.sampled_vision_.ForceRemoveByTaskId(target_task_id);
+#endif
     return count;
 }
 
@@ -372,7 +456,14 @@ void AlgChannel::Quit() {
             stop();
             base_worker_stopped_ = !joinable();
         }
-        return demux_stopped && decoder_stopped && base_worker_stopped_.load();
+        const bool clean = demux_stopped && decoder_stopped && base_worker_stopped_.load();
+#if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
+        if (clean) {
+            std::lock_guard<std::shared_mutex> lock(mtx_);
+            native_face_reservation_.WorkersStopped();
+        }
+#endif
+        return clean;
     };
     (void)RunChannelStopTransaction(lifecycle_mtx_, mtx_, is_started_, lifecycle_transition_, may_stop,
                                     stop_workers, needs_cleanup);
@@ -397,10 +488,8 @@ bool AlgChannel::AddTask(const std::string& new_task_id) {
     if (it != tasks_.end()) {
         return true;  // Channel already exists for this task.
     }
-#if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
-    if (native_face_reservation_.Active() && !native_face_reservation_.CanAttachTask(new_task_id))
-        return false;
-#endif
+    // Saving a binding grants no pixel access. Validate actual consumers in
+    // ReserveNativeFace and RegistTaskQueue, including previously saved tasks.
     if (lifecycle_transition_)
         return false;
     tasks_.push_back(new_task_id);

@@ -10,6 +10,7 @@
 #include <queue>
 #include <shared_mutex>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -83,6 +84,12 @@ public:
     // Only use for a single-source queue whose consumer may skip stale work.
     template <typename T>
     bool InsertLatestIfLifecycle(T&& data, LifecycleSnapshot expected);
+    // Preserve the queue position of a pending item with the same source.
+    // The predicate runs under the queue lock and must not reenter the queue.
+    template <typename Matches>
+    bool InsertLatestMatchingIfLifecycle(DataType data, LifecycleSnapshot expected, Matches matches) {
+        return InsertChecked(std::move(data), false, &expected, matches);
+    }
     // Retire one pending payload before acquiring the resources for its replacement.
     template <typename Matches>
     DataType RetirePendingIfLifecycle(LifecycleSnapshot expected, Matches matches);
@@ -108,12 +115,24 @@ public:
     bool WaitForData(int timeoutMs = 100);
 
 private:
-    template <typename T>
-    bool InsertChecked(T&& data, bool force, const LifecycleSnapshot* expected);
+    template <typename T, typename Matches = std::nullptr_t>
+    bool InsertChecked(T&& data, bool force, const LifecycleSnapshot* expected, Matches matches = nullptr);
     mutable std::mutex m_mtxQueue;
     mutable std::shared_mutex m_lifecycleMutex;
     mutable std::condition_variable m_cond;
-    QueueType m_queue;
+    struct PendingQueue : QueueType {
+        template <typename Matches>
+        bool Replace(DataType& data, Matches matches) {
+            for (auto& pending : this->c) {
+                if (matches(std::as_const(pending))) {
+                    std::swap(data, pending);
+                    return true;
+                }
+            }
+            return false;
+        }
+    };
+    PendingQueue m_queue;
     std::string m_name;
     size_t m_maxSize;
     bool m_isRunning;

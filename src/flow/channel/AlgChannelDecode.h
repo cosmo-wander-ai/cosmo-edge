@@ -101,7 +101,7 @@ private:
     void PrepareDecoder(VideoPacketPtr& videoFrame);
     bool NeedsResize(VideoPacketPtr& videoFrame);
     AlgDataPtr ColorConvert(AlgDataPtr demuxData, VideoFramePtr inData,
-                            media::NativeVideoBufferPtr nativeBuffer = nullptr);
+                            media::NativeVideoBufferPtr nativeBuffer = nullptr, bool defer_packing = false);
 
     void FrameInfoSave(const AlgDataPtr& data);
     AlgFrameInfo FrameInfoGet(int64_t index);
@@ -138,6 +138,12 @@ private:
     int64_t cap_image_stream_index_{-1};
     std::atomic<bool> is_running_{false};
 #if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
+    friend class AlgChannel;
+    // Direct Qwen/DINO requests receive sampled, owned host frames. Their
+    // queue changes never invalidate a native detector's registration.
+    AlgDataQueueDistributor sampled_vision_;
+    void DeliverSampledVision(const AlgFrameDistributionPlan& plan, const AlgDataPtr& source,
+                              const VideoFramePtr& host);
     std::atomic<std::uint64_t> native_source_dimensions_{0};
     std::atomic<bool> native_face_required_{false};
     std::atomic<bool> native_face_stopped_cleanly_{true};

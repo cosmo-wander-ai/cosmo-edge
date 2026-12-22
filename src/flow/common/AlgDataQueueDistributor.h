@@ -181,6 +181,7 @@ public:
                                                                media::NativeVideoBufferPtr native,
                                                                int64_t timestamp, int64_t stream_index);
 #ifdef COSMO_NN_USE_AXERA_BACKEND
+    int DistributorSampledVision(const AlgFrameDistributionPlan& plan, const AlgDataPtr& data);
     bool HasE24NativeCapture();
     // Free the sole pending frame owned by a latest-frame native route when
     // its decoder needs the lease before publishing the replacement.
@@ -227,7 +228,6 @@ public:
         return sign_;
     };
 
-protected:
     inline size_t GetTaskCount() {
         std::shared_lock<std::shared_mutex> lock(task_mtx_);
         return tasks_.size();
