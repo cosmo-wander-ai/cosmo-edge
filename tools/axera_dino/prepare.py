@@ -21,6 +21,7 @@ import onnx
 import onnxruntime as ort
 
 from .graph import bound_masks, cross_stages, partition, vision_layout, vision_stages
+from .prompt import bound_inputs, specialize
 
 
 def digest(path):
@@ -85,7 +86,8 @@ def emit_models(source, out, scratch, proposals, args):
     else:
         yield from vision_stages(vision)
     del vision
-    yield from cross_stages(onnx.load(scratch / "cross.onnx"), proposals, not args.single_decoder)
+    for name, model in cross_stages(onnx.load(scratch / "cross.onnx"), proposals, not args.single_decoder):
+        yield name, specialize(model, args.text_tokens)
 
 
 def score(logits, boxes):
@@ -118,6 +120,8 @@ def prepare(args):
         for i, file in enumerate(samples):
             with np.load(file, allow_pickle=False) as row:
                 feed = {key: row[key] for key in inputs}
+            if feed["text_token_mask"][:, args.text_tokens:].any():
+                raise ValueError(f"Prompt in {file.name} exceeds {args.text_tokens} tokens")
             if proposals is None:
                 proposals = feed["proposals"]
             if not np.array_equal(proposals, feed["proposals"]):
@@ -143,14 +147,25 @@ def prepare(args):
             outputs = [x.name for x in runtime.get_outputs()]
             print(name, "inputs", keys, "outputs", outputs, flush=True)
             config = configuration(keys, count)
-            (out / "configs" / f"{name}.json").write_text(json.dumps(config, indent=2) + "\n")
-            for key in keys:
-                path = out / "calib" / f"{key}.tar.gz"
+            # BERT uses all position IDs. Fusion reads only their prefix.
+            # Do not accidentally reuse the full-size calibration archive.
+            if name == "enc0" and args.text_tokens < 256:
+                for i in range(len(samples)):
+                    for key in ("position_ids", "text_token_mask", "text_self_attention_masks", "text_features"):
+                        path = scratch / f"{i}-{key}.npy"
+                        data = np.load(path, allow_pickle=False)
+                        np.save(path, bound_inputs(key, data, args.text_tokens), allow_pickle=False)
+            for entry in config["quant"]["input_configs"]:
+                key = entry["tensor_name"]
+                if name != "bert" and args.text_tokens < 256 and key == "position_ids":
+                    entry["calibration_dataset"] = "/work/calib/cross_position_ids.tar.gz"
+                path = out / "calib" / Path(entry["calibration_dataset"]).name
                 if not path.exists():
                     values = [np.load(scratch / f"{i}-{key}.npy", mmap_mode="r")
                               for i in range(count)]
                     write_calibration(path, values, count)
                     del values
+            (out / "configs" / f"{name}.json").write_text(json.dumps(config, indent=2) + "\n")
             for i in range(len(samples)):
                 feed = {key: np.load(scratch / f"{i}-{key}.npy", mmap_mode="r") for key in keys}
                 result = runtime.run(None, feed)
@@ -167,7 +182,7 @@ def prepare(args):
             comparisons.append(dict(index=i, calibration=i < count, original=expected, staged=actual))
         manifest = dict(schema="cosmo.axera.dino.v1", source_sha256=digest(args.model),
                         onnx_version=onnx.__version__, onnxruntime_version=ort.__version__,
-                        calibration_size=count, stages=stages, comparisons=comparisons)
+                        calibration_size=count, text_tokens=args.text_tokens, stages=stages, comparisons=comparisons)
         (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         print(f"Prepared {len(stages)} ONNX stages. Review manifest.json before compiling.")
 
@@ -179,6 +194,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new private output directory")
     parser.add_argument("--calibration-size", type=int)
     parser.add_argument("--threads", type=int, default=3)
+    parser.add_argument("--text-tokens", type=int, choices=(32, 64, 128, 256), default=256,
+                        help="fusion token budget including separators; longer prompts are rejected")
     parser.add_argument("--single-vision", action="store_true", help="compile Swin-T as one stage")
     parser.add_argument("--single-decoder", action="store_true", help="compile all decoder layers together")
     prepare(parser.parse_args())

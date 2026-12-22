@@ -65,6 +65,19 @@ class VlmPackages(unittest.TestCase):
         self.assertEqual(model["models"][0]["inputs"][0]["shape"], [1, 3, 384, 384])
         self.assertEqual(len(list(self.output.iterdir())), 31)
 
+    def test_dino_compact_sequence_keeps_full_bert_and_visual_inputs(self):
+        stages = ["bert", "vision", "enc0", "decoder"]
+        default = model_config("5000001", stages)["models"][0]
+        self.assertEqual(default["outputs"][0]["shape"], [1, 900, 256])
+        for limit in (32, 64, 128):
+            model = model_config("5000001", stages, limit)["models"][0]
+            self.assertEqual(model["inputs"], default["inputs"])
+            self.assertEqual(model["outputs"][0]["shape"], [1, 900, limit])
+            self.assertEqual(model["outputs"][1], default["outputs"][1])
+        for limit in (0, 7, 257, "32", 32.0):
+            with self.assertRaises(ValueError):
+                model_config("5000001", stages, limit)
+
     def test_dino_preserves_stage_and_tensor_order(self):
         stages = ["bert", "vision", "enc0", "decoder"]
         manifest = self.root / "manifest.json"
@@ -85,6 +98,12 @@ class VlmPackages(unittest.TestCase):
                           "token_type_ids", "attention_mask", "text_token_mask", "proposals"])
         self.assertEqual([t["name"] for t in model["outputs"]], ["logits", "boxes"])
         self.assertEqual((self.output / "decoder.axmodel").stat().st_nlink, 1)
+        compact = self.root / "compact"
+        manifest.write_text(json.dumps(dict(schema="cosmo.axera.dino.v1", stages=stages, text_tokens=32)))
+        package(manifest, self.root, vocab, compact, "5000001")
+        reduced = json.loads((compact / "config.json").read_bytes())["models"][0]
+        self.assertEqual(reduced["inputs"], model["inputs"])
+        self.assertEqual(reduced["outputs"][0]["shape"], [1, 900, 32])
         with self.assertRaises(ValueError):
             model_config("5000001", ["bert", "vision", "../decoder"])
         with self.assertRaises(ValueError):

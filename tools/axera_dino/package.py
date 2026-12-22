@@ -13,7 +13,7 @@ import shutil
 from tempfile import TemporaryDirectory
 
 
-def model_config(code, names):
+def model_config(code, names, text_tokens=256):
     if not re.fullmatch(r"[0-9]{7}", code):
         raise ValueError("Expected a seven-digit model code")
     if (len(names) < 3 or names[0] != "bert" or len(set(names)) != len(names)
@@ -24,7 +24,9 @@ def model_config(code, names):
                   text_self_attention_masks=[1, 256, 256], input_ids=[1, 256],
                   token_type_ids=[1, 256], attention_mask=[1, 256, 256],
                   text_token_mask=[1, 256], proposals=[1, 13294, 4])
-    outputs = dict(logits=[1, 900, 256], boxes=[1, 900, 4])
+    if type(text_tokens) is not int or text_tokens not in (32, 64, 128, 256):
+        raise ValueError("Invalid AX DINO text token budget")
+    outputs = dict(logits=[1, 900, text_tokens], boxes=[1, 900, 4])
 
     def descriptors(items):
         return [dict(name=k, shape=shape, data_type=0) for k, shape in items.items()]
@@ -44,7 +46,7 @@ def package(manifest, compiled, vocab, output, code):
     info = json.loads(manifest.read_bytes())
     if info.get("schema") != "cosmo.axera.dino.v1":
         raise ValueError("Unsupported preparation manifest")
-    config = model_config(code, info["stages"])
+    config = model_config(code, info["stages"], info.get("text_tokens", 256))
     if output.exists():
         raise FileExistsError(output)
     tokens = vocab.read_text(encoding="utf-8").splitlines()
