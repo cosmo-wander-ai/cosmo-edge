@@ -321,6 +321,12 @@ TEST_CASE("LoadSecondaryClassifierConfig parses optional block and rejects trave
     REQUIRE(loaded->blend_weights.at("label_a") == Catch::Approx(0.50f));
     REQUIRE(loaded->blend_weights.at("label_b") == Catch::Approx(0.30f));
 
+    std::ofstream(det_cfg) << R"({"secondary_classifier":{"blend_mode":"logit"}})";
+    loaded = LoadSecondaryClassifierConfig(det_cfg.string(), err);
+    REQUIRE(loaded.has_value());
+    REQUIRE(err.empty());
+    REQUIRE(loaded->blend_mode == "logit");
+
     // Reject path traversal
     {
         std::ofstream out(det_cfg);
@@ -406,8 +412,17 @@ TEST_CASE("SecondaryClassifier blends scores in logit space", "[secondary_classi
     std::vector<AiConfidence> stage2{{"attr_0", "9000001", 0.80f, AiAnnotationSource::Classification, "v0"}};
     FuseSecondaryClassifierScores(target, stage2, cfg);
 
-    // logit(0.20) = -ln(4), logit(0.80) = +ln(4); 0.25*(-ln4) + 0.75*(+ln4) = 0.5*ln(4) = ln(2) => sigmoid = 2/3
+    // The weighted logit is 0.25 * (-ln(4)) + 0.75 * ln(4) = ln(2), so the probability is 2/3.
     const float expected = 2.0f / 3.0f;
     REQUIRE(FindScore(target.classifyRst, "attr_0") == Catch::Approx(expected).margin(1e-5f));
     REQUIRE(FindAttrScore(target.attrRst, "attr_0") == Catch::Approx(expected).margin(1e-5f));
+
+    cfg.blend_min_score = 0.0f;
+    for (const float probability : {0.0f, 1.0f}) {
+        auto endpoint             = MakeSecondaryTarget(0.85f, {{"attr_0", probability}});
+        stage2.front().confidence = probability;
+        FuseSecondaryClassifierScores(endpoint, stage2, cfg);
+        const float clamped = probability == 0.0f ? 1e-4f : 1.0f - 1e-4f;
+        REQUIRE(FindScore(endpoint.classifyRst, "attr_0") == Catch::Approx(clamped).margin(1e-6f));
+    }
 }
