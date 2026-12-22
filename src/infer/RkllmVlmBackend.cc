@@ -15,6 +15,7 @@
 #include "infer/VlmEvaluationImage.h"
 #include "infer/VlmEvaluationTokens.h"
 #include "media/PixelFormat.h"
+#include "nn/device/rknn/rknn_device.h"
 #include "nn/guard/ModelLoadPolicy.h"
 #ifdef COSMO_HAS_MODEL_GUARD
 #include "nn/guard/CemRknnV1Loader.h"
@@ -143,7 +144,7 @@ namespace {
             return false;
         }
 
-        int ret = rknn_set_core_mask(encoder.ctx, RKNN_NPU_CORE_0_1);
+        int ret = nn::ConfigureRknnCores(encoder.ctx, 0);
         if (ret != RKNN_SUCC) {
             LOG_ERRO("RKLLM vision encoder core selection failed. ret:{}", ret);
             ReleaseImageEncoder(encoder);

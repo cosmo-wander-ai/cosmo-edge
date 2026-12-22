@@ -19,6 +19,7 @@
 #endif
 
 #include "nn/core/inference_pipeline_metrics.h"
+#include "nn/device/rknn/rknn_device.h"
 #include "nn/device/rknn/rknn_grid_sample.h"
 #include "nn/device/rknn/rknn_yolov8_adapter.h"
 #include "nn/node/node_type_utils.h"
@@ -116,17 +117,6 @@ namespace {
         return default_value;
     }
 
-    std::string LowercaseTrimmed(std::string value) {
-        const auto begin = value.find_first_not_of(" \t\n\r\f\v");
-        if (begin == std::string::npos)
-            return {};
-        const auto end = value.find_last_not_of(" \t\n\r\f\v");
-        value          = value.substr(begin, end - begin + 1);
-        std::transform(value.begin(), value.end(), value.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return value;
-    }
-
     uint64_t ModelFingerprint(const std::vector<unsigned char>& model) {
         constexpr uint64_t kFnvOffset = 1469598103934665603ULL;
         constexpr uint64_t kFnvPrime  = 1099511628211ULL;
@@ -147,66 +137,6 @@ namespace {
     }
 
 }  // namespace
-
-RknnCoreMode ParseRknnCoreMode(const std::string& value, bool* valid) {
-    const auto normalized = LowercaseTrimmed(value);
-    if (valid)
-        *valid = true;
-    if (normalized.empty() || normalized == "auto")
-        return RknnCoreMode::Auto;
-    if (normalized == "core0" || normalized == "core_0" || normalized == "0")
-        return RknnCoreMode::Core0;
-    if (normalized == "core1" || normalized == "core_1" || normalized == "1")
-        return RknnCoreMode::Core1;
-    if (normalized == "core01" || normalized == "core0_1" || normalized == "core_0_1" ||
-        normalized == "dual") {
-        return RknnCoreMode::Core01;
-    }
-    if (normalized == "split")
-        return RknnCoreMode::Split;
-    if (valid)
-        *valid = false;
-    return RknnCoreMode::Auto;
-}
-
-rknn_core_mask ResolveRknnCoreMask(RknnCoreMode mode, uint64_t context_sequence) {
-    switch (mode) {
-        case RknnCoreMode::Core0:
-            return RKNN_NPU_CORE_0;
-        case RknnCoreMode::Core1:
-            return RKNN_NPU_CORE_1;
-        case RknnCoreMode::Core01:
-            return RKNN_NPU_CORE_0_1;
-        case RknnCoreMode::Split:
-            return (context_sequence % 2 == 0) ? RKNN_NPU_CORE_0 : RKNN_NPU_CORE_1;
-        case RknnCoreMode::Auto:
-        default:
-            return RKNN_NPU_CORE_AUTO;
-    }
-}
-
-bool ShouldConfigureRknnCoreMask(RknnCoreMode mode) {
-    // Leaving the runtime default untouched is the portable automatic mode.
-    // Single-core RKNPU2 devices reject even RKNN_NPU_CORE_AUTO, while
-    // multi-core targets still accept the explicit core/split modes below.
-    return mode != RknnCoreMode::Auto;
-}
-
-const char* RknnCoreModeName(RknnCoreMode mode) {
-    switch (mode) {
-        case RknnCoreMode::Core0:
-            return "core0";
-        case RknnCoreMode::Core1:
-            return "core1";
-        case RknnCoreMode::Core01:
-            return "core0_1";
-        case RknnCoreMode::Split:
-            return "split";
-        case RknnCoreMode::Auto:
-        default:
-            return "auto";
-    }
-}
 
 bool MatchesRknnPaddedTensorShape(const DimsVector& logical, const DimsVector& compiled) {
     // The compiler can promote e.g. prompt coordinates [1,P,2] to [1,P,1,2].
@@ -896,21 +826,10 @@ Status RknnNetNode::InitializeLoadedContext(uint64_t context_sequence) {
             return registered;
         }
     }
-    int result                = RKNN_SUCC;
-    bool core_mode_valid      = true;
-    const char* core_mode_env = std::getenv("COSMO_RKNN_CORE_MODE");
-    const auto core_mode      = ParseRknnCoreMode(core_mode_env ? core_mode_env : "auto", &core_mode_valid);
-    if (!core_mode_valid) {
-        LOG_WARN("Invalid COSMO_RKNN_CORE_MODE value:{}, fallback:auto", core_mode_env ? core_mode_env : "");
-    }
-    const auto core_mask           = ResolveRknnCoreMask(core_mode, context_sequence);
-    const bool configure_core_mask = ShouldConfigureRknnCoreMask(core_mode);
-    if (configure_core_mask) {
-        result = rknn_set_core_mask(context_, core_mask);
-        if (result != RKNN_SUCC) {
-            DestroyContext();
-            return RknnError("rknn_set_core_mask", result);
-        }
+    int result = ConfigureRknnCores(context_, context_sequence);
+    if (result != RKNN_SUCC) {
+        DestroyContext();
+        return RknnError("rknn_set_core_mask", result);
     }
 
     rknn_sdk_version version{};
@@ -964,12 +883,10 @@ Status RknnNetNode::InitializeLoadedContext(uint64_t context_sequence) {
 
     LOG_INFO(
         "RKNN model loaded: api={} driver={} inputs={} runtime_outputs={} logical_outputs={} "
-        "output_adapter={} native_int8_output={} rgb_uint8_input_contract={} core_mode={} core_mask={} "
-        "core_mask_applied={} context_sequence={}",
+        "output_adapter={} native_int8_output={} rgb_uint8_input_contract={}",
         version.api_version, version.drv_version, io_count_.n_input, io_count_.n_output, logical_outputs,
         RknnOutputAdapterName(output_adapter_contract_.kind), native_yolov8_outputs_,
-        IsRknnRgbUint8InputContract(input_contract_), RknnCoreModeName(core_mode),
-        static_cast<int>(core_mask), configure_core_mask, context_sequence);
+        IsRknnRgbUint8InputContract(input_contract_));
     return Status{COSMO_NN_OK};
 }
 

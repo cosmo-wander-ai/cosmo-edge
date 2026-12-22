@@ -141,7 +141,7 @@ with mock.patch.object(dispatch, 'workflow_family', return_value=family), \
             (run_dir / "inputs/sample.mp4").write_bytes(b"fixture-video")
             parameters = conversion.conversion_parameters(contract, run_dir)
             self.assertEqual(parameters["profile"]["conversion"]["target_platform"], "rk3588")
-            self.assertEqual(parameters["profile"]["runtime"]["default_core_mode"], "auto")
+            self.assertEqual(parameters["profile"]["runtime"]["default_core_mode"], "triple")
             self.assertEqual(parameters["profile"]["qualification"]["status"], "unverified")
             self.assertTrue(parameters["profile"]["media"]["require_sealed_sysroot"])
             contract["parameters"]["platformProfile"] = "config/rknn/platforms/rk3576.json"

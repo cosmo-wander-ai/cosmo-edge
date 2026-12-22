@@ -5,6 +5,7 @@ add_library(cosmo_platform OBJECT
     WifiNetworkManager.cc WifiNetworkManager.h
     NetworkManagerConfig.h
     NetCardOpInternal.h
+    RockchipPerformance.cc RockchipPerformance.h
     SystemReboot.cc       SystemReboot.h
     SystemTime.cc         SystemTime.h
     WatchDog.cc           WatchDog.h
