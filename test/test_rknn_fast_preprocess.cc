@@ -10,6 +10,7 @@
 #include <numeric>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "nn/core/inference_pipeline_metrics.h"
@@ -995,6 +996,52 @@ TEST_CASE("RKNN native input failure is bounded while host RGA keeps processing 
         crop_node.SetSharedResource(&resource);
         crop_node.LoadParam(&param);
         REQUIRE(bool(crop_node.InferTopShapes()));
+
+        constexpr std::string_view chip = COSMO_RKNN_TARGET_CHIP;
+        const int roi_width = (chip == "rk3576" || chip == "rk3588") ? GENERATE(640, 623, 68, 64, 55) : width;
+        CAPTURE(roi_width, force_import_failure);
+        if (roi_width != width) {
+            // Vertical and horizontal stripes reveal a one-pixel shift on either axis.
+            // The ROI ends exactly at the bottom right corner of the NV12 source.
+            const int y = roi_width == 64 ? 10 : 9;
+            const std::array<int32_t, 4> roi{width - roi_width, y, roi_width, height - y};
+            std::copy(roi.begin(), roi.end(), static_cast<int32_t*>(rect->GetHandle().base));
+            auto* rgb = static_cast<uint8_t*>(host->GetHandle().base);
+            REQUIRE(mpp_buffer_sync_begin(native.buffer) == MPP_OK);
+            for (int i = 0; i < width * height; ++i) {
+                const bool white = (i < width * height / 2 ? i : i / width) % 2 == 0;
+                yuv[i]           = white ? 235 : 16;
+                std::fill_n(rgb + 3 * i, 3, white ? 255 : 0);
+            }
+            REQUIRE(mpp_buffer_sync_end(native.buffer) == MPP_OK);
+            handle.native_image.color_space = NativeImageColorSpace::Bt601;
+            handle.native_image.color_range = NativeImageColorRange::Limited;
+            image->SetHandle(handle);
+            const auto desc = PackedImageDesc(384, 384, IMAGE_RGB);
+            std::vector<std::shared_ptr<Blob>> reference{std::make_shared<Blob>(desc, true)};
+            std::vector<std::shared_ptr<Blob>> actual{std::make_shared<Blob>(desc, true)};
+            std::vector<std::shared_ptr<Blob>> packed{host}, borrowed{image}, rects{rect};
+            REQUIRE(bool(crop_node.Forward(packed, rects, reference)));
+            const auto before = GetInferencePipelineMetrics().Snapshot();
+            REQUIRE(bool(crop_node.Forward(borrowed, rects, actual)));
+            const auto after = GetInferencePipelineMetrics().Snapshot();
+            CHECK(host_requests == (force_import_failure ? 1 : 0));
+            CHECK(after.rknn_rga_crop_dmabuf_frames - before.rknn_rga_crop_dmabuf_frames ==
+                  (force_import_failure ? 0 : 1));
+            CHECK(after.rknn_rga_crop_host_fallbacks - before.rknn_rga_crop_host_fallbacks <=
+                  (force_import_failure ? 1 : 0));
+            if (!force_import_failure) {
+                const bool narrow = chip == "rk3588" && roi_width < 68;
+                CHECK(after.rknn_cpu_crop_resize_fallback_calls -
+                          before.rknn_cpu_crop_resize_fallback_calls ==
+                      static_cast<uint64_t>(narrow));
+            }
+            const auto* expected = static_cast<const uint8_t*>(reference[0]->GetHandle().base);
+            const auto* result   = static_cast<const uint8_t*>(actual[0]->GetHandle().base);
+            CHECK(std::equal(expected, expected + 384 * 384 * 3, result,
+                             [](int a, int b) { return std::abs(a - b) <= 2; }));
+            return;
+        }
     }
     BlobDesc top_desc = PackedImageDesc(crop_test ? 384 : 640, crop_test ? 384 : 640, IMAGE_RGB);
     auto top          = std::make_shared<Blob>(top_desc, true);

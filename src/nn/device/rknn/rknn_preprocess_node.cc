@@ -15,7 +15,10 @@
 #include <limits>
 #include <new>
 #include <string>
+#include <string_view>
+#include <utility>
 
+#include "media/I420PackedCpu.h"
 #include "media/RockchipRgaBuffer.h"
 #include "nn/core/inference_pipeline_metrics.h"
 #include "nn/device/rknn/rknn_net_node.h"
@@ -36,9 +39,11 @@ namespace {
     // conservative so the same implementation is valid on both RGA2 and RGA3.
     constexpr int kConservativeRgaScaleLimit = 8;
 #if defined(COSMO_RKNN_TARGET_CHIP)
-    const bool kIsRk3588 = UseCpuRgaBoundPadding(COSMO_RKNN_TARGET_CHIP);
+    const bool kIsRk3588         = UseCpuRgaBoundPadding(COSMO_RKNN_TARGET_CHIP);
+    const bool kSupportsCropTile = kIsRk3588 || std::string_view(COSMO_RKNN_TARGET_CHIP) == "rk3576";
 #else
-    constexpr bool kIsRk3588 = false;
+    constexpr bool kIsRk3588         = false;
+    constexpr bool kSupportsCropTile = false;
 #endif
 
     uint64_t ElapsedNanoseconds(MetricsClock::time_point started_at) {
@@ -409,6 +414,83 @@ namespace {
             current_source_rect = {0, 0, current_target_rect.width, current_target_rect.height};
         }
         return true;
+    }
+
+    // On RK3588 a narrower source cannot run on RGA3, and RGA2 cannot
+    // address all MPP / RKNN allocations. Keep the exact narrow resize on CPU.
+    constexpr int kRga3MinCropWidth = 68;
+
+    struct CropTile {
+        std::vector<uint8_t> rgb;
+        media::ScopedRgaBufferHandle handle;
+        int stride = 0;
+        int height = 0;
+        Rect roi;
+    };
+
+    // RGA needs an even 4:2:0 source. Convert just the enclosing window at 1:1,
+    // then use the original pixel coordinates for the final RGB resize.
+    bool ReadNativeCropTile(rga_buffer_t source, const Rect& crop, IM_COLOR_SPACE_MODE color_space,
+                            bool match_cpu_csc, CropTile& tile, IM_STATUS& status) try {
+        int left         = crop.x & ~1;
+        const int top    = crop.y & ~1;
+        const int right  = (crop.x + crop.width + 1) & ~1;
+        const int bottom = (crop.y + crop.height + 1) & ~1;
+        const int width  = std::max(right - left, kIsRk3588 ? kRga3MinCropWidth : 0);
+        const int height = bottom - top;
+        if (width > source.width || right > source.width || bottom > source.height) {
+            status = IM_STATUS_INVALID_PARAM;
+            return false;
+        }
+        left = std::min(left, (source.width - width) & ~1);
+        // librga on RK3576 rejects an offset of one. Skip two more pixels so the
+        // exact ROI begins at offset three without changing the source rectangle.
+        const int x = crop.x - left == 1 ? 2 : 0;
+        const int y = crop.y - top == 1 ? 2 : 0;
+        const im_rect from{left, top, width, height};
+        const im_rect to{x, y, width, height};
+        tile.roi           = {crop.x - left + x, crop.y - top + y, crop.width, crop.height};
+        tile.stride        = (x + width + 15) & ~15;
+        tile.height        = y + height;
+        const size_t bytes = PackedByteCount(tile.stride, tile.height);
+        if (!bytes || bytes > std::numeric_limits<int>::max()) {
+            status = IM_STATUS_OUT_OF_MEMORY;
+            return false;
+        }
+        tile.rgb.resize(bytes);
+        std::vector<uint8_t> nv12;
+        if (match_cpu_csc)
+            nv12.resize(bytes / 2);
+        auto& pixels = match_cpu_csc ? nv12 : tile.rgb;
+        media::ScopedRgaBufferHandle buffer(pixels.data(), pixels.size());
+        if (!buffer) {
+            status = IM_STATUS_OUT_OF_MEMORY;
+            return false;
+        }
+        auto out = wrapbuffer_handle_t(buffer.Get(), tile.stride, tile.height, tile.stride, tile.height,
+                                       match_cpu_csc ? RK_FORMAT_YCbCr_420_SP : RK_FORMAT_RGB_888);
+        const auto mode = match_cpu_csc ? IM_COLOR_SPACE_DEFAULT : color_space;
+        if (!RunStagedRgaResize(source, from, mode, out, to, status, true))
+            return false;
+        if (!match_cpu_csc) {
+            tile.handle = std::move(buffer);
+            return true;
+        }
+
+        // Keep the same BT.601 rounding as the RK3588 I420 host path. Use the
+        // still-empty RGB storage to split the tile's interleaved chroma planes.
+        buffer.Reset();
+        const size_t area = bytes / 3;
+        auto* uv          = nv12.data() + area;
+        for (size_t i = 0; i < area / 4; ++i) {
+            tile.rgb[i]            = uv[2 * i];
+            tile.rgb[i + area / 4] = uv[2 * i + 1];
+        }
+        std::memcpy(uv, tile.rgb.data(), area / 2);
+        return media::detail::I420ToPacked<false>(nv12.data(), tile.rgb.data(), tile.stride, tile.height);
+    } catch (const std::bad_alloc&) {
+        status = IM_STATUS_OUT_OF_MEMORY;
+        return false;
     }
 
 }  // namespace
@@ -991,7 +1073,8 @@ Status RknnCropResizeNode::ResizeRegions(std::vector<std::shared_ptr<Blob>>& ima
                 media::ScopedRgaBufferHandle host_target;
                 const im_rect source_rect{crop.x, crop.y, crop.width, crop.height};
                 const im_rect target_rect{region.x, region.y, region.width, region.height};
-                const auto run = [&](rga_buffer_t source, IM_COLOR_SPACE_MODE color_space, bool bound) {
+                const auto run = [&](rga_buffer_t source, const im_rect& src, IM_COLOR_SPACE_MODE color_space,
+                                     bool bound) {
                     const int stride =
                         bound ? shared_resource->rknn_bound_input_target.width_stride : dst_width;
                     const auto handle =
@@ -1006,17 +1089,18 @@ Status RknnCropResizeNode::ResizeRegions(std::vector<std::shared_ptr<Blob>>& ima
                         if (!media::RockchipRgaSucceeded(status))
                             return false;
                     }
-                    const bool resized = RunStagedRgaResize(source, source_rect, color_space, target,
-                                                            target_rect, status, true);
+                    const bool resized =
+                        RunStagedRgaResize(source, src, color_space, target, target_rect, status, true);
                     if (resized && cpu_host_padding) {
                         host_target.Reset();
                         FillHostPadding(destination, dst_width, dst_height, region, padding);
                     }
                     return resized;
                 };
-                const auto resize_to_target = [&](rga_buffer_t source, IM_COLOR_SPACE_MODE color_space) {
+                const auto resize_to_target = [&](rga_buffer_t source, const im_rect& src,
+                                                  IM_COLOR_SPACE_MODE color_space) {
                     if (bound_handle) {
-                        if (run(source, color_space, true)) {
+                        if (run(source, src, color_space, true)) {
                             auto& target = shared_resource->rknn_bound_input_target;
                             if (target.owner == shared_resource->rknn_bound_input_provider &&
                                 target.generation == rga_bound_target_generation_) {
@@ -1032,12 +1116,39 @@ Status RknnCropResizeNode::ResizeRegions(std::vector<std::shared_ptr<Blob>>& ima
                         status = IM_STATUS_OUT_OF_MEMORY;
                         return false;
                     }
-                    return run(source, color_space, false);
+                    return run(source, src, color_space, false);
                 };
 
-                // Preserve the exact business ROI when the YUV chroma grid needs even coordinates.
-                const bool exact_yuv_crop = ((crop.x | crop.y | crop.width | crop.height) & 1) == 0;
-                if (native_matches && exact_yuv_crop && !native_rga_unavailable_) {
+                const bool narrow        = kIsRk3588 && crop.width < kRga3MinCropWidth;
+                const bool needs_tile    = narrow || ((crop.x | crop.y | crop.width | crop.height) & 1);
+                const auto resize_native = [&](rga_buffer_t source) {
+                    const auto mode = ResolveRgaYuvColorSpace(native);
+                    if (!needs_tile)
+                        return resize_to_target(source, source_rect, mode);
+
+                    CropTile tile;
+                    const bool cpu_csc =
+                        kIsRk3588 && native.format == IMAGE_NV12 && mode == IM_YUV_BT601_LIMIT_RANGE;
+                    if (!ReadNativeCropTile(source, crop, mode, cpu_csc, tile, status))
+                        return false;
+                    const auto& r = tile.roi;
+                    if (narrow) {
+                        // The crop came from DMA-BUF, but the final resize is still a CPU fallback.
+                        tile.handle.Reset();
+                        const auto started = MetricsClock::now();
+                        ResizeCropOnCpu(tile.rgb.data(), tile.stride, r, region, destination, false);
+                        metrics.RecordRknnCpuCropResizeFallback(ElapsedNanoseconds(started));
+                        return true;
+                    }
+                    if (!tile.handle && !tile.handle.ImportVirtual(tile.rgb.data(), tile.rgb.size())) {
+                        status = IM_STATUS_OUT_OF_MEMORY;
+                        return false;
+                    }
+                    const auto rgb = wrapbuffer_handle_t(tile.handle.Get(), tile.stride, tile.height,
+                                                         tile.stride, tile.height, RK_FORMAT_RGB_888);
+                    return resize_to_target(rgb, {r.x, r.y, r.width, r.height}, IM_COLOR_SPACE_DEFAULT);
+                };
+                if (native_matches && !native_rga_unavailable_ && (!needs_tile || kSupportsCropTile)) {
                     if (!tried_native_import) {
                         tried_native_import = true;
                         if (RknnForceMppDmaBufFailure()) {
@@ -1074,9 +1185,9 @@ Status RknnCropResizeNode::ResizeRegions(std::vector<std::shared_ptr<Blob>>& ima
                         bool attempted_native_resize = false;
                         if (geometry != rejected_native_crop_ && geometry != avoid_native_csc_crop_) {
                             attempted_native_resize = true;
-                            success = resize_to_target(source, ResolveRgaYuvColorSpace(native));
+                            success                 = resize_native(source);
                             if (!success && !IsRgaDeviceUnavailable(status)) {
-                                if (IsNv12Bt709Full(native))
+                                if (!needs_tile && IsNv12Bt709Full(native))
                                     avoid_native_csc_crop_ = geometry;
                                 else if (status == IM_STATUS_NOT_SUPPORTED ||
                                          status == IM_STATUS_INVALID_PARAM ||
@@ -1112,7 +1223,7 @@ Status RknnCropResizeNode::ResizeRegions(std::vector<std::shared_ptr<Blob>>& ima
                             desc.image_format == IMAGE_RGB ? RK_FORMAT_RGB_888 : RK_FORMAT_BGR_888;
                         const auto source =
                             wrapbuffer_handle_t(packed_handle.Get(), width, height, width, height, format);
-                        success = resize_to_target(source, IM_COLOR_SPACE_DEFAULT);
+                        success = resize_to_target(source, source_rect, IM_COLOR_SPACE_DEFAULT);
                         if (success)
                             metrics.RecordRknnRgaCropSource(false);
                     }
