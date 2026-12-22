@@ -346,6 +346,7 @@ const modelTypeMap = ref({})
 let typeRequest = 0
 const subTypeToMain = {
   detector: 'detect', axera_native_person: 'detect', axera_native_headshoulder: 'detect',
+  yolo26_person_attributes: 'detect',
   axera_native_vehicle: 'detect', axera_native_fire_smoke: 'detect', axera_native_rubbish: 'detect',
   axera_native_mouse: 'detect', axera_native_face_test_only: 'detect',
   axera_native_pedestrian_quality: 'classify', axera_native_face_quality: 'classify',

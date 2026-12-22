@@ -83,6 +83,9 @@ public:
     // Only use for a single-source queue whose consumer may skip stale work.
     template <typename T>
     bool InsertLatestIfLifecycle(T&& data, LifecycleSnapshot expected);
+    // Retire one pending payload before acquiring the resources for its replacement.
+    template <typename Matches>
+    DataType RetirePendingIfLifecycle(LifecycleSnapshot expected, Matches matches);
 
     /// Snapshot whether an immediate non-forced insert can succeed. This is
     /// used by Rockchip delayed Copy-out to avoid allocating a host frame that

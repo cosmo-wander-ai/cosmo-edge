@@ -21,6 +21,12 @@
 
 namespace cosmo {
 namespace {
+    bool IsMetadataOnlyGroup(const AlgDataTask& group) {
+        return !group.tasks.empty() &&
+               std::all_of(group.tasks.begin(), group.tasks.end(), [](const AlgTaskUnit& task) {
+                   return task.actionId == BAStreamChannel_Code.data();
+               });
+    }
     bool AllBenchOutputGroups(const std::vector<AlgDataTask>& groups) {
         return AllBenchOutputGroupsPolicy(groups);
     }
@@ -362,13 +368,11 @@ AlgFrameDistributionPlan AlgDataQueueDistributor::PrepareFrameDistribution(AlgDa
     bool face_eligible = true;
 #endif
     for (auto& task_group : tasks_) {
+        const auto queue_lifecycle = task_group.que ? task_group.que->Lifecycle()
+                                                    : AlgFrameDistributionPlan::Queue::LifecycleSnapshot{};
         if (task_group.que)
-            plan.registered_queues.push_back({task_group.que, task_group.que->Lifecycle()});
-        const bool metadata_only_group =
-            !task_group.tasks.empty() &&
-            std::all_of(task_group.tasks.begin(), task_group.tasks.end(),
-                        [](const AlgTaskUnit& task) { return task.actionId == BAStreamChannel_Code.data(); });
-        if (metadata_only_group) {
+            plan.registered_queues.push_back({task_group.que, queue_lifecycle});
+        if (IsMetadataOnlyGroup(task_group)) {
             // The camera-owned BA_00001 ChannelTask inherits an empty
             // AlgActionBase::HandFrame. It keeps channel lifecycle/FPS status
             // alive but never reads decoded pixels, so forwarding the original
@@ -390,20 +394,23 @@ AlgFrameDistributionPlan AlgDataQueueDistributor::PrepareFrameDistribution(AlgDa
         plan.native_inference_eligible = plan.native_inference_eligible && detector_group;
 #ifdef COSMO_NN_USE_AXERA_BACKEND
         std::shared_ptr<const NativeFaceRegistration> group_registration;
-        for (const auto& task : task_group.tasks) {
-            if (!task.native_face_registration ||
-                (group_registration && group_registration != task.native_face_registration))
-                face_eligible = false;
-            else
-                group_registration = task.native_face_registration;
+        if (!task_group.tasks.empty())
+            group_registration = task_group.tasks.front().native_face_registration;
+        if (!group_registration ||
+            !std::all_of(task_group.tasks.begin(), task_group.tasks.end(), [&](const AlgTaskUnit& task) {
+                return task.native_face_registration == group_registration;
+            })) {
+            face_eligible = false;
+            group_registration.reset();
         }
 #endif
-        if (!task_group.que || !task_group.que->Lifecycle().running)
+        if (!queue_lifecycle.running)
             plan.native_discardable = false;
         bool skip_frame   = false;
         bool latest_frame = false;
 #ifdef COSMO_NN_USE_AXERA_BACKEND
-        latest_frame = group_registration && group_registration->e24_;
+        latest_frame =
+            detector_group && group_registration && group_registration->UsesLatestFrameScheduling();
 #endif
         const float task_fps = task_group.max_task_fps;
         if (latest_frame && task_group.que && std::isfinite(task_fps) && task_fps > 0.0f &&
@@ -414,7 +421,7 @@ AlgFrameDistributionPlan AlgDataQueueDistributor::PrepareFrameDistribution(AlgDa
                     .count();
             const auto period_ns = static_cast<std::int64_t>(std::llround(1000000000.0 / task_fps));
             skip_frame = !selector.Allow(task_group.group_id, task_group.que, presentation_ns, period_ns,
-                                         stream_generation);
+                                         stream_generation, queue_lifecycle.generation);
         } else {
 #ifdef COSMO_AXERA_SCENARIOBENCH_CANDIDATE
             const char* deadline_opt = std::getenv("COSMO_AXERA_EXPERIMENTAL_DEADLINE_FPS");
@@ -710,6 +717,36 @@ AxeraNativeDelivery AlgDataQueueDistributor::TryDistributorPreparedAxeraNativeFr
 }
 
 #ifdef COSMO_NN_USE_AXERA_BACKEND
+bool AlgDataQueueDistributor::RetireSupersededNativeFrame(const AlgFrameDistributionPlan& plan,
+                                                          const std::string& channel_id) {
+    AlgDataPtr retired;
+    {
+        std::shared_lock<std::shared_mutex> lock(task_mtx_);
+        if (channel_id.empty() || !IsCurrentPlanLocked(plan) || !plan.SupportsNativeInference() ||
+            plan.queues.size() != 1 || plan.native_destinations.size() != 1)
+            return false;
+
+        const auto& destination  = plan.native_destinations.front();
+        const auto& registration = destination.registration;
+        if (!registration || !registration->UsesLatestFrameScheduling() ||
+            destination.queue != plan.queues.front() || destination.queue != registration->queue_.lock())
+            return false;
+        const auto count = std::count_if(tasks_.begin(), tasks_.end(), [](const AlgDataTask& group) {
+            return !IsMetadataOnlyGroup(group);
+        });
+        if (count != 1)
+            return false;
+
+        retired = destination.queue->RetirePendingIfLifecycle(
+            registration->queue_lifecycle_, [&](const AlgDataPtr& data) {
+                return data && data->channelId == channel_id && data->chanDataDec.native_face_envelope &&
+                       data->chanDataDec.native_face_envelope->registration_ == registration;
+            });
+    }
+    // Destroy the retired envelope and return its decoder lease outside both locks.
+    return static_cast<bool>(retired);
+}
+
 AxeraNativeDelivery AlgDataQueueDistributor::TryDistributorPreparedAxeraFaceFrame(
     const AlgFrameDistributionPlan& plan, AlgDataPtr frame, media::NativeVideoBufferPtr native,
     int64_t timestamp, int64_t stream_index, std::uint64_t stream_generation) {
@@ -730,11 +767,7 @@ AxeraNativeDelivery AlgDataQueueDistributor::TryDistributorPreparedAxeraFaceFram
 #endif
     std::vector<const AlgDataTask*> groups;
     for (const auto& group : tasks_) {
-        const bool metadata_only =
-            !group.tasks.empty() &&
-            std::all_of(group.tasks.begin(), group.tasks.end(),
-                        [](const AlgTaskUnit& task) { return task.actionId == BAStreamChannel_Code.data(); });
-        if (!metadata_only)
+        if (!IsMetadataOnlyGroup(group))
             groups.push_back(&group);
     }
     if (groups.empty() || groups.size() > 2)
@@ -855,7 +888,7 @@ AxeraNativeDelivery AlgDataQueueDistributor::TryDistributorPreparedAxeraFaceFram
         data->chanDataDec.native_face_envelope = std::move(envelope);
         data->channelId                        = frame->channelId;
         data->firstTimePoint                   = frame->firstTimePoint;
-        pending.push_back({queue, std::move(data), lifecycle, registration->e24_});
+        pending.push_back({queue, std::move(data), lifecycle, registration->UsesLatestFrameScheduling()});
     }
     bool delivered = false;
     for (auto& item : pending) {

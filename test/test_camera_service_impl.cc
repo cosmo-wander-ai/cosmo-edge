@@ -595,6 +595,23 @@ TEST_CASE("CameraServiceImpl: Full lifecycle (Add Query Update Delete)", "[Camer
         REQUIRE(list.empty());
     }
 
+    SECTION("Add more than 32 camera channels") {
+        constexpr size_t channel_count = 33;
+        for (size_t i = 0; i < channel_count; ++i) {
+            MsgCameraInfo config;
+            config.channelName = "camera-" + std::to_string(i);
+            config.url         = "rtsp://127.0.0.1:1/test";
+            config.channelType = MsgCameraType::MsgCameraTypeLive;
+            REQUIRE(svc.Add(config, newCameraId) == cosmo::util::ErrorEnum::Success);
+        }
+
+        size_t total = 0;
+        auto page    = svc.Query("", -1, 4, 10, total);
+        REQUIRE(total == channel_count);
+        REQUIRE(page.size() == 3);
+        REQUIRE_NOTHROW(svc.Stop());
+    }
+
     std::filesystem::remove_all(testBaseDir);
 }
 

@@ -9,6 +9,13 @@ models.push({ modelCode: '3000003', modelName: 'MouseDetection', version: 'V6.0.
   updateTime: '2026-10-15 12:00:00', inputDim: '1,3,640,640', isExportable: false })
 models.push({ modelCode: 'custom-abc', modelName: 'Detector 3000003 copy', description: 'Customer supplied description',
   version: 'V2.0.0', isExportable: true })
+models.push({ modelCode: 'person-attributes', modelName: 'YOLO26 Person Attributes',
+  version: 'V1.0.0', isExportable: true })
+const modelTypes = {
+  '3000003': 'axera_native_mouse',
+  'custom-abc': 'yolov5_det',
+  'person-attributes': 'yolo26_person_attributes'
+}
 const originalModels = JSON.parse(JSON.stringify(models))
 const previousLocale = i18n.currentLocale.value
 i18n.currentLocale.value = 'zh-CN'
@@ -28,8 +35,7 @@ const page = await mountComponent('views/gam/countManagement/atomicModel/index.v
       assert.equal(modelType, '')
       return { resData: { list: models.map(model => ({
         atomicCode: model.modelCode, atomicName: model.modelName,
-        modelType: model.modelCode === '3000003' ? 'axera_native_mouse' :
-          (model.modelCode.startsWith('other-') ? 'classify' : 'yolov5_det')
+        modelType: modelTypes[model.modelCode] || 'classify'
       })) } }
     },
     algorithmInquire: async () => ({ resData: { rows: [] } })
@@ -56,6 +62,8 @@ try {
   await tab('glossary.modelTypeDetect')
   assert.equal(cards().length, 2)
   assert.ok(texts().includes('V6.0.1'), 'category cards must retain version metadata')
+  await search('person-attributes')
+  assert.equal(cards().length, 1, 'the person-attributes model is included in the detection tab')
   await search('鼠类')
   assert.equal(cards().length, 1, 'Chinese preset names are searchable beyond the first API batch')
   const cardTitle = () => texts(page.all(n => n.props.class === 'card-title', cards()[0])[0])
@@ -93,7 +101,7 @@ try {
   assert.equal(typeof changePage, 'function')
   changePage(9)
   await page.settle()
-  assert.equal(cards().length, 6)
+  assert.equal(cards().length, 7)
   await search('custom-abc')
   assert.equal(cards().length, 1, 'search from a later page resets to page one')
   assert.equal(cardTitle(), 'Detector 3000003 copy', 'imported names are displayed verbatim')

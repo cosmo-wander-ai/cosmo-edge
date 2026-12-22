@@ -23,11 +23,14 @@ struct Yolo26RawDetection {
 // Decode a channel-major YOLO26 head [4 + classes, N]: pixel center xywh
 // followed by per-class probabilities. NMS is class-aware and suppresses only
 // when IoU is strictly greater than the limit.
+// If supplied, class_confidences has channel_count - 4 thresholds. Each class
+// passing both thresholds is eligible; without them, only the best class is used.
 inline std::vector<Yolo26RawDetection> DecodeYolo26RawHead(const float* channel_major,
                                                            std::size_t candidate_count,
                                                            std::size_t channel_count,
                                                            float confidence_threshold, float iou_threshold,
-                                                           std::size_t max_detections) {
+                                                           std::size_t max_detections,
+                                                           const float* class_confidences = nullptr) {
 #ifdef COSMO_AXERA_FACE_ISOLATED_DEVICE_TEST
     cosmo::nn::axera::diagnostics::RecordCpuNms();
 #endif
@@ -38,28 +41,38 @@ inline std::vector<Yolo26RawDetection> DecodeYolo26RawHead(const float* channel_
         return candidates;
 
     const std::size_t class_count = channel_count - 4;
-    candidates.reserve(candidate_count);
-    for (std::size_t i = 0; i < candidate_count; ++i) {
-        const float cx = channel_major[0 * candidate_count + i];
-        const float cy = channel_major[1 * candidate_count + i];
-        const float w  = channel_major[2 * candidate_count + i];
-        const float h  = channel_major[3 * candidate_count + i];
-        if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(w) || !std::isfinite(h) || w <= 0.0f ||
-            h <= 0.0f)
-            continue;
+    candidates.reserve(class_confidences ? std::min(candidate_count, max_detections) : candidate_count);
+    // Read box coordinates only for candidates that pass the score filter.
+    const auto read_box = [&](std::size_t i, Yolo26RawDetection& detection) {
+        detection.cx     = channel_major[i];
+        detection.cy     = channel_major[candidate_count + i];
+        detection.width  = channel_major[2 * candidate_count + i];
+        detection.height = channel_major[3 * candidate_count + i];
+        return std::isfinite(detection.cx) && std::isfinite(detection.cy) && std::isfinite(detection.width) &&
+               std::isfinite(detection.height) && detection.width > 0.f && detection.height > 0.f;
+    };
 
-        float best_score = -1.0f;
-        int best_class   = -1;
+    for (std::size_t i = 0; i < candidate_count; ++i) {
+        Yolo26RawDetection detection;
         for (std::size_t c = 0; c < class_count; ++c) {
             const float score = channel_major[(4 + c) * candidate_count + i];
-            if (std::isfinite(score) && score >= 0.f && score <= 1.f && score > best_score) {
-                best_score = score;
-                best_class = static_cast<int>(c);
+            if (!(score > confidence_threshold && score <= 1.f))
+                continue;
+            if (class_confidences) {
+                if (!(score >= class_confidences[c]))
+                    continue;
+                if (detection.class_id < 0 && !read_box(i, detection))
+                    break;
+                detection.confidence = score;
+                detection.class_id   = static_cast<int>(c);
+                candidates.push_back(detection);
+            } else if (score > detection.confidence) {
+                detection.confidence = score;
+                detection.class_id   = static_cast<int>(c);
             }
         }
-        if (best_class < 0 || best_score <= confidence_threshold)
-            continue;
-        candidates.push_back({cx, cy, w, h, best_score, best_class});
+        if (!class_confidences && detection.class_id >= 0 && read_box(i, detection))
+            candidates.push_back(detection);
     }
 
     std::stable_sort(candidates.begin(), candidates.end(),

@@ -102,9 +102,6 @@ util::ErrorEnum CameraServiceImpl::Add(MsgCameraInfo& config, std::string& id) {
     // serialized. Slow file/task/probe work is performed without mtx_ held.
     {
         std::lock_guard<std::shared_mutex> lock(mtx_);
-        if (cameras_.size() >= max_camera_count_) {
-            return util::ErrorEnum::CameraCountLimit;
-        }
         if (config.videoChannelId.empty()) {
             channel_code_num_++;
             std::ostringstream oss;

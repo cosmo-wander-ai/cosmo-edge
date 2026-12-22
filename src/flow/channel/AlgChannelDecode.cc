@@ -650,16 +650,32 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
                            task_plan.SupportsNativeInference() &&
                            task_plan.native_destinations.size() == task_plan.queues.size() &&
                            matched_witness && !NeedsResize(video_frame) && !incompatible_consumers;
-        if (ready && strict_decoder &&
-            !WaitForNativeInput([&]() { return is_running_.load(); },
-                                [&]() { return strict_decoder->PrepareNativeSelection(); },
-                                []() { return chrono::steady_clock::now(); },
-                                []() { std::this_thread::sleep_for(chrono::milliseconds(2)); },
-                                chrono::seconds(2))) {
-            decoded_frame.Discard();
-            duration_stat_.EndSample();
-            action_status_ = util::ErrorEnum::DecoderFrameFailed;
-            return;
+        if (ready && strict_decoder) {
+            using Selection          = media::VideoDecoderAxera::NativeSelectionStatus;
+            bool checked_replacement = false;
+            const auto can_select    = [&]() {
+                auto status = strict_decoder->PrepareNativeSelection();
+                if (status == Selection::AtCapacity && !checked_replacement) {
+                    checked_replacement = true;
+                    // The selected frame already holds the transient lease.
+                    // Retire its pending predecessor before waiting for a slot.
+                    if (native->memory_kind == media::NativeVideoMemoryKind::AxeraPhysical &&
+                        native->format == media::NativeVideoBufferFormat::NV12 && !native->crop_x &&
+                        !native->crop_y && native->width == 1920 && native->height == 1080 &&
+                        RetireSupersededNativeFrame(task_plan, output_data->channelId))
+                        status = strict_decoder->PrepareNativeSelection();
+                }
+                return status == Selection::Ready;
+            };
+            if (!WaitForNativeInput([&]() { return is_running_.load(); }, can_select,
+                                    []() { return chrono::steady_clock::now(); },
+                                    []() { std::this_thread::sleep_for(chrono::milliseconds(2)); },
+                                    chrono::seconds(2))) {
+                decoded_frame.Discard();
+                duration_stat_.EndSample();
+                action_status_ = util::ErrorEnum::DecoderFrameFailed;
+                return;
+            }
         }
         const auto delivery = ready ? TryDistributorPreparedAxeraFaceFrame(
                                           task_plan, output_data, native, output_timestamp,

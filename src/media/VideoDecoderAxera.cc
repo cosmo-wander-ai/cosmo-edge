@@ -969,13 +969,13 @@ bool VideoDecoderAxera::PrepareNativeInput() {
     return ready;
 }
 
-bool VideoDecoderAxera::PrepareNativeSelection() {
+VideoDecoderAxera::NativeSelectionStatus VideoDecoderAxera::PrepareNativeSelection() {
     std::lock_guard<std::mutex> lock(state_->mutex);
     if (!state_->transient_selection)
-        return true;
+        return NativeSelectionStatus::Ready;
     if (state_->native_closing || state_->fault || !state_->native_only ||
         state_->native_owner_thread != std::this_thread::get_id() || !state_->DrainReturnedNativeFrame())
-        return false;
+        return NativeSelectionStatus::Unavailable;
     // The currently selected frame is one of these leases. Before handing it
     // downstream, make room so at most four ordinary leases remain in flight.
     const bool ready = state_->NativeOutstanding() <= 4;
@@ -1000,7 +1000,7 @@ bool VideoDecoderAxera::PrepareNativeSelection() {
             state_->trace_selected_pending = false;
         }
     }
-    return ready;
+    return ready ? NativeSelectionStatus::Ready : NativeSelectionStatus::AtCapacity;
 }
 
 DecodedVideoFrame VideoDecoderAxera::GetDecodedFrame() {

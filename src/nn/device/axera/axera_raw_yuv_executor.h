@@ -1,17 +1,17 @@
 #pragma once
 
-// Experimental two-plane SDK boundary. No graph calls it and no production
-// model/color binding is established. A caller must retain exclusive device
-// ownership, bind model identity and same-frame color provenance, and verify
-// the actual SDK metadata and cache/visibility contract before enabling it.
+// Synchronous AX inference from two native NV12 planes. Callers validate the
+// deployment and frame provenance before supplying the SDK handle and buffers.
 #ifdef COSMO_NN_USE_AXERA_BACKEND
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <thread>
 
 #include "ax_engine_api.h"
@@ -35,6 +35,13 @@ struct RawYuvResources {
     void* result_host{nullptr};
     AX_U32 result_bytes{0};
     std::thread::id owner_thread{};
+};
+
+struct RawYuvTiming {
+    std::chrono::nanoseconds lock_wait{};
+    std::chrono::nanoseconds prepare{};
+    std::chrono::nanoseconds forward{};
+    std::chrono::nanoseconds parse{};
 };
 
 enum class RawYuvError {
@@ -178,29 +185,30 @@ public:
                                                AX_ENGINE_TENSOR_LAYOUT_UNKNOWN);
     }
 #endif
-    // Experimental only: a separately authenticated capability and same-frame
-    // witness are still required. Class policies are immutable for this call.
-    static RawYuvFireResult ExecuteFire(
-        std::unique_ptr<RawYuvResources> resources, RawYuvSdk& sdk, const char* y_name, const char* uv_name,
-        const char* output_name, const detections_v1::Contract& contract, std::size_t required_capacity,
-        const std::array<fire_binding::ClassPolicy, 2> policies,
-        raw_yuv::ColorProfile color = raw_yuv::ColorProfile::Video709Limited) {
-        if (contract.capacity != 64 || !required_capacity || required_capacity > 64 ||
-            contract.class_count != 2 || !detections_v1::SameBits(contract.confidence, .1f) ||
-            !detections_v1::SameBits(contract.iou, .35f) || policies[0].label != "fire" ||
-            policies[1].label != "smog" || !(policies[0].enabled || policies[1].enabled) ||
-            !std::all_of(policies.begin(), policies.end(), [&](const auto& policy) {
-                return std::isfinite(policy.threshold) && policy.threshold >= contract.confidence &&
-                       policy.threshold <= 1.f;
-            }))
+    // The caller supplies class policies from the verified model capability.
+    static RawYuvFireResult ExecuteFire(std::unique_ptr<RawYuvResources> resources, RawYuvSdk& sdk,
+                                        const char* y_name, const char* uv_name, const char* output_name,
+                                        const detections_v1::Contract& contract,
+                                        std::size_t required_capacity,
+                                        const std::array<fire_binding::ClassPolicy, 2> policies,
+                                        raw_yuv::ColorProfile color = raw_yuv::ColorProfile::Video709Limited,
+                                        FireResultGeometry geometry = FireResultGeometry::kSquare736,
+                                        RawYuvTiming* timing        = nullptr) {
+        if (contract.capacity != FireResultCapacity(geometry) || !required_capacity ||
+            required_capacity > contract.capacity || contract.class_count != 2 ||
+            !FireMatchesNms(geometry, contract.confidence, contract.iou) ||
+            !ValidFirePolicies(policies, contract.confidence))
             return {RawYuvError::InvalidContract, {}};
-        const auto convert = [&policies](const auto& output_contract, const auto& view, int width, int height,
-                                         float) {
-            return ConvertFireResult(output_contract, view, width, height, policies);
+        const bool raw     = IsFireRawGeometry(geometry);
+        const auto convert = [&policies, raw, geometry](const auto& output_contract, const auto& view,
+                                                        int width, int height, float) {
+            return raw ? ConvertFireRawResult(output_contract, view, width, height, policies, geometry)
+                       : ConvertFireResult(output_contract, view, width, height, policies);
         };
-        return ExecuteImpl<RawYuvFireResult>(std::move(resources), sdk, y_name, uv_name, output_name,
-                                             contract, required_capacity, contract.confidence, 2, convert,
-                                             FireResultError::None, AX_ENGINE_TENSOR_LAYOUT_NCHW, color);
+        return ExecuteImpl<RawYuvFireResult>(
+            std::move(resources), sdk, y_name, uv_name, output_name, contract, required_capacity,
+            contract.confidence, 2, convert, FireResultError::None, AX_ENGINE_TENSOR_LAYOUT_NCHW, color,
+            raw ? std::optional{FireOutputShape(geometry)} : std::nullopt, timing);
     }
 
     static RawYuvVehicleResult ExecuteVehicle(std::unique_ptr<RawYuvResources> resources, RawYuvSdk& sdk,
@@ -236,10 +244,15 @@ private:
                               float scene_threshold, std::size_t expected_class_count, Convert convert,
                               Success success,
                               AX_ENGINE_TENSOR_LAYOUT_T expected_input_layout = AX_ENGINE_TENSOR_LAYOUT_NCHW,
-                              raw_yuv::ColorProfile color = raw_yuv::ColorProfile::Video709Limited) {
-        auto fail    = [](RawYuvError error) { return Result{error, {}}; };
-        auto& global = detail::NativeState();
-        std::lock_guard<std::mutex> lock(global.mutex);
+                              raw_yuv::ColorProfile color = raw_yuv::ColorProfile::Video709Limited,
+                              std::optional<std::array<std::size_t, 3>> raw_shape = std::nullopt,
+                              RawYuvTiming* timing                                = nullptr) {
+        using Clock           = std::chrono::steady_clock;
+        auto fail             = [](RawYuvError error) { return Result{error, {}}; };
+        auto& global          = detail::NativeState();
+        const auto wait_start = timing ? Clock::now() : Clock::time_point{};
+        std::unique_lock<std::mutex> lock(global.mutex);
+        const auto prepare_start = timing ? Clock::now() : Clock::time_point{};
         if (global.poisoned)
             return fail(RawYuvError::Quarantined);
         if (!resources || !resources->device_owner || !resources->source || !resources->source->Valid() ||
@@ -267,7 +280,9 @@ private:
             (frame->s16CropWidth > 0 && (frame->s16CropX != 0 || frame->s16CropWidth != 1920)) ||
             (frame->s16CropHeight > 0 && (frame->s16CropY != 0 || frame->s16CropHeight != 1080)))
             return fail(RawYuvError::InvalidResources);
-        const auto expected_output = (contract.capacity + 1) * 6 * sizeof(float);
+        const auto dimensions = raw_shape.value_or(std::array<std::size_t, 3>{1, contract.capacity + 1, 6});
+        const auto elements   = dimensions[1] * dimensions[2];
+        const auto expected_output = elements * sizeof(float);
         if (resources->result_bytes != expected_output ||
             resources->result_physical > std::numeric_limits<std::uint64_t>::max() - expected_output)
             return fail(RawYuvError::InvalidResources);
@@ -315,8 +330,9 @@ private:
                 return fail(RawYuvError::InvalidResources);
         }
         const auto& output = info->pOutputs[0];
-        const std::array<AX_S32, 3> out_shape{1, static_cast<AX_S32>(contract.capacity + 1), 6};
-        const std::array<AX_S32, 3> out_elements{static_cast<AX_S32>((contract.capacity + 1) * 6), 6, 1};
+        const std::array<AX_S32, 3> out_shape{1, static_cast<AX_S32>(dimensions[1]),
+                                              static_cast<AX_S32>(dimensions[2])};
+        const std::array<AX_S32, 3> out_elements{static_cast<AX_S32>(elements), out_shape[2], 1};
         if (!output.pName || std::strcmp(output.pName, output_name) != 0 || !output.pShape ||
             output.nShapeSize != 3 || output.eDataType != AX_ENGINE_DT_FLOAT32 ||
             output.nSize != expected_output ||
@@ -350,7 +366,9 @@ private:
             buffer.pStride     = pending->input_strides[i].data();
             buffer.nStrideSize = 4;
         }
-        pending->output_stride      = {static_cast<AX_S32>(expected_output), 24, 4};
+        constexpr auto float_bytes  = static_cast<AX_S32>(sizeof(float));
+        pending->output_stride      = {static_cast<AX_S32>(expected_output), out_shape[2] * float_bytes,
+                                       float_bytes};
         pending->output.phyAddr     = r.result_physical;
         pending->output.pVirAddr    = r.result_host;
         pending->output.nSize       = r.result_bytes;
@@ -360,12 +378,24 @@ private:
         pending->io.nInputSize      = 2;
         pending->io.pOutputs        = &pending->output;
         pending->io.nOutputSize     = 1;
+        const auto forward_start    = timing ? Clock::now() : Clock::time_point{};
         if (sdk.Run(r.engine, &pending->io) != 0)
             return fail(RawYuvError::DeviceCompletionUnknown);
-        guard.complete = true;
-        const detections_v1::TensorView view{
-            r.result_host, r.result_bytes, {1, contract.capacity + 1, 6}, 3, true, true};
+        const auto forward_end = timing ? Clock::now() : Clock::time_point{};
+        guard.complete         = true;
+        // Keep this invocation's CMM output alive while CPU NMS runs, but
+        // release the accelerator before processing the independent output.
+        if (raw_shape)
+            lock.unlock();
+        const auto parse_start = timing ? Clock::now() : Clock::time_point{};
+        const detections_v1::TensorView view{r.result_host, r.result_bytes, dimensions, 3, true, true};
         auto parsed = convert(contract, view, source.width, source.height, scene_threshold);
+        if (timing) {
+            timing->lock_wait = prepare_start - wait_start;
+            timing->prepare   = forward_start - prepare_start;
+            timing->forward   = forward_end - forward_start;
+            timing->parse     = Clock::now() - parse_start;
+        }
         return {parsed.error == success ? RawYuvError::None : RawYuvError::InvalidResult, std::move(parsed)};
     }
 };

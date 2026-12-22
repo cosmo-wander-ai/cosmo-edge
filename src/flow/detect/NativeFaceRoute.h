@@ -55,7 +55,8 @@ class NativeFaceRegistration {
     NativeFaceRegistration(std::shared_ptr<nn::axera::FireNativeEntry> entry,
                            std::shared_ptr<const void> detector_identity, std::shared_ptr<Queue> queue,
                            std::shared_ptr<AlgDataQueueDistributor> output_distributor)
-        : fire_entry_(entry),
+        : latest_streaming_frame_(entry->SupportsLatestFrameScheduling()),
+          fire_entry_(entry),
           fire_ticket_(entry->GetTicket()),
           detector_identity_(std::move(detector_identity)),
           queue_(queue),
@@ -78,7 +79,11 @@ class NativeFaceRegistration {
           queue_(queue),
           queue_lifecycle_(queue->Lifecycle()),
           output_distributor_(output_distributor) {}
+    [[nodiscard]] bool UsesLatestFrameScheduling() const noexcept {
+        return e24_ || latest_streaming_frame_;
+    }
     const bool e24_{false};
+    const bool latest_streaming_frame_{false};
     const std::weak_ptr<nn::axera::FaceNativeEntry> entry_;
     const std::optional<nn::axera::FaceNativeEntry::Ticket> ticket_;
     const std::weak_ptr<nn::axera::benchmark::PersonEntry> bench_entry_;

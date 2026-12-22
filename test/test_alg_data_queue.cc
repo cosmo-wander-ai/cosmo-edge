@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "flow/common/AlgDataQueue.h"
+#include "flow/common/ExperimentalDeadlineSelector.h"
 
 using namespace cosmo;
 
@@ -136,6 +137,68 @@ TEST_CASE("AlgDataQueue reports immediate insert capacity", "[AlgDataQueue]") {
     CHECK_FALSE(queue.CanAccept());
     CHECK(queue.Pop() == 1);
     CHECK(queue.CanAccept());
+}
+
+TEST_CASE("AlgDataQueue retires only the matching pending frame in the expected lifecycle",
+          "[AlgDataQueue]") {
+    AlgDataQueue<int> queue("latest_q", 2);
+    const auto lifecycle    = queue.Lifecycle();
+    const auto is_old_frame = [](int value) { return value == 1; };
+
+    SECTION("Retirement and replacement are accounted independently") {
+        REQUIRE(queue.InsertLatestIfLifecycle(1, lifecycle));
+        CHECK(queue.RetirePendingIfLifecycle(lifecycle, is_old_frame) == 1);
+        CHECK(queue.RestSize() == 0);
+        CHECK(queue.RetirePendingIfLifecycle(lifecycle, is_old_frame) == 0);
+
+        REQUIRE(queue.InsertLatestIfLifecycle(2, lifecycle));
+        CHECK(queue.Pop() == 2);
+
+        AlgDataQueueInfo info;
+        REQUIRE(queue.Status(info));
+        CHECK(info.status.insertCount == 2);
+        CHECK(info.status.processCount == 1);
+        CHECK(info.status.discardCount == 0);
+    }
+
+    SECTION("A nonmatching payload or an ordinary FIFO backlog is preserved") {
+        REQUIRE(queue.Insert(2));
+        CHECK(queue.RetirePendingIfLifecycle(lifecycle, is_old_frame) == 0);
+        CHECK(queue.Pop() == 2);
+        REQUIRE(queue.Insert(1));
+        REQUIRE(queue.Insert(2));
+        CHECK(queue.RetirePendingIfLifecycle(lifecycle, is_old_frame) == 0);
+        CHECK(queue.Pop() == 1);
+        CHECK(queue.Pop() == 2);
+    }
+
+    SECTION("A stale plan cannot retire a new lifecycle's pending frame") {
+        queue.Stop();
+        queue.Resume();
+        REQUIRE(queue.InsertLatestIfLifecycle(1, queue.Lifecycle()));
+        CHECK(queue.RetirePendingIfLifecycle(lifecycle, is_old_frame) == 0);
+        CHECK(queue.Pop() == 1);
+    }
+}
+
+TEST_CASE("Latest-frame deadlines reset on queue replacement and restart", "[AlgDataQueue]") {
+    DeadlineSelector<AlgDataQueue<int>> selector;
+    auto queue                    = std::make_shared<AlgDataQueue<int>>("deadline_q", 1);
+    constexpr std::int64_t period = 300'000'000;
+    const auto allow              = [&](std::int64_t now, std::uint64_t stream) {
+        return selector.Allow("group", queue, now, period, stream, queue->Lifecycle().generation);
+    };
+
+    CHECK(allow(0, 1));
+    CHECK_FALSE(allow(period - 1, 1));
+    CHECK(allow(period, 1));
+    queue->Stop();
+    queue->Resume();
+    CHECK(allow(period + 1, 1));
+    queue = std::make_shared<AlgDataQueue<int>>("deadline_q", 1);
+    CHECK(allow(period + 2, 1));
+    CHECK(allow(period + 3, 2));
+    CHECK_FALSE(allow(period + 4, 2));
 }
 
 TEST_CASE("AlgDataQueue concurrent access", "[AlgDataQueue]") {

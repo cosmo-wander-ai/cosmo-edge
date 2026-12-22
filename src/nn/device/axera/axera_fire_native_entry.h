@@ -12,7 +12,7 @@
 #include "infer/AiCommon.h"
 #include "media/NativeVideoBuffer.h"
 #include "nn/device/axera/axera_fire_model_binding.h"
-#include "nn/device/axera/axera_raw_yuv_executor.h"
+#include "nn/device/axera/axera_fire_native_runner.h"
 
 namespace cosmo::nn::axera {
 struct FireFrameKey {
@@ -54,6 +54,7 @@ public:
                     std::shared_ptr<const void> detector_identity, std::uint64_t task_generation,
                     std::string atomic_code, std::string scene_id);
     Ticket GetTicket() const;
+    [[nodiscard]] bool SupportsLatestFrameScheduling() const noexcept;
     void Invalidate();
     FireEntryResult Execute(const Ticket& ticket, const FireFrameKey& key, media::NativeVideoBufferPtr source,
                             const std::array<fire_binding::ClassPolicy, 2> policies);
@@ -74,6 +75,7 @@ private:
     const std::string atomic_code_;
     const std::string scene_id_;
     const std::thread::id owner_thread_;
+    FireNativeRunner runner_;
     std::mutex mutex_;
     bool active_{true};
 #ifdef COSMO_AXERA_FIRE_TEST_SEAM

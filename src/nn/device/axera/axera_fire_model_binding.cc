@@ -7,15 +7,17 @@
 #include <utility>
 
 #include "cryptopp/sha.h"
+#include "nn/device/axera/axera_fire_video_contract.h"
 #include "nn/device/axera/axera_hs_contract.h"
 #include "nn/device/axera/axera_jfif_fire_contract.h"
 
 namespace cosmo::nn::axera::fire_binding {
 namespace {
-    constexpr const char* kSemantic =
-        "ax650-nv12-1080p-pitch2048-bt709-limited-fire-smog-bgr736-pad161-k64-nms-v1";
-
     bool ValidContract(const Contract& c) {
+        const auto video_geometry = FireVideoGeometry(c.semantic_contract);
+        if (!video_geometry && c.semantic_contract != jfif_fire_contract::kSemantic)
+            return false;
+        const auto geometry  = video_geometry.value_or(FireResultGeometry::kSquare736);
         const auto hex       = [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'); };
         const auto safe_code = [](char ch) {
             return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
@@ -40,18 +42,15 @@ namespace {
                                       p.threshold <= 1.f;
                            }) &&
                c.y_name == "prep_y_plane" && c.uv_name == "prep_uv_plane" &&
-               c.output_name == "detections_v1" && !c.uv_name.empty() && !c.output_name.empty() &&
+               (IsFireRawGeometry(geometry) || c.output_name == "detections_v1") && !c.output_name.empty() &&
                c.y_name != c.uv_name && c.y_name != c.output_name && c.uv_name != c.output_name &&
-               c.result_capacity > 0 && c.result_capacity == 64 && c.required_capacity > 0 &&
-               c.required_capacity <= 64 && c.graph_confidence == .1f && c.graph_iou == .35f &&
-               c.required_capacity <= c.result_capacity && std::isfinite(c.graph_confidence) &&
-               c.graph_confidence > 0.f && c.graph_confidence <= 1.f && std::isfinite(c.graph_iou) &&
-               c.graph_iou >= 0.f && c.graph_iou < 1.f &&
-               (c.semantic_contract == kSemantic || (c.semantic_contract == jfif_fire_contract::kSemantic &&
-                                                     jfif_fire_contract::Scene(c.scene_id) &&
-                                                     c.model_sha256 == jfif_fire_contract::ModelSha256() &&
-                                                     c.classes[0].enabled == (c.scene_id == "92000010") &&
-                                                     c.classes[1].enabled == (c.scene_id == "92000009"))) &&
+               c.result_capacity == FireResultCapacity(geometry) && c.required_capacity > 0 &&
+               c.required_capacity <= c.result_capacity &&
+               FireMatchesNms(geometry, c.graph_confidence, c.graph_iou) &&
+               (video_geometry || (jfif_fire_contract::Scene(c.scene_id) &&
+                                   c.model_sha256 == jfif_fire_contract::ModelSha256() &&
+                                   c.classes[0].enabled == (c.scene_id == "92000010") &&
+                                   c.classes[1].enabled == (c.scene_id == "92000009"))) &&
                c.output_layout != Layout::Unknown &&
                std::all_of(c.expected_sdk_codes.begin(), c.expected_sdk_codes.end(),
                            [](const SdkCodes& codes) { return codes.present; }) &&
@@ -83,8 +82,10 @@ namespace {
         if (m.inputs.size() != 2 || m.outputs.size() != 1)
             return false;
         const std::size_t y = 2048 * 1080, uv = 2048 * 540;
-        const std::size_t elements = (c.result_capacity + 1) * 6;
-        const auto codes_match     = [](const SdkCodes& actual, const SdkCodes& expected) {
+        const auto geometry = FireVideoGeometry(c.semantic_contract).value_or(FireResultGeometry::kSquare736);
+        const auto shape    = FireOutputShape(geometry);
+        const auto elements = shape[1] * shape[2];
+        const auto codes_match = [](const SdkCodes& actual, const SdkCodes& expected) {
             return actual.present && expected.present && actual.dtype == expected.dtype &&
                    actual.layout == expected.layout && actual.memtype == expected.memtype &&
                    actual.colorspace == expected.colorspace;
@@ -102,7 +103,7 @@ namespace {
                Matches(m.inputs[1], c.uv_name, ElementType::Uint8, Layout::Nchw, {1, 1, 540, 2048}, uv,
                        {uv, uv, 2048, 1}, c.model_stride_rule) &&
                Matches(m.outputs[0], c.output_name, ElementType::Float32, c.output_layout,
-                       {1, c.result_capacity + 1, 6}, elements * sizeof(float), {elements, 6, 1},
+                       {1, shape[1], shape[2]}, elements * sizeof(float), {elements, shape[2], 1},
                        c.model_stride_rule);
     }
 }  // namespace

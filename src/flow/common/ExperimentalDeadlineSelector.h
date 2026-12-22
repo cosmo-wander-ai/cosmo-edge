@@ -8,10 +8,12 @@
 template <class Queue>
 class DeadlineSelector {
     struct State {
+        std::weak_ptr<Queue> queue;
         std::int64_t period_ns;
         std::int64_t next_ns;
         std::int64_t last_seen_ns;
         std::uint64_t stream_generation;
+        std::uint64_t queue_generation;
     };
     std::map<std::string, State> states_;
     std::mutex mutex_;
@@ -19,7 +21,8 @@ class DeadlineSelector {
 
 public:
     bool Allow(const std::string& group_id, const std::shared_ptr<Queue>& queue, std::int64_t now_ns,
-               std::int64_t period_ns, std::uint64_t stream_generation = 0) {
+               std::int64_t period_ns, std::uint64_t stream_generation = 0,
+               std::uint64_t queue_generation = 0) {
         if (!queue || group_id.empty() || period_ns <= 0)
             return true;
         std::lock_guard<std::mutex> lock(mutex_);
@@ -31,10 +34,11 @@ public:
                     ++i;
             }
         }
-        const State current{period_ns, now_ns, now_ns, stream_generation};
+        const State current{queue, period_ns, now_ns, now_ns, stream_generation, queue_generation};
         auto result = states_.try_emplace(group_id, current);
         auto& state = result.first->second;
-        if (state.period_ns != period_ns || state.stream_generation != stream_generation)
+        if (state.queue.lock() != queue || state.period_ns != period_ns ||
+            state.stream_generation != stream_generation || state.queue_generation != queue_generation)
             state = current;
         state.last_seen_ns = now_ns;
         if (now_ns < state.next_ns)

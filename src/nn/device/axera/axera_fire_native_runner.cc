@@ -1,79 +1,113 @@
 #ifdef COSMO_NN_USE_AXERA_BACKEND
 #include "nn/device/axera/axera_fire_native_runner.h"
 
+#include <cstdlib>
 #include <limits>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <utility>
 
 #include "ax_sys_api.h"
 #include "nn/device/axera/axera_face_model_sdk_loader.h"
+#include "nn/device/axera/axera_jfif_fire_contract.h"
 #include "nn/device/axera/axera_native_execution_state.h"
+#include "util/Log.h"
 
 namespace cosmo::nn::axera {
 namespace {
-    struct DeviceOutput {
-        std::shared_ptr<face_binding::SdkLoadedModel> model;
-        AX_U64 physical{0};
-        void* host{nullptr};
-        std::thread::id owner_thread;
-    };
-    std::shared_ptr<DeviceOutput> MakeOutput(std::shared_ptr<face_binding::SdkLoadedModel> model,
-                                             AX_U32 size) {
-        auto destroy = [](DeviceOutput* output) {
+    void TraceNativeYoloTiming(const RawYuvTiming& timing) {
+        constexpr unsigned window          = 64;
+        static thread_local unsigned count = 0;
+        static thread_local RawYuvTiming total;
+        total.lock_wait += timing.lock_wait;
+        total.prepare += timing.prepare;
+        total.forward += timing.forward;
+        total.parse += timing.parse;
+        if (++count == window) {
+            LOG_INFO(
+                "AX_NATIVE_YOLO_PROFILE frames={} lock_wait_ns={} prepare_ns={} runsync_ns={} parse_ns={}",
+                count, total.lock_wait.count(), total.prepare.count(), total.forward.count(),
+                total.parse.count());
+            total = {};
+            count = 0;
+        }
+    }
+}  // namespace
+
+struct FireNativeRunner::DeviceOutput {
+    std::shared_ptr<face_binding::SdkLoadedModel> model;
+    AX_U64 physical{0};
+    void* host{nullptr};
+    AX_U32 size{0};
+    std::thread::id owner_thread;
+};
+std::shared_ptr<FireNativeRunner::DeviceOutput> FireNativeRunner::MakeOutput(
+    std::shared_ptr<face_binding::SdkLoadedModel> model, AX_U32 size) {
+    auto destroy = [](DeviceOutput* output) {
+        if (output->physical || output->host) {
             auto& state = detail::NativeState();
             std::lock_guard<std::mutex> lock(state.mutex);
-            if (!output->physical && !output->host) {
-                // Keep the model alive until after the global lock is released.
-                // The caller also retains the model for the duration of this call.
-                delete output;
-                return;
-            }
             if (state.poisoned || output->owner_thread != std::this_thread::get_id() || !output->physical ||
                 !output->host || AX_SYS_MemFree(output->physical, output->host) != 0) {
                 state.poisoned = true;
                 return;
             }
-            delete output;
-        };
-        auto* raw         = new DeviceOutput;
-        raw->owner_thread = std::this_thread::get_id();
-        raw->model        = std::move(model);
-        std::shared_ptr<DeviceOutput> result(raw, destroy);
-        auto& state = detail::NativeState();
-        {
-            std::lock_guard<std::mutex> lock(state.mutex);
-            if (state.poisoned)
-                return nullptr;
-            const auto rc = AX_SYS_MemAlloc(&raw->physical, &raw->host, size, 128,
-                                            reinterpret_cast<const AX_S8*>("cosmo-fire-result"));
-            if (rc != 0 || !raw->physical || !raw->host) {
-                if (raw->physical || raw->host)
-                    state.poisoned = true;
-                return nullptr;
-            }
         }
-        return result;
+        // The model's final release may also take the native state lock.
+        delete output;
+    };
+    auto* raw         = new DeviceOutput;
+    raw->owner_thread = std::this_thread::get_id();
+    raw->model        = std::move(model);
+    raw->size         = size;
+    std::shared_ptr<DeviceOutput> result(raw, destroy);
+    auto& state = detail::NativeState();
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if (state.poisoned)
+            return nullptr;
+        const auto rc = AX_SYS_MemAlloc(&raw->physical, &raw->host, size, 128,
+                                        reinterpret_cast<const AX_S8*>("cosmo-fire-result"));
+        if (rc != 0 || !raw->physical || !raw->host) {
+            if (raw->physical || raw->host)
+                state.poisoned = true;
+            return nullptr;
+        }
     }
-}  // namespace
+    return result;
+}
 
 RawYuvFireResult FireNativeRunner::Run(const std::shared_ptr<const fire_binding::Capability>& capability,
                                        media::NativeVideoBufferPtr source) {
-    return RunForColor(capability, std::move(source), raw_yuv::ColorProfile::Video709Limited);
+    static const bool trace = [] {
+        const auto* setting = std::getenv("COSMO_AXERA_NATIVE_YOLO_TRACE");
+        return setting && std::string_view(setting) == "1";
+    }();
+    RawYuvTiming timing;
+    auto result = RunForColor(capability, std::move(source), raw_yuv::ColorProfile::Video709Limited,
+                              &raw_output_, trace ? &timing : nullptr);
+    if (trace && timing.forward.count() > 0)
+        TraceNativeYoloTiming(timing);
+    return result;
 }
 RawYuvFireResult FireNativeRunner::RunJfif(const std::shared_ptr<const fire_binding::Capability>& capability,
                                            media::NativeVideoBufferPtr source) {
-    return RunForColor(capability, std::move(source), raw_yuv::ColorProfile::Jfif601Full);
+    return RunForColor(capability, std::move(source), raw_yuv::ColorProfile::Jfif601Full, nullptr);
+}
+void FireNativeRunner::ReleaseOutput() noexcept {
+    raw_output_.reset();
 }
 RawYuvFireResult FireNativeRunner::RunForColor(
     const std::shared_ptr<const fire_binding::Capability>& capability, media::NativeVideoBufferPtr source,
-    raw_yuv::ColorProfile color) {
+    raw_yuv::ColorProfile color, std::shared_ptr<DeviceOutput>* reusable_output, RawYuvTiming* timing) {
     auto fail = [](RawYuvError error) { return RawYuvFireResult{error, {}}; };
     if (!capability || !source)
         return fail(RawYuvError::InvalidResources);
     const auto& semantic = capability->GetContract().semantic_contract;
     const bool jfif      = color == raw_yuv::ColorProfile::Jfif601Full;
-    if (jfif != (semantic == "ax650-jfif-nv12-1080p-pitch2048-bt601-full-fire-smog-bgr736-pad161-k64-nms-v1"))
+    const auto geometry  = jfif ? std::optional{FireResultGeometry::kSquare736} : FireVideoGeometry(semantic);
+    if (!geometry || (jfif && semantic != jfif_fire_contract::kSemantic))
         return fail(RawYuvError::InvalidContract);
     if (jfif && (!source->frame_witness || !source->frame_witness->Matches(*source)))
         return fail(RawYuvError::InvalidResources);
@@ -90,10 +124,22 @@ RawYuvFireResult FireNativeRunner::RunForColor(
         if (!handle)
             return fail(RawYuvError::InvalidResources);
         const auto& contract = capability->GetContract();
-        const auto bytes     = (contract.result_capacity + 1) * 6 * sizeof(float);
+        const auto shape     = FireOutputShape(*geometry);
+        const auto bytes     = shape[1] * shape[2] * sizeof(float);
         if (bytes > std::numeric_limits<AX_U32>::max())
             return fail(RawYuvError::InvalidContract);
-        auto output = MakeOutput(model, static_cast<AX_U32>(bytes));
+        const auto output_size = static_cast<AX_U32>(bytes);
+        std::shared_ptr<DeviceOutput> output;
+        if (reusable_output && IsFireRawGeometry(*geometry)) {
+            if (!*reusable_output)
+                *reusable_output = MakeOutput(model, output_size);
+            output = *reusable_output;
+            if (output && (output->model != model || output->size != output_size ||
+                           output->owner_thread != std::this_thread::get_id()))
+                return fail(RawYuvError::InvalidResources);
+        } else {
+            output = MakeOutput(model, output_size);
+        }
         if (!output)
             return fail(RawYuvError::InvalidResources);
         auto resources             = std::make_unique<RawYuvResources>();
@@ -110,7 +156,7 @@ RawYuvFireResult FireNativeRunner::RunForColor(
         return RawYuvExecutor::ExecuteFire(std::move(resources), sdk, contract.y_name.c_str(),
                                            contract.uv_name.c_str(), contract.output_name.c_str(),
                                            result_contract, contract.required_capacity, contract.classes,
-                                           color);
+                                           color, *geometry, timing);
     } catch (...) {
         return fail(RawYuvError::InvalidResources);
     }

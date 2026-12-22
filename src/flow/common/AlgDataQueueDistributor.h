@@ -178,6 +178,9 @@ public:
                                                                int64_t timestamp, int64_t stream_index);
 #ifdef COSMO_NN_USE_AXERA_BACKEND
     bool HasE24NativeCapture();
+    // Free the sole pending frame owned by a latest-frame native route when
+    // its decoder needs the lease before publishing the replacement.
+    bool RetireSupersededNativeFrame(const AlgFrameDistributionPlan& plan, const std::string& channel_id);
     // Specialized handoff; requires the exact detector-issued registration.
     AxeraNativeDelivery TryDistributorPreparedAxeraFaceFrame(const AlgFrameDistributionPlan& plan,
                                                              AlgDataPtr frame,

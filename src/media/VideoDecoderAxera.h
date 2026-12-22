@@ -35,7 +35,8 @@ public:
     [[nodiscard]] bool NativeClosing() const;
     // Only the decoder owner may release a returned lease and admit input.
     bool PrepareNativeInput();
-    bool PrepareNativeSelection();
+    enum class NativeSelectionStatus { Ready, AtCapacity, Unavailable };
+    NativeSelectionStatus PrepareNativeSelection();
     NativeVideoBufferPtr GetNativeFrame();
     static VideoDecoderCapability Probe(VideoCodecType type);
 

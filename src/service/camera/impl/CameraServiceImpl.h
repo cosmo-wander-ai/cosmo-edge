@@ -238,7 +238,6 @@ private:
     std::string conf_file_path_{"camera"};
     std::string conf_file_name_{"cameraList.json"};
 
-    size_t max_camera_count_{32};
     size_t channel_code_num_{0};
     std::vector<CameraEntityPtr> cameras_;
     std::unique_ptr<PeriodicTimer> timer_;

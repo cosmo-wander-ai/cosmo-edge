@@ -142,7 +142,7 @@ namespace {
         return ranges;
     }
 
-#if defined(COSMO_NN_USE_RKNN_BACKEND)
+#if defined(COSMO_NN_USE_RKNN_BACKEND) || defined(COSMO_NN_USE_AXERA_BACKEND)
     std::string ReadDeviceTreeText(const std::string& path, char separator = ' ') {
         std::ifstream stream(path, std::ios::binary);
         if (!stream)
@@ -201,7 +201,7 @@ void HardwareQueryUtil::ReadDeviceSnAndModel(std::string* device_sn, std::string
     if (!device_sn || !device_model) {
         return;
     }
-#if defined(COSMO_NN_USE_RKNN_BACKEND)
+#if defined(COSMO_NN_USE_RKNN_BACKEND) || defined(COSMO_NN_USE_AXERA_BACKEND)
     *device_sn = ReadDeviceTreeText("/proc/device-tree/serial-number");
     if (device_sn->empty())
         *device_sn = ReadDeviceTreeText("/sys/firmware/devicetree/base/serial-number");
@@ -210,7 +210,7 @@ void HardwareQueryUtil::ReadDeviceSnAndModel(std::string* device_sn, std::string
     *device_model = ReadDeviceTreeText("/proc/device-tree/model");
     if (device_model->empty())
         *device_model = cosmo::util::kEngineType;
-    LOG_INFO("RKNN deviceSn:{} deviceModel:{}", *device_sn, *device_model);
+    LOG_INFO("Device deviceSn:{} deviceModel:{}", *device_sn, *device_model);
     return;
 #elif !defined(COSMO_NN_USE_SOPHON_BACKEND)
     *device_sn    = "CA16T01-X86-TRIAL";

@@ -64,6 +64,23 @@ bool AlgDataQueue<DataType, QueueType>::InsertLatestIfLifecycle(T&& data, Lifecy
 }
 
 template <typename DataType, typename QueueType>
+template <typename Matches>
+DataType AlgDataQueue<DataType, QueueType>::RetirePendingIfLifecycle(LifecycleSnapshot expected,
+                                                                     Matches matches) {
+    std::lock_guard<std::mutex> lock(m_mtxQueue);
+    if (!m_isRunning || !expected.running || !expected.generation ||
+        expected.generation != m_lifecycleGeneration || m_queue.size() != 1 ||
+        !matches(std::as_const(m_queue.front())))
+        return {};
+
+    auto retired = std::move(m_queue.front());
+    m_queue.pop();
+    ++m_supersededCount;
+    m_stats.hold_count = 0;
+    return retired;
+}
+
+template <typename DataType, typename QueueType>
 template <typename T>
 bool AlgDataQueue<DataType, QueueType>::InsertChecked(T&& Data, bool force,
                                                       const LifecycleSnapshot* expected) {

@@ -12,6 +12,7 @@
 
 #include "cryptopp/sha.h"
 #include "nlohmann/json.hpp"
+#include "nn/device/axera/axera_fire_video_contract.h"
 
 #if defined(__unix__) || defined(__APPLE__)
 #include <fcntl.h>
@@ -21,9 +22,7 @@
 
 namespace cosmo::nn::axera::fire_deployment {
 namespace {
-    using Json = nlohmann::json;
-    constexpr const char* kSemantic =
-        "ax650-nv12-1080p-pitch2048-bt709-limited-fire-smog-bgr736-pad161-k64-nms-v1";
+    using Json                           = nlohmann::json;
     constexpr std::size_t kManifestLimit = 128 * 1024, kEvidenceLimit = 1024 * 1024;
     constexpr std::size_t kEvidenceArtifactLimit = 64 * 1024 * 1024;
     constexpr std::size_t kModelLimit            = 1024ULL * 1024 * 1024;
@@ -299,29 +298,29 @@ static Result LoadInternal(int pinned_contracts_fd, int pinned_models_root_fd,
         if (model_dir.fd < 0 || !ReadOnlyDirectory(model_dir.fd, static_cast<uid_t>(expected_publisher_uid)))
             return {Error::InvalidAuthority, nullptr};
         const auto& runtime = j.at("runtime");
+        const auto semantic = runtime.at("semantic_contract").get<std::string>();
+        const auto geometry = FireVideoGeometry(semantic);
         if (!Keys(runtime,
                   {"semantic_contract", "source_width", "source_height", "plane_pitch_bytes", "source_format",
                    "color_matrix", "color_range", "y", "uv", "output", "capacity", "required_capacity",
                    "confidence", "iou", "model_stride_rule", "max_batch_size", "dynamic_batch_size"}) ||
-            runtime.at("semantic_contract") != kSemantic || runtime.at("source_width") != 1920 ||
-            runtime.at("source_height") != 1080 || runtime.at("plane_pitch_bytes") != 2048 ||
-            runtime.at("source_format") != "NV12" || runtime.at("color_matrix") != "BT709" ||
-            runtime.at("color_range") != "LIMITED" || runtime.at("capacity") != 64 ||
-            runtime.at("max_batch_size") != 1 || runtime.at("dynamic_batch_size") != false)
+            !geometry || runtime.at("source_width") != 1920 || runtime.at("source_height") != 1080 ||
+            runtime.at("plane_pitch_bytes") != 2048 || runtime.at("source_format") != "NV12" ||
+            runtime.at("color_matrix") != "BT709" || runtime.at("color_range") != "LIMITED" ||
+            runtime.at("capacity") != FireResultCapacity(*geometry) || runtime.at("max_batch_size") != 1 ||
+            runtime.at("dynamic_batch_size") != false)
             return {Error::InvalidManifest, nullptr};
         auto& c                       = deployment->contract;
-        c.semantic_contract           = kSemantic;
+        c.semantic_contract           = semantic;
         c.result_capacity             = runtime.at("capacity").get<std::size_t>();
         c.required_capacity           = runtime.at("required_capacity").get<std::size_t>();
         c.graph_confidence            = runtime.at("confidence").get<float>();
         c.graph_iou                   = runtime.at("iou").get<float>();
         c.expected_max_batch_size     = 1;
         c.expected_dynamic_batch_size = false;
-        if (!c.required_capacity || c.required_capacity > c.result_capacity || c.graph_confidence != .1f ||
-            c.graph_iou != .35f || !std::isfinite(c.graph_confidence) || c.graph_confidence <= 0.f ||
-            c.graph_confidence > 1.f || !std::isfinite(c.graph_iou) || c.graph_iou < 0.f ||
-            c.graph_iou >= 1.f || c.classes[0].label != "fire" || c.classes[1].label != "smog" ||
-            !(c.classes[0].enabled || c.classes[1].enabled) ||
+        if (!c.required_capacity || c.required_capacity > c.result_capacity ||
+            !FireMatchesNms(*geometry, c.graph_confidence, c.graph_iou) || c.classes[0].label != "fire" ||
+            c.classes[1].label != "smog" || !(c.classes[0].enabled || c.classes[1].enabled) ||
             !std::all_of(c.classes.begin(), c.classes.end(), [&](const auto& policy) {
                 return std::isfinite(policy.threshold) && policy.threshold >= c.graph_confidence &&
                        policy.threshold <= 1.f;
@@ -337,16 +336,17 @@ static Result LoadInternal(int pinned_contracts_fd, int pinned_models_root_fd,
         const auto& y   = runtime.at("y");
         const auto& uv  = runtime.at("uv");
         const auto& out = runtime.at("output");
-        // The fire/smog graph requires K64. Derive the output
-        // contract from the selected K, never from the reported byte count.
+        // Check the packed shape declared by the versioned model contract.
         const std::size_t ybytes = 2048 * 1080, uvbytes = 2048 * 540;
-        const std::size_t rows = c.result_capacity + 1, elements = rows * 6;
+        const auto shape    = FireOutputShape(*geometry);
+        const auto elements = shape[1] * shape[2];
         if (!Codes(y, c.expected_sdk_codes[0], c.expected_quantization_values[0], {1, 1, 1080, 2048}, ybytes,
                    "uint8", "nchw", c.model_stride_rule, {ybytes, ybytes, 2048, 1}) ||
             !Codes(uv, c.expected_sdk_codes[1], c.expected_quantization_values[1], {1, 1, 540, 2048}, uvbytes,
                    "uint8", "nchw", c.model_stride_rule, {uvbytes, uvbytes, 2048, 1}) ||
-            !Codes(out, c.expected_sdk_codes[2], c.expected_quantization_values[2], {1, rows, 6},
-                   elements * sizeof(float), "float32", "other", c.model_stride_rule, {elements, 6, 1}))
+            !Codes(out, c.expected_sdk_codes[2], c.expected_quantization_values[2], {1, shape[1], shape[2]},
+                   elements * sizeof(float), "float32", "other", c.model_stride_rule,
+                   {elements, shape[2], 1}))
             return {Error::InvalidManifest, nullptr};
         c.y_name        = y.at("name").get<std::string>();
         c.uv_name       = uv.at("name").get<std::string>();

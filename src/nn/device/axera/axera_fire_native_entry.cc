@@ -4,7 +4,7 @@
 #include <cmath>
 #include <utility>
 
-#include "nn/device/axera/axera_fire_native_runner.h"
+#include "nn/device/axera/axera_fire_video_contract.h"
 #include "util/UuidUtil.h"
 #ifdef COSMO_AXERA_FACE_ISOLATED_DEVICE_TEST
 #include "nn/device/axera/axera_face_diagnostics.h"
@@ -28,9 +28,16 @@ FireNativeEntry::FireNativeEntry(std::shared_ptr<const fire_binding::Capability>
 FireNativeEntry::Ticket FireNativeEntry::GetTicket() const {
     return Ticket(identity_, generation_);
 }
+bool FireNativeEntry::SupportsLatestFrameScheduling() const noexcept {
+    if (!capability_ || !capability_->Active())
+        return false;
+    const auto geometry = FireVideoGeometry(capability_->GetContract().semantic_contract);
+    return geometry && IsFireRawGeometry(*geometry);
+}
 void FireNativeEntry::Invalidate() {
     std::lock_guard<std::mutex> lock(mutex_);
     active_ = false;
+    runner_.ReleaseOutput();
 }
 FireEntryResult FireNativeEntry::Execute(const Ticket& ticket, const FireFrameKey& key,
                                          media::NativeVideoBufferPtr source,
@@ -82,7 +89,7 @@ FireEntryResult FireNativeEntry::Execute(const Ticket& ticket, const FireFrameKe
 #ifdef COSMO_AXERA_FACE_ISOLATED_DEVICE_TEST
     diagnostics::Trace(diagnostics::Event::RunnerStart, diagnostic_key);
 #endif
-    result = FireNativeRunner::Run(capability_, std::move(source));
+    result = runner_.Run(capability_, std::move(source));
 #endif
     if (result.error != RawYuvError::None || result.fire.error != FireResultError::None) {
         const bool overflow = result.error == RawYuvError::InvalidResult &&
