@@ -40,7 +40,6 @@ void AlgActionBase::RemoveActiveTask() {
     if (current <= 0) {
         LOG_WARN("[{}] Action [{}] RemoveActiveTask ignored because activeTaskCount is {}", task_id, Name(),
                  current);
-        m_activeTaskCount.store(0);
     }
 }
 
@@ -51,34 +50,45 @@ void AlgActionBase::RegisterTaskContext(const std::string& /*taskId*/, ActionAlg
 
 bool AlgActionBase::Start() {
     std::lock_guard<std::mutex> lock(lifecycle_mtx_);
-    bool expected = false;
-    if (running.compare_exchange_strong(expected, true)) {
-        // data_queue is set to non-running state in Stop(); if the thread is restarted directly without
-        // restoring the queue, Pop() in run() will keep fetching empty, and WaitForData() will return
-        // immediately due to !m_isRunning, which leads to busy waiting (high CPU usage).
-        if (!data_queue || !data_queue->IsRunning()) {
-            size_t oldMaxSize     = data_queue ? data_queue->GetMaxSize() : -1;
-            std::string queueName = Name();
-            if (queueName.empty()) {
-                queueName = task_id + "-" + action_node.actionName + "-" + action_node.flowActionId;
+    if (!running.load()) {
+        // A worker that stopped on an error still owns a joinable thread.
+        stop();
+        running = true;
+        try {
+            // data_queue is set to non-running state in Stop(); if the thread is restarted directly without
+            // restoring the queue, Pop() in run() will keep fetching empty, and WaitForData() will return
+            // immediately due to !m_isRunning, which leads to busy waiting (high CPU usage).
+            if (!data_queue || !data_queue->IsRunning()) {
+                size_t oldMaxSize     = data_queue ? data_queue->GetMaxSize() : -1;
+                std::string queueName = Name();
+                if (queueName.empty()) {
+                    queueName = task_id + "-" + action_node.actionName + "-" + action_node.flowActionId;
+                }
+                data_queue = std::make_shared<AlgDataQueue<AlgDataPtr>>(queueName);
+                if (oldMaxSize != static_cast<size_t>(-1)) {
+                    data_queue->SetMaxSize(oldMaxSize);
+                }
+                LOG_INFO("[{}] Recreate data queue:{} before Start, OldMaxSize:{}", task_id, queueName,
+                         oldMaxSize);
+                // Clear per-run internal state that should not persist across stop→start cycles
+                ResetStateOnRestart();
             }
-            data_queue = std::make_shared<AlgDataQueue<AlgDataPtr>>(queueName);
-            if (oldMaxSize != static_cast<size_t>(-1)) {
-                data_queue->SetMaxSize(oldMaxSize);
+            distributor->ResetDistributor();
+            if (!start()) {
+                running       = false;
+                action_status = util::ErrorEnum::ActionStop;
+                LOG_ERRO("[{}] Action [{}] start failed: worker thread is still joinable", task_id, Name());
+                return false;
             }
-            LOG_INFO("[{}] Recreate data queue:{} before Start, OldMaxSize:{}", task_id, queueName,
-                     oldMaxSize);
-            // Clear per-run internal state that should not persist across stop→start cycles
-            ResetStateOnRestart();
-        }
-        distributor->ResetDistributor();
-        if (!start()) {
-            running       = false;
+            action_status = util::ErrorEnum::ActionStart;
+        } catch (...) {
+            running = false;
+            if (data_queue)
+                data_queue->Stop();
+            stop();
             action_status = util::ErrorEnum::ActionStop;
-            LOG_ERRO("[{}] Action [{}] start failed: worker thread is still joinable", task_id, Name());
-            return false;
+            throw;
         }
-        action_status = util::ErrorEnum::ActionStart;
     } else {
         LOG_INFO("[{}] Action [{}] already running, skip Start", task_id, Name());
     }
@@ -87,16 +97,12 @@ bool AlgActionBase::Start() {
 
 void AlgActionBase::Stop() {
     std::lock_guard<std::mutex> lock(lifecycle_mtx_);
-    if (running.exchange(false)) {
-        if (data_queue) {
-            data_queue->Stop();
-        }
-        stop();
+    const bool was_running = running.exchange(false);
+    if (was_running && data_queue)
+        data_queue->Stop();
+    stop();
+    if (was_running || (data_queue && !data_queue->IsRunning()))
         action_status = util::ErrorEnum::ActionStop;
-        LOG_INFO("[{}] AlgActionBase::Stop done, thread joined", task_id);
-    } else {
-        LOG_INFO("[{}] Action [{}] already stopped, skip Stop", task_id, Name());
-    }
 }
 
 AlgActionType AlgActionBase::GetActionType() const {
@@ -255,6 +261,7 @@ void AlgActionBase::run() {
             if (consecutive_errors >= kMaxConsecutiveErrors) {
                 LOG_ERRO("[{}] Action [{}] Stopping due to {} consecutive HandFrame failures", task_id,
                          Name(), consecutive_errors);
+                data_queue->Stop();
                 running = false;
                 break;
             }
@@ -269,6 +276,7 @@ void AlgActionBase::run() {
             if (consecutive_errors >= kMaxConsecutiveErrors) {
                 LOG_ERRO("[{}] Action [{}] Stopping due to {} consecutive HandFrame failures", task_id,
                          Name(), consecutive_errors);
+                data_queue->Stop();
                 running = false;
                 break;
             }

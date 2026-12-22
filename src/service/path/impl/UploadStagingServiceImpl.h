@@ -143,6 +143,7 @@ private:
     bool RemoveSessionManifest(const Session& session) const;
     std::shared_ptr<Session> LoadPersistedSession(const std::string& upload_id, std::uint64_t& session_device,
                                                   std::uint64_t& session_inode) const;
+    bool TryRecoverSession(const std::string& upload_id);
     void RecoverSessions();
     void CleanupOrphans();
     void RemoveSessions(const std::vector<std::shared_ptr<Session>>& sessions) const;
@@ -161,6 +162,8 @@ private:
     std::mutex sessions_mutex_;
     using SessionMap = std::map<std::string, std::shared_ptr<Session>>;
     SessionMap sessions_;
+    bool recovery_scan_pending_{false};
+    std::vector<std::string> deferred_session_ids_;
     // Sessions are hidden from public lookup while ConsumeBatch validates and
     // prepares every lease. Accounting and aliases remain reserved until the
     // batch commits, and failures move the same map nodes back without allocation.

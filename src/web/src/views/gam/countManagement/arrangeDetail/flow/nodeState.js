@@ -1,3 +1,5 @@
+import { separateInactiveAreaRuleFields } from './areaRuleCompatibility.js'
+
 // Keep persisted fields and action templates separate from the editable config.
 // Config is JSON data; detach it from imported templates and other node instances.
 export const createEmptyNodeConfig = () => ({
@@ -59,13 +61,107 @@ export const collectNodeMetadata = nodes => {
   })
 }
 
-export const createNodeState = (flowItem = {}, action = {}) => {
+// Reapply a retired scene override only after its branch becomes active again.
+// The usual scene merge keeps current overrides and checks the original node schemas.
+export const getAreaRuleSceneFallbacks = (nodes, existing) => {
+  const present = new Set(existing.map(field => field.key))
+  const fallbacks = []
+  for (const { data } of nodes) {
+    if (data?.actionId !== 'BA_00005') continue
+    const web = data.configObject?.webConfig
+    const history = web?.inactiveAreaRule?.sceneParams
+    if (!Array.isArray(history) || !Array.isArray(web.metaDataParams)) continue
+    const active = new Set(web.metaDataParams.map(field => field.key))
+    for (const field of history) {
+      if (active.has(field.key) && !present.has(field.key)) {
+        present.add(field.key)
+        fallbacks.push(field)
+      }
+    }
+  }
+  return fallbacks
+}
+
+export const createNodeState = (flowItem = {}, action = {}, sceneParams = []) => {
   const { configObject, ...flowData } = flowItem
   const { configObject: unusedConfig, ...actionDetail } = action
+  let config = configObject == null ? createEmptyNodeConfig() : JSON.parse(JSON.stringify(configObject))
+  // Re-saving a flow also repairs previously saved nodes that were never opened.
+  if (flowData.actionId === 'BA_00005' && typeof actionDetail.inputParamConfig === 'string') {
+    let definitions
+    try { definitions = JSON.parse(actionDetail.inputParamConfig) } catch { /* Preserve an unreadable catalog. */ }
+    if (Array.isArray(definitions)) config = separateInactiveAreaRuleFields(config, definitions, sceneParams)
+  }
+  return { flowData, actionDetail, configObject: config }
+}
+
+export const parseFlowArray = value => {
+  if (Array.isArray(value)) return value
+  if (typeof value !== 'string' || !value.trim()) return []
+  try {
+    const items = JSON.parse(value)
+    return Array.isArray(items) ? items : []
+  } catch { return [] }
+}
+
+// Duplicate IDs historically use the first schema and save name, but the
+// scene canvas displays the last catalog label.
+export const indexFlowActions = actions => {
+  const index = new Map()
+  for (const action of Array.isArray(actions) ? actions : []) {
+    const first = index.get(action.id)?.first ?? action
+    index.set(action.id, { first, displayName: action.actionName })
+  }
+  return index
+}
+
+const withActionParams = (item, action, branchConfig) => {
+  if (item.actionId === 'BA_90002') return { ...item, inputParamConfig: branchConfig }
+  return action ? { ...item, inputParamConfig: action.inputParamConfig } : item
+}
+
+export const prepareFlowNodes = (items, actions, { branchConfig, defaultLabel, scene }) =>
+  items.map(item => {
+    const { actionId, flowActionId, remark } = item
+    const entry = actions.get(actionId)
+    const actionName = (scene && entry?.displayName) || item.actionName
+    const flowItem = withActionParams(item, entry?.first, branchConfig)
+    return {
+      id: String(flowActionId),
+      type: 'customForm',
+      position: { x: 0, y: 0 },
+      data: {
+        label: actionName || defaultLabel,
+        actionId, actionName, description: remark,
+        ...(scene && { stage: scene.getStage(actionId), templateVersion: scene.templateVersion }),
+        ...createNodeState(flowItem, {
+          actionId, actionName, flowActionId, remark, inputParamConfig: flowItem.inputParamConfig
+        }, scene?.params)
+      }
+    }
+  })
+
+export const createInsertedNode = (action, items, { id, source, position, branchConfig, defaultLabel, scene }) => {
+  const actionId = action.id ?? action.actionId ?? ''
+  const actionName = action.actionName ?? action.name ?? ''
+  const template = items.find(item => item.actionId === actionId)
+  const flowActionId = String(id)
+  const flowItem = withActionParams({
+    ...template, actionId, actionName, flowActionId, preFlowActionId: String(source || '-1'),
+    remark: action.description ?? action.remark ?? ''
+  }, action, branchConfig)
+  if (!template) flowItem.inputParamConfig ??= ''
   return {
-    flowData,
-    actionDetail,
-    configObject: JSON.parse(JSON.stringify(configObject ?? createEmptyNodeConfig()))
+    id, type: 'customForm', position,
+    data: {
+      label: actionName || defaultLabel,
+      actionId, actionName, actionType: action.actionType,
+      description: scene ? action.description : action.description ?? action.remark,
+      ...(scene && { stage: scene.getStage(actionId) }),
+      ...createNodeState(flowItem, {
+        ...action, id: actionId, actionId, actionName, flowActionId, inputParamConfig: flowItem.inputParamConfig
+      }, scene?.params)
+    }
   }
 }
 
@@ -77,7 +173,7 @@ export const updateNodeConfig = (nodes, nodeId, configObject) => {
 }
 
 export const updateAtomicList = (list, payload = {}) => {
-  const { position, atomicCode, atomicName, labelList } = payload
+  const { position, atomicCode, atomicName, labelList, behaviorScores } = payload
   if (!position) return list
   const source = list || []
   const index = source.findIndex((atomic) => String(atomic.position) === String(position))
@@ -87,9 +183,19 @@ export const updateAtomicList = (list, payload = {}) => {
     atomicName: atomicName || '',
     labelList: Array.isArray(labelList) ? labelList : []
   }
+  if (behaviorScores?.length) entry.behaviorScores = behaviorScores
   return index < 0
     ? [...source, entry]
     : source.map((atomic, current) => current === index ? entry : atomic)
+}
+
+// Older saved scenes have the model binding but no behavior score metadata.
+export const attachBehaviorScores = (atomics, models) => {
+  const scores = new Map(models.filter(model => model.behaviorScores?.length)
+    .map(model => [String(model.atomicCode), model.behaviorScores]))
+  return atomics.map(atomic => scores.has(String(atomic.atomicCode))
+    ? { ...atomic, behaviorScores: scores.get(String(atomic.atomicCode)) }
+    : atomic)
 }
 
 const isActionNode = node =>

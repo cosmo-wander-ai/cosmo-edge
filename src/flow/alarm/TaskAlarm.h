@@ -184,7 +184,7 @@ private:
 
     size_t m_filterFrames{0};
     size_t m_handleFrames{0};
-    size_t m_alarmCount{0};
+    std::atomic<size_t> m_alarmCount{0};
     std::chrono::steady_clock::time_point m_lastAlarmTime;
     OnEventsPropertyType m_propertyType{OnEventsPropertyType::None};  // Property type
     TaskAlarmParam m_param;

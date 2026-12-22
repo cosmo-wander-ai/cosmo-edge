@@ -287,6 +287,7 @@ bool TaskBase::TaskStart(TaskElementPtr task) {
     // In the strict route, the channel must not start reading a short video
     // before model admission and every result queue are ready.
     std::vector<size_t> started_actions;
+    started_actions.reserve(task->actions.size());
     size_t delayed_channel = task->actions.size();
 #if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
     if (native_selected) {
@@ -312,7 +313,10 @@ bool TaskBase::TaskStart(TaskElementPtr task) {
         }
     }
 #endif
-    auto rollback = [&]() {
+    bool registering = false;
+    auto rollback    = [&]() {
+        if (registering)
+            TaskUnRegist(task);
         for (auto it = started_actions.rbegin(); it != started_actions.rend(); ++it) {
             auto& node = task->actions[*it];
             node.actionInst->RemoveActiveTask();
@@ -332,56 +336,60 @@ bool TaskBase::TaskStart(TaskElementPtr task) {
     auto start_action = [&](size_t index) {
         auto& node = task->actions[index];
         node.actionInst->AddActiveTask();
-        if (!node.actionInst->Start()) {
-            node.actionInst->RemoveActiveTask();
-            return false;
-        }
         started_actions.push_back(index);
-        return true;
+        return node.actionInst->Start();
     };
-    for (size_t index = 0; index < task->actions.size(); ++index) {
-        if (index == delayed_channel)
-            continue;
-        if (!start_action(index)) {
-            rollback();
-            return false;
+    try {
+        for (size_t index = 0; index < task->actions.size(); ++index) {
+            if (index == delayed_channel)
+                continue;
+            if (!start_action(index)) {
+                rollback();
+                return false;
+            }
         }
-    }
 #ifdef COSMO_NN_USE_AXERA_BACKEND
-    for (const auto& node : task->actions) {
-        const auto detector = std::dynamic_pointer_cast<AiDetector>(node.actionInst);
-        if (!detector)
-            continue;
-        const auto selection = detector->NativeFaceSelection(&node.action);
-        const auto native = detector->PrepareProvisionedNativeFace(task->GetAlgId(), task->action_alg.get());
-        if ((selection == AiDetector::NativeSelection::Selected &&
-             native != AiDetector::NativeProvisionStatus::Ready) ||
-            (selection == AiDetector::NativeSelection::NotSelected &&
-             native != AiDetector::NativeProvisionStatus::NotConfigured) ||
-            selection == AiDetector::NativeSelection::Invalid) {
-            LOG_WARN("[{}-{}] Native face task is not admitted", task->channelId, task->taskId);
+        for (const auto& node : task->actions) {
+            const auto detector = std::dynamic_pointer_cast<AiDetector>(node.actionInst);
+            if (!detector)
+                continue;
+            const auto selection = detector->NativeFaceSelection(&node.action);
+            const auto native =
+                detector->PrepareProvisionedNativeFace(task->GetAlgId(), task->action_alg.get());
+            if ((selection == AiDetector::NativeSelection::Selected &&
+                 native != AiDetector::NativeProvisionStatus::Ready) ||
+                (selection == AiDetector::NativeSelection::NotSelected &&
+                 native != AiDetector::NativeProvisionStatus::NotConfigured) ||
+                selection == AiDetector::NativeSelection::Invalid) {
+                LOG_WARN("[{}-{}] Native face task is not admitted", task->channelId, task->taskId);
+                rollback();
+                return false;
+            }
+        }
+#endif
+        registering = true;
+        if (!TaskRegist(task)) {
             rollback();
             return false;
         }
-    }
-#endif
-    if (!TaskRegist(task)) {
-        TaskUnRegist(task);
-        rollback();
-        return false;
-    }
 #if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND) &&                         \
     defined(COSMO_AXERA_HELMET_ROUTE_CANDIDATE)
-    if (!InstallNativeHelmetTask(task)) {
-        TaskUnRegist(task);
-        rollback();
-        return false;
-    }
+        if (!InstallNativeHelmetTask(task)) {
+            rollback();
+            return false;
+        }
 #endif
-    if (delayed_channel != task->actions.size() && !start_action(delayed_channel)) {
-        TaskUnRegist(task);
+        if (delayed_channel != task->actions.size() && !start_action(delayed_channel)) {
+            rollback();
+            return false;
+        }
+    } catch (const std::exception& error) {
         rollback();
+        LOG_ERRO("[{}-{}] Task start failed: {}", task->channelId, task->taskId, error.what());
         return false;
+    } catch (...) {
+        rollback();
+        throw;
     }
     task->is_started.store(true, std::memory_order_release);
     return true;

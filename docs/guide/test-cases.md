@@ -25,7 +25,7 @@ next: false
 以下边界必须保留：
 
 - 每次构建只选择一个推理后端；ONNX、Sophon `.nn`/`.bmodel` 和 RKNN `.rknn` 产物不能跨后端使用。
-- BM1688、CV186X、RK3576 和 RV1126B 的目标产物不能仅凭文件名互换。
+- BM1688、CV186X、RK3576、RK3588 和 RV1126B 各自核对安装包的 `TARGET_CHIP` 和模型目标芯片。
 - Open 包使用明文模型，不需要设备绑定证书；Protected 包的模型保护和设备证书属于独立的分发能力。
 - `COSMO_DEV_MODE` 控制开发日志、看门狗等生产行为，不是 HTTP 登录或设备 SN 鉴权旁路。
 - 实时画面的框和标签由 Pipeline 元数据及渲染器生成；当前动作目录没有独立 OSD 节点。
@@ -42,6 +42,7 @@ next: false
 | Sophon BM1688 | BMRT / 目标专用模型包 | 安装、推理、媒体、容量和稳定性 | 必须使用 BM1688 包和设备 |
 | Sophon CV186X | BMRT / 目标专用模型包 | 安装、推理、媒体、容量和稳定性 | 必须使用 CV186X 包和设备 |
 | Rockchip RK3576 | RKNN Runtime / `.rknn` | RKNN、MPP/RGA、容量和稳定性 | 必须使用 RK3576 包和设备 |
+| Rockchip RK3588 | aarch64，RKNN / `.rknn`，MPP/RGA | 单路人员检测、告警图片、原始与带框预览、事件录像 | [Ubuntu 20.04.6 LTS 设备的历史实测](../benchmarks/scenario-bench/rk3588/README.zh-CN.md)记录了所测引擎与负载。混合任务长时间观测已完成，完整验收待复核 |
 | Rockchip RV1126B | RKNN Runtime / `.rknn` | 构建与条件性设备验证 | 可部署验收还需要目标模型 overlay |
 
 实际操作系统、驱动、Runtime、模型和安装包身份必须记录在测试报告中，不能把本表当成版本锁。
@@ -84,7 +85,7 @@ next: false
 | --- | --- | --- | --- |
 | `TC-MOD-001` | x86 模型导入 | 导入受支持的固定 ONNX 和完整元数据 | 模型条目可用；图片正负样本结果与基线一致 |
 | `TC-MOD-002` | Sophon 模型导入 | 在目标设备导入与芯片匹配的 `.bmodel`/模型包 | 模型加载、张量和后处理通过；不能仅以“上传成功”判定可用 |
-| `TC-MOD-003` | RKNN 模型导入 | 在 RK3576 或 RV1126B 上加载对应 `.rknn` | Runtime、输入格式和输出解析匹配目标 profile |
+| `TC-MOD-003` | RKNN 模型导入 | 在 RK3576、RK3588 或 RV1126B 上加载对应 `.rknn` | Runtime、输入格式和输出解析匹配目标 profile |
 | `TC-MOD-004` | 错误目标产物 | 在不匹配芯片或后端上导入目标专用产物 | 初始化或预检明确失败；不得静默回退后宣告成功 |
 | `TC-MOD-005` | 导出策略 | 分别导出用户模型、预置/加密/设备绑定模型 | 允许导出的模型返回附件；受保护模型返回明确的不可导出错误 |
 

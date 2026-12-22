@@ -29,16 +29,13 @@ util::ErrorEnum AiLandmarkInterface::Marker(VideoFramePtr image, std::vector<AiD
         return util::ErrorEnum::SysErr;
     }
 
-    auto inst = reuse_obj_->GetInst(alg_code_, cfg_path_, model_path_);
+    auto inst = reuse_obj_->Borrow(alg_code_, cfg_path_, model_path_);
     if (!inst) {
         LOG_WARN("{}", "AiLandmarkInterface get inst failed");
         return util::ErrorEnum::NotInit;
     }
 
-    auto ret = inst->Marker(image, ioPuts);
-    reuse_obj_->ReturnInst(inst);
-
-    return ret;
+    return inst->Marker(image, ioPuts);
 }
 
 }  // namespace cosmo

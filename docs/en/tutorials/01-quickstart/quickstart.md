@@ -198,6 +198,8 @@ The goal is the same on macOS or Linux: assign an unused `192.168.100.x/24` addr
 
 Check [platforms and installation paths](/en/guide/build#build-path-overview), confirm the target chip and base system, then follow the [deployment guide](/en/guide/deployment). The package must match your chip and prepared Linux environment; it is not an operating-system image for arbitrary hardware.
 
+For an RK3588 device, start with the [source build and package checks](/en/guide/build#rk3588). Use `include` to deliver RK3588 models on first installation, or `preserve` to update an application with matching models already installed.
+
 After installation, confirm that the console is reachable and the models and scenario for this example are available, then continue with sign-in and first detection below.
 
 </details>

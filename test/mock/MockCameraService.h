@@ -53,6 +53,7 @@ public:
     MAKE_MOCK2(NotifyAlgorithmsChanged, void(const std::vector<std::string>&, bool), override);
     MAKE_MOCK1(NotifyAlgorithmsDeleted, void(const std::vector<std::string>&), override);
     MAKE_MOCK1(IsAlgorithmInUse, bool(const std::string&), const override);
+    MAKE_MOCK2(LibraryInUse, bool(std::string_view, const std::string&), override);
     MAKE_MOCK1(ScheduleInUse, bool(const std::string&), override);
     MAKE_MOCK1(AcquirePreviewChannel, cosmo::util::ErrorEnum(const std::string&), override);
     MAKE_MOCK1(ReleasePreviewChannel, void(const std::string&), override);

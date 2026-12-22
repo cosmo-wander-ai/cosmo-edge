@@ -4,12 +4,13 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
-#include <vector>
 
 #include "util/ErrorCode.h"
 #include "util/Log.h"
@@ -25,6 +26,30 @@ public:
     PTR GetInst(const std::string& atomic_code, const std::string& cfg_path, const std::string& model_path,
                 int timeout_ms = 1000);
     void ReturnInst(PTR inst);
+
+    class Lease {
+    public:
+        Lease(InstancePool& pool, PTR inst) : pool_(pool), inst_(std::move(inst)) {}
+        ~Lease() {
+            pool_.ReturnInst(std::move(inst_));
+        }
+        Lease(const Lease&)            = delete;
+        Lease& operator=(const Lease&) = delete;
+        explicit operator bool() const noexcept {
+            return static_cast<bool>(inst_);
+        }
+        T* operator->() const noexcept {
+            return inst_.get();
+        }
+
+    private:
+        InstancePool& pool_;
+        PTR inst_;
+    };
+
+    [[nodiscard]] Lease Borrow(const std::string& code, const std::string& config, const std::string& model) {
+        return Lease(*this, GetInst(code, config, model));
+    }
 
     void CreateTask(const std::string& atomic_code, const std::string& cfg_path,
                     const std::string& model_path);
@@ -68,7 +93,7 @@ private:
     size_t DesiredInstCountLocked() const;
     CreateResult TryCreateInst(const std::string& atomic_code, const std::string& cfg_path,
                                const std::string& model_path, CreatePurpose purpose);
-    void TrimFreeInstsLocked(std::vector<PTR>& retired);
+    void TrimFreeInstsLocked(std::list<PTR>& retired);
     void LogState() const;
 
     mutable std::mutex mtx_;
@@ -77,8 +102,8 @@ private:
     size_t max_inst_count_{1};
     int64_t task_count_{0};
     size_t creating_count_{0};
-    std::vector<PTR> using_insts_;
-    std::vector<PTR> free_insts_;
+    std::list<PTR> using_insts_;
+    std::list<PTR> free_insts_;
 };
 
 template <typename T, typename PTR>
@@ -103,7 +128,7 @@ void InstancePool<T, PTR>::CreateTask(const std::string& atomic_code, const std:
 
 template <typename T, typename PTR>
 void InstancePool<T, PTR>::DeleteTask() {
-    std::vector<PTR> retired;
+    std::list<PTR> retired;
     bool excess_delete = false;
     {
         std::lock_guard<std::mutex> lock(mtx_);
@@ -141,7 +166,7 @@ typename InstancePool<T, PTR>::CreateResult InstancePool<T, PTR>::TryCreateInst(
     // Unpublished models are destroyed before their reservation is released.
     CreationReservation reservation(*this);
     PTR inst;
-    std::vector<PTR> retired;
+    std::list<PTR> retired;
     {
         std::lock_guard<std::mutex> lock(mtx_);
         const auto reserved = using_insts_.size() + free_insts_.size() + creating_count_;
@@ -176,8 +201,6 @@ typename InstancePool<T, PTR>::CreateResult InstancePool<T, PTR>::TryCreateInst(
             free_insts_.push_back(inst);
         } else {
             // Complete the requested borrow even if its registration has ended.
-            // Allocate retirement storage before publishing to keep failure atomic.
-            retired.reserve(free_insts_.size());
             using_insts_.push_back(inst);
             TrimFreeInstsLocked(retired);
         }
@@ -189,22 +212,15 @@ typename InstancePool<T, PTR>::CreateResult InstancePool<T, PTR>::TryCreateInst(
 }
 
 template <typename T, typename PTR>
-void InstancePool<T, PTR>::TrimFreeInstsLocked(std::vector<PTR>& retired) {
+void InstancePool<T, PTR>::TrimFreeInstsLocked(std::list<PTR>& retired) {
     const auto desired = DesiredInstCountLocked();
     const auto keep    = desired > using_insts_.size() ? desired - using_insts_.size() : 0;
     if (free_insts_.size() <= keep) {
         return;
     }
-    // Each caller supplies an empty retirement vector.
-    if (keep == 0) {
-        retired.swap(free_insts_);
-        return;
-    }
-    retired.reserve(free_insts_.size() - keep);
-    while (free_insts_.size() > keep) {
-        retired.push_back(std::move(free_insts_.back()));
-        free_insts_.pop_back();
-    }
+    auto first_retired =
+        std::next(free_insts_.begin(), static_cast<typename std::list<PTR>::difference_type>(keep));
+    retired.splice(retired.end(), free_insts_, first_retired, free_insts_.end());
 }
 
 template <typename T, typename PTR>
@@ -242,8 +258,7 @@ PTR InstancePool<T, PTR>::GetInst(const std::string& atomic_code, const std::str
             std::lock_guard<std::mutex> lock(mtx_);
             if (!free_insts_.empty()) {
                 auto inst = free_insts_.back();
-                using_insts_.push_back(inst);
-                free_insts_.pop_back();
+                using_insts_.splice(using_insts_.end(), free_insts_, std::prev(free_insts_.end()));
                 return inst;
             }
             needs_creation = using_insts_.empty() && creating_count_ == 0;
@@ -268,31 +283,16 @@ void InstancePool<T, PTR>::ReturnInst(PTR inst) {
     if (!inst) {
         return;
     }
-    std::vector<PTR> retired;
-    bool found    = false;
-    bool released = false;
+    std::list<PTR> retired;
     {
         std::lock_guard<std::mutex> lock(mtx_);
         const auto iter = std::find(using_insts_.begin(), using_insts_.end(), inst);
-        if (iter != using_insts_.end()) {
-            found                = true;
-            const auto remaining = using_insts_.size() + free_insts_.size() - 1;
-            if (remaining < DesiredInstCountLocked()) {
-                free_insts_.push_back(inst);
-            } else {
-                retired.reserve(free_insts_.size());
-                released = true;
-            }
-            using_insts_.erase(iter);
-            TrimFreeInstsLocked(retired);
+        if (iter == using_insts_.end()) {
+            LOG_WARN("{} Inst Not Found", name_);
+            return;
         }
-    }
-    if (!found) {
-        LOG_WARN("{} Inst Not Found", name_);
-    } else if (released || !retired.empty()) {
-        inst.reset();
-        retired.clear();
-        LogState();
+        free_insts_.splice(free_insts_.end(), using_insts_, iter);
+        TrimFreeInstsLocked(retired);
     }
 }
 

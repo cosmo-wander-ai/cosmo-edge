@@ -16,6 +16,7 @@
 
 #include "util/FileUtil.h"
 #include "util/Log.h"
+#include "util/RuntimeIsolation.h"
 
 namespace cosmo::linkage {
 namespace {
@@ -29,10 +30,15 @@ namespace {
 
     class LinuxAlarmOutputPin : public AlarmOutputPin {
     public:
-        LinuxAlarmOutputPin(int fd, std::string path, bool active_low)
-            : fd_(fd), path_(std::move(path)), active_low_(active_low) {}
+        LinuxAlarmOutputPin(std::string path, bool active_low)
+            : path_(std::move(path)), active_low_(active_low) {}
+        bool Open() {
+            fd_ = open((path_ + "/value").c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+            return fd_ >= 0;
+        }
         ~LinuxAlarmOutputPin() override {
-            close(fd_);
+            if (fd_ >= 0)
+                close(fd_);
         }
         bool SetActive(bool active) override {
             // Keep the board's export, direction and active_low settings intact.
@@ -46,7 +52,7 @@ namespace {
         }
 
     private:
-        int fd_;
+        int fd_{-1};
         std::string path_;
         bool active_low_;
     };
@@ -60,12 +66,12 @@ namespace {
             LOG_ERRO("AlarmOut {}: board GPIO is not exported as an output", channel.id);
             return nullptr;
         }
-        const int fd = open((path + "/value").c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
-        if (fd < 0) {
+        auto pin = std::make_unique<LinuxAlarmOutputPin>(path, channel.active_low);
+        if (!pin->Open()) {
             LOG_ERRO("AlarmOut {}: cannot open GPIO value: {}", channel.id, std::strerror(errno));
             return nullptr;
         }
-        return std::make_unique<LinuxAlarmOutputPin>(fd, path, channel.active_low);
+        return pin;
 #else
         LOG_ERRO("AlarmOut {}: Linux GPIO support is unavailable", channel.id);
         return nullptr;
@@ -137,6 +143,10 @@ std::string AlarmOutputController::Status(int channel) {
 }
 
 bool AlarmOutputController::Pulse(int channel, std::chrono::milliseconds duration) {
+    if (cosmo::runtime::IsIsolatedRuntime()) {
+        LOG_WARN("AlarmOut {} is disabled in isolated runtime", channel);
+        return false;
+    }
     if (duration.count() <= 0 || duration > std::chrono::seconds(600)) {
         return false;
     }

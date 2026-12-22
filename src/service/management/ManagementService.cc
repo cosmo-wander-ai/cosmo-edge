@@ -315,9 +315,11 @@ Json ManagementService::ReadNative(const Json& resource) {
 
 void ManagementService::CheckReferences(const Json& request, int depth) {
     Require(depth <= 64, "DEPENDENCY_DEPTH_LIMIT");
-    Require(request["references"].is_array() && request["references"].size() <= 500, "INVALID_REFERENCES");
+    const auto references = request.find("references");
+    Require(references != request.end() && references->is_array() && references->size() <= 500,
+            "INVALID_REFERENCES");
     std::set<std::string> seen;
-    for (const auto& ref : request["references"]) {
+    for (const auto& ref : *references) {
         auto key = Key(ref);
         Require(seen.insert(key).second, "DUPLICATE_REFERENCE");
         Require(state_["resources"].contains(key), "DEPENDENCY_MISSING");

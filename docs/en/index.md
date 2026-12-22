@@ -32,7 +32,7 @@ features:
 To customize a model or let an AI assistant use an existing device, start with [Companion Projects: Training Skill and Connect](guide/companion-projects.md). The two projects have separate releases; the guide explains versions, prerequisites, and validation scope.
 
 1. First-time users should start with [Volume 1: Quick Start](tutorials/01-quickstart/quickstart.md).
-2. To confirm build commands, read the [Build Guide](guide/build.md).
+2. To confirm build commands, read the [Build Guide](guide/build.md). For an RK3588 device, go directly to [building and verifying its package](guide/build.md#rk3588).
 3. To understand runtime paths, ports, and services, read the [Deployment Guide](guide/deployment.md).
 4. To understand the project layout, read the [Architecture Overview](guide/architecture.md).
 5. To troubleshoot runtime issues, read [Troubleshooting](guide/troubleshooting.md).

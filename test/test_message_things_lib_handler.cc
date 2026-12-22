@@ -107,6 +107,7 @@ TEST_CASE("ThingsLibHandler: ModifyThingsLib Update", "[things-lib-handler]") {
 TEST_CASE("ThingsLibHandler: DeleteThingsLib", "[things-lib-handler]") {
     ThingsLibHandlerMocks mocks;
     auto handler = MakeHandler(mocks);
+    ALLOW_CALL(mocks.cameraSvc, LibraryInUse(std::string_view("param.commoditySet"), _)).RETURN(false);
 
     REQUIRE_CALL(mocks.articlesReidDaoSvc, RemoveArticlesReidLib("lib-1")).RETURN(true);
 
@@ -115,6 +116,24 @@ TEST_CASE("ThingsLibHandler: DeleteThingsLib", "[things-lib-handler]") {
     std::error_condition errc;
     auto ret = handler.Handle(std::move(data), errc);
     REQUIRE(ret.resData.failedThingsLibList.empty());
+}
+
+TEST_CASE("ThingsLibHandler: bound libraries survive a mixed deletion",
+          "[things-lib-handler][library-delete]") {
+    ThingsLibHandlerMocks mocks;
+    auto handler = MakeHandler(mocks);
+    REQUIRE_CALL(mocks.cameraSvc, LibraryInUse(std::string_view("param.commoditySet"), "bound")).RETURN(true);
+    REQUIRE_CALL(mocks.cameraSvc, LibraryInUse(std::string_view("param.commoditySet"), "free")).RETURN(false);
+    REQUIRE_CALL(mocks.articlesReidDaoSvc, RemoveArticlesReidLib("free")).RETURN(true);
+    ThingsLib::MsgDeleteThingsLibRecv request{};
+    request.thingsLibIdList.emplace_back(std::string("bound"));
+    request.thingsLibIdList.emplace_back(std::string("free"));
+    std::error_condition ec;
+    auto failed = handler.Handle(std::move(request), ec).resData.failedThingsLibList;
+    REQUIRE(failed.size() == 1);
+    CHECK(failed.front().failedThingsLibId == "bound");
+    CHECK(failed.front().resCode == static_cast<uint32_t>(util::ErrorEnum::LibraryInUse));
+    CHECK(failed.front().resMsg == "api.error.LibraryInUse");
 }
 
 TEST_CASE("ThingsLibHandler: QueryThingsLibInfo", "[things-lib-handler]") {
@@ -223,15 +242,47 @@ TEST_CASE("ThingsLibHandler: AddLibThings rejects path-traversal pictureUrl", "[
     }
 }
 
+TEST_CASE("ThingsLibHandler: GetThingsPicture parses capture rectangles", "[things-lib-handler]") {
+    nlohmann::json input = {{"cameraId", "camera-1"}};
+    REQUIRE_FALSE(input.get<ThingsLib::MsgGetThingsPictureRecv>().rect);
+
+    SECTION("Gallery ratios and legacy keys describe the same rectangle") {
+        const auto rect =
+            GENERATE(nlohmann::json{{"xRatio", 0.25}, {"yRatio", 0.5}, {"wRatio", 0.5}, {"hRatio", 0.25}},
+                     nlohmann::json{{"x", 0.25}, {"y", 0.5}, {"w", 0.5}, {"h", 0.25}});
+        input["rect"]      = rect;
+        const auto request = input.get<ThingsLib::MsgGetThingsPictureRecv>();
+        REQUIRE(request.rect);
+        CHECK(static_cast<double>(request.rect->x) == 0.25);
+        CHECK(static_cast<double>(request.rect->y) == 0.5);
+        CHECK(static_cast<double>(request.rect->w) == 0.5);
+        CHECK(static_cast<double>(request.rect->h) == 0.25);
+    }
+
+    SECTION("Out of range rectangles fail during request parsing") {
+        input["rect"] = {{"xRatio", -0.25}, {"yRatio", 0.5}, {"wRatio", 0.5}, {"hRatio", 0.25}};
+        REQUIRE_THROWS_AS(input.get<ThingsLib::MsgGetThingsPictureRecv>(), util::ErrorMessage);
+    }
+
+    SECTION("Empty rectangles fail before requesting a frame") {
+        input["rect"] = {{"xRatio", 0.25}, {"yRatio", 0.5}, {"wRatio", 0.5}, {"hRatio", 0.0}};
+        ThingsLibHandlerMocks mocks;
+        FORBID_CALL(mocks.cameraSvc, CaptureImage(_, _));
+        std::error_condition errc;
+        const auto result = MakeHandler(mocks).Handle(input.get<ThingsLib::MsgGetThingsPictureRecv>(), errc);
+        REQUIRE(errc == util::ErrorEnum::InvalidParam);
+        REQUIRE(result.resData.pictureUrl.empty());
+    }
+}
+
 TEST_CASE("ThingsLibHandler: AddLibThings reaches decode for legit in-base path", "[things-lib-handler]") {
     ThingsHandlerPathEnvironment path_environment;
     ThingsLibHandlerMocks mocks;
     auto handler = MakeHandler(mocks);
 
-    // Plant a small source file directly under the (overridden) base dir.
-    const auto base_dir = cosmo::path::GetBaseDir();
+    const auto picture_path = cosmo::path::GetArticlesReidLibPhotoDir() + "/capture.jpg";
     {
-        std::ofstream ofs(base_dir + "/legit.jpg", std::ios::binary);
+        std::ofstream ofs(picture_path, std::ios::binary);
         ofs << "jpg";
     }
 
@@ -243,7 +294,7 @@ TEST_CASE("ThingsLibHandler: AddLibThings reaches decode for legit in-base path"
     data.thingsOperation = 1;  // Add
     data.thingsLibId     = "lib-1";
     ThingsLib::MsgAddLibThingsRecv::ArticlesReid thing{};
-    thing.pictureUrl = "legit.jpg";
+    thing.pictureUrl = GENERATE("/weblibPic/articleslib/capture.jpg", "weblibPic/articleslib/capture.jpg");
     data.thingsList.push_back(thing);
 
     std::error_condition errc;

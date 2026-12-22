@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <string_view>
 
 #include "nn/core/shared_resource.h"
 #include "nn/pipeline/pipeline_utils.h"
@@ -206,6 +207,10 @@ Status SAM2Pipeline::ParseSegmentationOutput(std::vector<std::vector<uint8_t>>& 
 Status DinoPipeline::Init(const PipelineConfig& config, const std::string& model_path, DeviceType device_type,
                           int device_id, IProfiler* profiler, const std::string& tokenizer_path,
                           const std::string& word_table_path) {
+#ifdef COSMO_NN_USE_RKNN_BACKEND
+    if constexpr (std::string_view{COSMO_RKNN_TARGET_CHIP} == "rk3576")
+        return Status(COSMO_NN_ERR_UNSUPPORT_NET, "Grounding DINO is not supported on RK3576");
+#endif
     model_info_.algorithmcode = config.algorithm_code;
     model_info_.reduce        = config.reduce;
     model_info_.type          = "dino";
@@ -214,11 +219,12 @@ Status DinoPipeline::Init(const PipelineConfig& config, const std::string& model
         nlohmann::json p = pipeline_utils::ParseJsonObject(mc.params_json);
 
         ModelInfo model;
-        model.name      = mc.name;
-        model.filename  = mc.file_name;
-        model.file_md5  = mc.file_md5;
-        model.max_batch = mc.max_batch;
-        max_batch_      = mc.max_batch;
+        model.name           = mc.name;
+        model.filename       = mc.file_name;
+        model.file_md5       = mc.file_md5;
+        model.input_contract = pipeline_utils::ReadString(p, "rknn_input_contract", std::string());
+        model.max_batch      = mc.max_batch;
+        max_batch_           = mc.max_batch;
 
         int dst_w   = pipeline_utils::ReadInt(p, "input_width", 800);
         int dst_h   = pipeline_utils::ReadInt(p, "input_height", 800);

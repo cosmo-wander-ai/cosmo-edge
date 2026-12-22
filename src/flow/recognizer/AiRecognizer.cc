@@ -323,7 +323,8 @@ void AiRecognizer::HandFace(AlgDataPtr alg_data) {
     if (native_handled)
         action_status = util::ErrorEnum::Success;
     else
-        action_status = inst_->Recognize(alg_data->chanDataDec.frame, input->targets, use_box);
+        action_status = inst_->Recognize(alg_data->chanDataDec.frame, input->targets, use_box,
+                                         alg_data->chanDataDec.native_buffer);
     duration_stat_.EndSample();
     if (action_status != util::ErrorEnum::Success)
         return;

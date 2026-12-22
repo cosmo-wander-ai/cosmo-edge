@@ -10,6 +10,22 @@
 
 using namespace cosmo::util;
 
+TEST_CASE("DurationStat publishes a complete sample when the ring wraps", "[duration-stat]") {
+    DurationStat stat("wrap");
+    for (size_t i = 0; i < kMaxDurationSamples; ++i) {
+        stat.BeginSample();
+        stat.EndSample();
+    }
+    const auto before = stat.ComputeStats();
+    stat.BeginSample();
+    const auto in_progress = stat.ComputeStats();
+    CHECK(in_progress.start_time == before.start_time);
+    CHECK(in_progress.stop_time == before.stop_time);
+    CHECK(in_progress.duration_ns == before.duration_ns);
+    stat.EndSample();
+    CHECK(stat.ComputeStats().count == static_cast<int64_t>(kMaxDurationSamples));
+}
+
 TEST_CASE("DurationStat: initial state", "[duration-stat]") {
     DurationStat ds("test");
     auto stats = ds.ComputeStats();

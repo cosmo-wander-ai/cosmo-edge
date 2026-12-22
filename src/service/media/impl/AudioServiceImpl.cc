@@ -12,11 +12,14 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <utility>
 
 #include "service/detail/ServiceRegistry.h"
+#include "service/media/impl/LocalAudioPlayer.h"
 #include "service/network/IHttpClient.h"
 #include "util/ErrorCode.h"
 #include "util/JsonFileUtil.h"
+#include "util/JsonStructUtil.h"
 #include "util/LimitedTypeJson.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
@@ -28,8 +31,12 @@ namespace fs = std::filesystem;
 
 static constexpr const char* kTag = "AudioServiceImpl";
 
-AudioServiceImpl::AudioServiceImpl()
+AudioServiceImpl::AudioServiceImpl() : AudioServiceImpl(nullptr) {}
+
+AudioServiceImpl::AudioServiceImpl(std::unique_ptr<LocalAudioPlayer> local_audio_player)
     : audio_db_file_(cosmo::path::GetCfgPath() + "/audioMng.json"),
+      local_audio_player_(local_audio_player ? std::move(local_audio_player)
+                                             : std::make_unique<LocalAudioPlayer>()),
       device_db_file_(cosmo::path::GetCfgPath() + "/AudioDeviceMng.json") {
     default_audio_file_name_ = cosmo::path::GetAppBaseDir() + "/files/Audio/beep.ogg";
     audio_file_path_         = cosmo::path::GetBaseDir() + audio_relative_path_;
@@ -50,6 +57,7 @@ AudioServiceImpl::AudioServiceImpl()
     if (!find_default) {
         AddDefaultAudio();
     }
+    LoadLocalAudioOut();
     LOG_INFO("{}", "AudioServiceImpl Init Ok");
 }
 
@@ -77,18 +85,6 @@ bool AudioServiceImpl::LoadAudio() {
     return false;
 }
 
-void AudioServiceImpl::SaveJsonToFile(const std::string& path, const std::string& json_str) {
-    if (json_str.empty()) {
-        return;
-    }
-    std::ofstream ofile(path);
-    if (ofile.is_open()) {
-        ofile << json_str;
-    } else {
-        LOG_WARN("Failed to open file for writing: {}", path);
-    }
-}
-
 // ── Audio file management ──
 
 std::vector<cosmo::AlarmAudioInfo> AudioServiceImpl::QueryAudioFiles(
@@ -98,7 +94,7 @@ std::vector<cosmo::AlarmAudioInfo> AudioServiceImpl::QueryAudioFiles(
         return {};
     }
 
-    size_t index = (page_num - 1) * page_size;
+    size_t index = static_cast<size_t>(page_num - 1) * static_cast<size_t>(page_size);
     std::shared_lock<std::shared_mutex> lock(audio_mtx_);
     total_size = static_cast<int>(audio_info_list_.size());
     if (index >= audio_info_list_.size()) {
@@ -242,28 +238,32 @@ bool AudioServiceImpl::PrepareAudioDownload(const std::string& id, std::string& 
 
 bool AudioServiceImpl::RemoveAudioFile(const std::string& id, std::string& msg) {
     LOG_INFO("Remove Id:{}", id);
-    std::string json_to_save;
-    {
-        std::lock_guard<std::shared_mutex> lock(audio_mtx_);
-        auto iter_find = std::find_if(audio_info_list_.begin(), audio_info_list_.end(),
-                                      [&](const cosmo::AlarmAudioInfo& info) { return info.id == id; });
-        if (iter_find != audio_info_list_.end()) {
-            if (iter_find->name == default_audio_name_) {
-                msg = "Default audio cannot be deleted";
-                return false;
-            }
-            std::error_code err;
-            fs::remove(GetAudioPath(*iter_find), err);
-            LOG_INFO("Remove {} Ok Id:{}", iter_find->name, iter_find->id);
-            audio_info_list_.erase(iter_find);
-            json_to_save = nlohmann::json(audio_info_list_).dump(2);
-        } else {
-            LOG_WARN("Remove Id:{} But It Not Exist", id);
-            msg = "File Not Exist";
-            return false;
-        }
+    std::lock_guard<std::shared_mutex> lock(audio_mtx_);
+    auto next     = audio_info_list_;
+    const auto it = std::find_if(next.begin(), next.end(), [&](const auto& info) { return info.id == id; });
+    if (it == next.end()) {
+        msg = "File Not Exist";
+        return false;
     }
-    SaveJsonToFile(audio_db_file_, json_to_save);
+    if (it->name == default_audio_name_) {
+        msg = "Default audio cannot be deleted";
+        return false;
+    }
+    if (id == local_audio_file_id_) {
+        msg = "localAudioFileInUse";
+        return false;
+    }
+    const auto file = GetAudioPath(*it);
+    next.erase(it);
+    if (!util::SaveStructToJsonFile(audio_db_file_, next)) {
+        msg = "Failed to save audio file list";
+        return false;
+    }
+    audio_info_list_.swap(next);
+    std::error_code error;
+    fs::remove(file, error);
+    if (error)
+        LOG_WARN("Cannot remove unlisted audio file {}: {}", file, error.message());
     return true;
 }
 
@@ -279,28 +279,27 @@ std::error_condition AudioServiceImpl::AddAudioFile(const std::string& file_name
         GetAudioFileName(filePath.filename(), info);
 
         std::string audio_file_path = GetAudioPath(info);
-        std::string json_to_save;
-
-        {
-            std::lock_guard<std::shared_mutex> lock(audio_mtx_);
-            // Resolve the legacy TOCTOU race by checking for name collision inside the lock scope
-            auto it = std::find_if(audio_info_list_.begin(), audio_info_list_.end(),
-                                   [&](const auto& a) { return a.name == filePath.filename(); });
-            if (it != audio_info_list_.end()) {
-                LOG_WARN("{} In Audio List, Cant Add It.", file_name);
-                return util::ErrorEnum::ExistedName;
-            }
-
-            fs::rename(filePath, audio_file_path, err);
-            if (err) {
-                LOG_ERRO("Rename {} to {} failed: {}", filePath.string(), audio_file_path, err.message());
-                return util::ErrorEnum::FileMoveFailed;
-            }
-
-            audio_info_list_.push_back(info);
-            json_to_save = nlohmann::json(audio_info_list_).dump(2);
+        std::lock_guard<std::shared_mutex> lock(audio_mtx_);
+        auto it = std::find_if(audio_info_list_.begin(), audio_info_list_.end(),
+                               [&](const auto& audio) { return audio.name == info.name; });
+        if (it != audio_info_list_.end()) {
+            LOG_WARN("{} In Audio List, Cant Add It.", file_name);
+            return util::ErrorEnum::ExistedName;
         }
-        SaveJsonToFile(audio_db_file_, json_to_save);
+        auto next = audio_info_list_;
+        next.push_back(info);
+        fs::rename(filePath, audio_file_path, err);
+        if (err) {
+            LOG_ERRO("Rename {} to {} failed: {}", filePath.string(), audio_file_path, err.message());
+            return util::ErrorEnum::FileMoveFailed;
+        }
+        if (!util::SaveStructToJsonFile(audio_db_file_, next)) {
+            fs::rename(audio_file_path, filePath, err);
+            if (err)
+                LOG_ERRO("Failed to restore audio upload {}: {}", audio_file_path, err.message());
+            return util::ErrorEnum::FileOpenFailed;
+        }
+        audio_info_list_.swap(next);
         LOG_INFO("Add {} Ok Id:{}", file_name, info.id);
         return util::ErrorEnum::Success;
     }
@@ -317,19 +316,7 @@ size_t AudioServiceImpl::AudioFileMaxCount() const {
     return max_audio_count_;
 }
 
-bool AudioServiceImpl::AudioNameExist(const std::string& name) {
-    std::shared_lock<std::shared_mutex> lock(audio_mtx_);
-    return std::any_of(audio_info_list_.begin(), audio_info_list_.end(),
-                       [&name](const auto& audio) { return audio.name == name; });
-}
-
-bool AudioServiceImpl::AudioIdExist(const std::string& id) {
-    std::shared_lock<std::shared_mutex> lock(audio_mtx_);
-    return std::any_of(audio_info_list_.begin(), audio_info_list_.end(),
-                       [&id](const auto& audio) { return audio.id == id; });
-}
-
-cosmo::AlarmAudioInfo AudioServiceImpl::AddDefaultAudio() {
+void AudioServiceImpl::AddDefaultAudio() {
     cosmo::AlarmAudioInfo info;
     LOG_INFO("{}", "Add Default Audio");
     fs::path filePath{default_audio_file_name_};
@@ -341,20 +328,24 @@ cosmo::AlarmAudioInfo AudioServiceImpl::AddDefaultAudio() {
 
     std::string audio_file_path = GetAudioPath(info);
     std::error_code err;
-    fs::copy_file(default_audio_file_name_, audio_file_path, err);
+    const bool copied = fs::copy_file(default_audio_file_name_, audio_file_path, err);
     if (err) {
         LOG_ERRO("Copy default audio failed: {}", err.message());
     }
 
-    std::string json_to_save;
-    {
-        std::lock_guard<std::shared_mutex> lock(audio_mtx_);
-        audio_info_list_.push_back(info);
-        json_to_save = nlohmann::json(audio_info_list_).dump(2);
+    std::lock_guard<std::shared_mutex> lock(audio_mtx_);
+    auto next = audio_info_list_;
+    next.push_back(info);
+    if (!util::SaveStructToJsonFile(audio_db_file_, next)) {
+        LOG_WARN("Failed to persist built-in audio entry to {}", audio_db_file_);
+        if (copied) {
+            fs::remove(audio_file_path, err);
+            if (err)
+                LOG_WARN("Cannot remove unlisted audio file {}: {}", audio_file_path, err.message());
+        }
+        return;
     }
-    SaveJsonToFile(audio_db_file_, json_to_save);
-
-    return info;
+    audio_info_list_.swap(next);
 }
 
 void AudioServiceImpl::GetAudioFileName(const std::string& file_name, cosmo::AlarmAudioInfo& info) {

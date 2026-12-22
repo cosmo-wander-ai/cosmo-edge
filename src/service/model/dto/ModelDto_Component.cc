@@ -75,12 +75,12 @@ void to_json(nlohmann::json& j, const MsgAtomicModel& v) {
     j["labelList"]  = v.labelList;
     if (!v.modelType.empty())
         j["modelType"] = v.modelType;
-    if (!v.behaviorScores.empty())
-        j["behaviorScores"] = v.behaviorScores;
     if (!v.inputSizes.empty()) {
         j["inputSizes"]       = v.inputSizes;
         j["defaultInputSize"] = v.defaultInputSize;
     }
+    if (!v.behaviorScores.empty())
+        j["behaviorScores"] = v.behaviorScores;
 }
 
 void from_json(const nlohmann::json& j, MsgListSend::ResData& v) {

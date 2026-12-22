@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <regex>
+#include <set>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -16,6 +18,8 @@
 
 #include "glog/logging.h"
 #include "util/Exec.h"
+#include "util/LogCleanup.h"
+#include "util/RuntimeIsolation.h"
 
 namespace cosmo::log {
 
@@ -92,51 +96,60 @@ namespace {
         google::FlushLogFiles(google::GLOG_INFO);
     }
 
-    static std::map<std::string, std::vector<fs::path>> GetLogFiles(
-        const fs::path& dir, const std::string& appName, const std::vector<std::string>& severities) {
-        std::map<std::string, std::vector<fs::path>> mapFileNames;
-        std::vector<fs::path> excludePaths;
+    struct LogFile {
+        fs::path path;
+        std::string severity;
+        bool active;
+    };
 
-        if (!fs::exists(dir) || !fs::is_directory(dir)) {
-            return mapFileNames;
-        }
+    static std::vector<LogFile> GetLogFiles(const fs::path& dir, const std::string& app_name) {
+        std::error_code ec;
+        if (!fs::is_directory(fs::symlink_status(dir, ec)))
+            return {};
 
-        for (const auto& entry : fs::directory_iterator(dir)) {
-            if (!entry.is_regular_file() && !entry.is_symlink())
+        // Only manage this application's glog files. Other services share the log directory.
+        static const std::regex suffix(R"((INFO|WARNING|ERROR)(\.[0-9]{8}-[0-9]{6}\.[0-9]+(\.gz)?)?)");
+        const std::string prefix = app_name + ".";
+        std::vector<LogFile> files;
+        std::set<fs::path> active;
+        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            const auto& path = it->path();
+            const auto name  = path.filename().string();
+            if (name.compare(0, prefix.size(), prefix) != 0)
                 continue;
 
-            auto fileName = entry.path().filename().string();
-            if (fileName.find(appName) != 0)
+            const auto tail = name.substr(prefix.size());
+            std::smatch match;
+            if (!std::regex_match(tail, match, suffix))
                 continue;
 
-            for (const auto& severity : severities) {
-                if (fileName == appName + "." + severity) {
-                    // It's a symlink or the active file, resolve it
-                    std::error_code ec;
-                    fs::path target = fs::canonical(entry.path(), ec);
-                    if (!ec)
-                        excludePaths.push_back(target);
-                } else if (fileName.find(severity, appName.length() + 1) == appName.length() + 1) {
-                    mapFileNames[severity].push_back(entry.path());
-                }
+            std::error_code error;
+            const auto status = it->symlink_status(error);
+            if (fs::is_regular_file(status)) {
+                files.push_back({path, match[1].str(), !match[2].matched});
+            } else if (!match[2].matched && fs::is_symlink(status)) {
+                const auto target = fs::canonical(path, error);
+                if (!error)
+                    active.insert(target);
             }
         }
 
-        // Remove active files from list and sort
-        for (auto& pair : mapFileNames) {
-            auto& files = pair.second;
-            files.erase(std::remove_if(files.begin(), files.end(),
-                                       [&](const fs::path& p) {
-                                           return std::find(excludePaths.begin(), excludePaths.end(), p) !=
-                                                  excludePaths.end();
-                                       }),
-                        files.end());
+        if (ec)
+            return {};
 
-            // Sort by filename (which includes timestamp for glog files)
-            std::sort(files.begin(), files.end());
+        // Isolated runs disable glog symlinks. Also cover the gap while glog replaces a link.
+        // Check open files after enumeration so a newly rotated file cannot be mistaken for a closed one.
+        for (fs::directory_iterator it("/proc/self/fd", ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code error;
+            const auto target = fs::read_symlink(it->path(), error);
+            if (!error && target.parent_path() == dir)
+                active.insert(target);
         }
-
-        return mapFileNames;
+        if (ec)
+            return {};
+        for (auto& file : files)
+            file.active = file.active || active.count(file.path) != 0;
+        return files;
     }
 
     static size_t CalculateRemoveCount(const std::vector<fs::path>& vecFiles, bool isHistory) {
@@ -176,7 +189,7 @@ namespace {
             auto historyDir = dir / "log_history";
             std::error_code ec;
             fs::create_directories(historyDir, ec);
-            if (!ec) {
+            if (!ec && fs::is_directory(fs::symlink_status(historyDir, ec))) {
                 ret = cosmo::util::Exec({"mv", fileName + ".gz", historyDir.string() + "/"}, execOut);
                 if (ret != 0) {
                     fprintf(stderr, "move log archive failed (%d): %s\n", ret, execOut.c_str());
@@ -187,31 +200,26 @@ namespace {
         }
     }
 
-    static void CleanSeverityLogDir(const fs::path& dir, const std::string& /*appName*/,
-                                    const std::string& severity, std::vector<fs::path>& vecFiles,
-                                    bool isHistory) {
-        if (vecFiles.empty())
-            return;
+    static bool RemoveLogFile(const fs::path& path) {
+        std::error_code ec;
+        const bool removed = fs::remove(path, ec);
+        if (ec)
+            fprintf(stderr, "remove log %s failed (%s)\n", path.c_str(), ec.message().c_str());
+        return removed;
+    }
 
-        auto remFunc = [](const fs::path& filePath) {
-            std::error_code ec;
-            fs::remove(filePath, ec);
-            if (ec) {
-                fprintf(stderr, "[%s:%d] remove %s: fail (%s)\n", __FUNCTION__, __LINE__, filePath.c_str(),
-                        ec.message().c_str());
-            }
-        };
-
+    static void CleanSeverityLogDir(const fs::path& dir, const std::string& severity,
+                                    const std::vector<fs::path>& vecFiles, bool isHistory) {
         if (severity == google::GetLogSeverityName(google::GLOG_WARNING) ||
             severity == google::GetLogSeverityName(google::GLOG_ERROR)) {
             // Always remove WARNING / ERROR logs (not worth archiving).
             for (const auto& file : vecFiles)
-                remFunc(file);
+                RemoveLogFile(file);
         } else {
             size_t removeCount = CalculateRemoveCount(vecFiles, isHistory);
 
             for (size_t i = 0; i < removeCount; ++i)
-                remFunc(vecFiles[i]);
+                RemoveLogFile(vecFiles[i]);
 
             // Compress and archive log files in the main dir.
             if (!isHistory) {
@@ -222,11 +230,52 @@ namespace {
         }
     }
 
-    static void CleanLogDir(const fs::path& dir, const std::string& appName,
-                            const std::vector<std::string>& severities, bool isHistory) {
-        auto mapFiles = GetLogFiles(dir, appName, severities);
-        for (auto& pair : mapFiles) {
-            CleanSeverityLogDir(dir, appName, pair.first, pair.second, isHistory);
+    static void CleanLogDir(const fs::path& dir, const std::vector<LogFile>& logs, bool is_history) {
+        std::map<std::string, std::vector<fs::path>> rotated;
+        for (const auto& file : logs) {
+            if (!file.active)
+                rotated[file.severity].push_back(file.path);
+        }
+        for (auto& [severity, files] : rotated) {
+            std::sort(files.begin(), files.end());
+            CleanSeverityLogDir(dir, severity, files, is_history);
+        }
+    }
+
+    static void EnforceLogQuota(const std::vector<LogFile>& logs, const std::vector<LogFile>& history,
+                                uint64_t max_bytes) {
+        struct Candidate {
+            fs::path path;
+            fs::file_time_type modified;
+            uintmax_t bytes;
+        };
+        std::vector<Candidate> candidates;
+        uintmax_t total = 0;
+        for (const auto* group : {&logs, &history}) {
+            for (const auto& file : *group) {
+                std::error_code ec;
+                const auto bytes = fs::file_size(file.path, ec);
+                if (ec)
+                    continue;
+                total += bytes;
+                if (file.active)
+                    continue;
+                const auto modified = fs::last_write_time(file.path, ec);
+                if (!ec)
+                    candidates.push_back({file.path, modified, bytes});
+            }
+        }
+        if (total <= max_bytes)
+            return;
+
+        std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+            return a.modified != b.modified ? a.modified < b.modified : a.path < b.path;
+        });
+        for (const auto& file : candidates) {
+            if (RemoveLogFile(file.path))
+                total -= file.bytes;
+            if (total <= max_bytes)
+                break;
         }
     }
 
@@ -237,11 +286,20 @@ namespace {
                 .c_str());
     }
 
-    void LogInitImpl(const char* szAppName, const char* logDir, bool handleFailure) {
+    void LogInitImpl(const char* szAppName, const char* logDir, bool handleFailure,
+                     uint64_t max_total_bytes) {
         std::call_once(g_initOnce, [&] {
-            auto appName = fs::path(szAppName).filename();
+            static const auto appName = fs::path(szAppName).filename();
             create_directories(fs::path(logDir));
             google::InitGoogleLogging(appName.c_str());
+            if (cosmo::runtime::IsIsolatedRuntime()) {
+                // Keep the private data tree restartable under the no-alias
+                // admission rule; rotated log files remain ordinary files.
+                for (const auto severity :
+                     {google::GLOG_INFO, google::GLOG_WARNING, google::GLOG_ERROR, google::GLOG_FATAL}) {
+                    google::SetLogSymlink(severity, "");
+                }
+            }
             FLAGS_log_dir      = logDir;
             FLAGS_max_log_size = 10;
 
@@ -256,14 +314,10 @@ namespace {
                 google::InstallFailureWriter(&logFailureWriter);
             }
 
-            std::vector<std::string> vecSeverity{google::GetLogSeverityName(google::GLOG_INFO),
-                                                 google::GetLogSeverityName(google::GLOG_WARNING),
-                                                 google::GetLogSeverityName(google::GLOG_ERROR)};
-
             // Capture logDir by value so the cleanup thread never reads FLAGS_log_dir.
-            auto logDirPath = fs::path(logDir);
+            const auto logDirPath = fs::canonical(logDir);
             g_stopRequested.store(false, std::memory_order_relaxed);
-            g_thrCleanLog = std::thread([appName, vecSeverity, logDirPath]() {
+            g_thrCleanLog = std::thread([logDirPath, max_total_bytes]() {
                 int times = 0;
                 while (true) {
                     std::unique_lock lock(g_mtxStop);
@@ -276,8 +330,7 @@ namespace {
                     // Periodic log cleanup.
                     if (g_bAutoClean.load(std::memory_order_relaxed) &&
                         times % g_nSecCleanLogFile.load(std::memory_order_relaxed) == 0) {
-                        CleanLogDir(logDirPath, appName, vecSeverity, false);
-                        CleanLogDir(logDirPath / "log_history", appName, vecSeverity, true);
+                        detail::CleanLogFiles(logDirPath, appName, max_total_bytes);
                     }
                     // Periodic log flush.
                     if (times % g_nSecFlushLogFile.load(std::memory_order_relaxed) == 0) {
@@ -297,8 +350,18 @@ size_t LogFormatArg(const char* file, const char* function, int line, int module
                : 0;
 }
 
-void LogInit(const char* szAppName, const char* szLogDir, const char* /* title */) {
-    LogInitImpl(szAppName, szLogDir, true);
+void detail::CleanLogFiles(const fs::path& dir, const std::string& app_name, uint64_t max_total_bytes) {
+    CleanLogDir(dir, GetLogFiles(dir, app_name), false);
+    const auto history_dir = dir / "log_history";
+    const auto history     = GetLogFiles(history_dir, app_name);
+    CleanLogDir(history_dir, history, true);
+    // Measure after rotation so only the compressed size of archived files counts.
+    if (max_total_bytes != 0)
+        EnforceLogQuota(GetLogFiles(dir, app_name), history, max_total_bytes);
+}
+
+void LogInit(const char* szAppName, const char* szLogDir, const char* /* title */, uint64_t max_total_bytes) {
+    LogInitImpl(szAppName, szLogDir, true, max_total_bytes);
 }
 
 void LogShutDown() {

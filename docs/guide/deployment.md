@@ -28,9 +28,10 @@ next:
 | Sophon BM1688 | `build_output/public-runtime/bm1688/` | `/data/cwaiuserdata` | 本页 SSH 安装或设备 Web 升级 |
 | Sophon CV186X | `build_output/public-runtime/cv186x/` | `/data/cwaiuserdata` | 本页 SSH 安装或设备 Web 升级 |
 | Rockchip RK3576 | `build_output/rk3576/` | `/userdata/cwaiuserdata` | 本页 SSH 安装 |
+| Rockchip RK3588 | `build_output/rk3588/` | `/userdata/cwaiuserdata` | [从源码取包](./build.md#rk3588)后按本页 [SSH 安装](#ssh-安装路径) |
 | Rockchip RV1126B | `build_output/rv1126b/` | `/userdata/cwaiuserdata` | 本页 SSH 安装 |
 
-Protected 仅支持 BM1688、CV186X 和 RK3576，取包目录均为
+BM1688、CV186X、RK3576 和 RK3588 支持 Protected，取包目录均为
 `build_output/production-release/<chip>/`；SDK、模型和授权前提见
 [高级构建选项](./build.md#高级构建选项)。应用安装目录默认为
 `/appfs/cosmo_wander/cwai_data`。按芯片和配置取包，不以文件名相似判断兼容性。
@@ -365,6 +366,7 @@ ssh "$device"
 ```
 
 设备恢复后重新连接，核对版本和服务，并完成[安装和升级后验收](#安装和升级后验收)。
+在 RK3588 上，先运行 `systemctl is-active cosmo.service` 确认返回 `active`，再用一个匹配该芯片和 Open / Protected 配置的检测模型运行视频任务，确认预览中出现预期的检测框。
 安装器成功返回只代表文件事务完成；服务或业务验收失败时，按本页恢复步骤处理。
 
 ## systemd 服务
@@ -389,12 +391,9 @@ ExecStart=/appfs/cosmo_wander/cwai_data/scripts/inte_run_start.sh
 
 ## 接口文档静态链接
 
-打包接口文件：
+接口文档从前端源码打包。x86 镜像和旧版迁移安装会把 Web 入口链接到兼容安装路径。
 
-- `data/Interface/ai-box-interface_v1.0.html`
-- `data/Interface/mqtt_v1.0.html`
-
-运行时会链接到：
-
-- `web/staticfile/httpInterface.html`
-- `web/staticfile/mqttInterface.html`
+| 源码 | 兼容安装路径 | Web 入口 |
+| --- | --- | --- |
+| `src/web/public/staticfile/httpInterface.html` | `files/Interface/ai-box-interface_v1.0.html` | `/staticfile/httpInterface.html` |
+| `src/web/public/staticfile/mqttInterface.html` | `files/Interface/mqtt_v1.0.html` | `/staticfile/mqttInterface.html` |

@@ -36,8 +36,8 @@ public:
     // ── Person CRUD ──
 
     virtual bool AddPerson(const std::string& personId, const std::string& personLibId,
-                           const std::string& personName, const std::vector<float>& feature) = 0;
-    virtual bool RemovePerson(const std::string& personId)                                   = 0;
+                           const std::string& personName, const std::vector<float>& feature)  = 0;
+    virtual bool RemovePerson(const std::string& personId, const std::string& libraryId = {}) = 0;
 
     // ── Queries ──
 

@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 PROFILE = 'resources.private.json'
 MANIFEST = 'manifest.json'
-POINTER = 'output/agent-runs/cosmoedge-test-kit/resource-root.local.json'
+POINTER = 'resource-root.local.json'
 
 
 def native_path(path):
@@ -53,10 +53,26 @@ def within(root, relative):
     return result
 
 
+def runs_root(repo):
+    configured = os.environ.get('COSMO_AGENT_RUNS_ROOT')
+    if configured is None:
+        return (Path(repo) / 'output' / 'agent-runs').resolve()
+    root = Path(configured).expanduser()
+    if not root.is_absolute():
+        raise ValueError('COSMO_AGENT_RUNS_ROOT must be an absolute directory')
+    return root.resolve()
+
+
+def _settings_path(repo, filename):
+    return within(runs_root(repo), f'cosmoedge-test-kit/{filename}')
+
+
 def configured_root(repo):
     value = os.environ.get('COSMO_JOURNEY_RESOURCE_ROOT')
-    if not value and (Path(repo) / POINTER).is_file():
-        value = read(Path(repo) / POINTER)['root']
+    if not value:
+        pointer = _settings_path(repo, POINTER)
+        if pointer.is_file():
+            value = read(pointer)['root']
     return Path(value).expanduser().resolve() if value else None
 
 
@@ -69,13 +85,13 @@ def configure(repo, root):
     if manifest.get('kitId') != profile['kitId']:
         raise ValueError('Resource manifest belongs to a different kit')
     resolve_profile(profile, root)
-    save(Path(repo) / POINTER, {'schemaVersion': 1, 'root': str(root), 'kitId': profile['kitId']})
+    save(_settings_path(repo, POINTER), {'schemaVersion': 1, 'root': str(root), 'kitId': profile['kitId']})
     return {'configured': True, 'root': str(root), 'kitId': profile['kitId']}
 
 
 def default_profile(repo):
     root = configured_root(repo)
-    return root / PROFILE if root else Path(repo) / 'output/agent-runs/cosmoedge-test-kit' / PROFILE
+    return root / PROFILE if root else _settings_path(repo, PROFILE)
 
 
 def resolve_profile(profile, root=None):

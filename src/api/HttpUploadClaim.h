@@ -18,4 +18,9 @@ namespace cosmo::detail {
 util::ErrorEnum ClaimHttpUpload(const RequestDispatchContext& context, const std::string& candidate_path,
                                 service::UploadPurpose purpose, service::StagedFileLease& lease);
 
+/// Prefer an explicit upload ID and revalidate the claimed file before use.
+util::ErrorEnum ClaimHttpUpload(const RequestDispatchContext& context, const std::string& upload_id,
+                                const std::string& candidate_path, service::UploadPurpose purpose,
+                                service::StagedFileLease& lease);
+
 }  // namespace cosmo::detail

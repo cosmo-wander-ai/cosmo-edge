@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <future>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -16,6 +18,7 @@
 #include "mock/MockAppInfoService.h"
 #include "mock/MockConfigReadService.h"
 #include "mock/MockDeviceInfoService.h"
+#include "mock/MockPersonRecogDaoService.h"
 #include "mock/MockScheduleService.h"
 #include "mock/MockTaskService.h"
 #include "service/camera/impl/CameraServiceImpl.h"
@@ -60,6 +63,7 @@ struct CameraTaskMngDependencies {
         expectations.push_back(
             NAMED_ALLOW_CALL(taskSvc, GetTaskStatus(_, _)).RETURN(std::vector<cosmo::TaskStatus>{}));
         expectations.push_back(NAMED_ALLOW_CALL(scheduleSvc, GetDefaultId()).RETURN("default_sched"));
+        expectations.push_back(NAMED_ALLOW_CALL(scheduleSvc, InRunTime(_)).RETURN(true));
         expectations.push_back(NAMED_ALLOW_CALL(configReadSvc, GetResourceLimit()).RETURN(false));
     }
 };
@@ -193,6 +197,83 @@ TEST_CASE("Camera queries expose initialization failure and clear it after recov
           static_cast<int>(CameraTaskStatus::kStop));
 }
 
+TEST_CASE("Library references follow effective parameters of enabled and disabled tasks",
+          "[CameraServiceImpl][library-delete]") {
+    const std::string camera = "test_library_refs";
+    std::filesystem::remove_all(CameraConfigRoot() / camera);
+    const std::string selector = "param.workClothesSet";
+    TestFixture fx(camera, "rtsp://test", MakeMetadataJson({MakeMetadataParam(selector, "", true, 0)}));
+    cosmo::test::MockPersonRecogDaoService libraries;
+    cosmo::test::ScopedServiceOverride<IPersonRecogDaoService> registered{libraries};
+    ALLOW_CALL(libraries, GetAllPersonLibs()).RETURN(std::vector<std::string>{"a", "ab", "b"});
+    ALLOW_CALL(fx.mocks.scheduleSvc, Exist2("sched1", _)).LR_SIDE_EFFECT(_2 = "Schedule 1").RETURN(true);
+
+    MsgTaskConfig config;
+    config.params = {MakeParam(selector, "ab, b")};
+    REQUIRE(fx.svc.PrepareTask(camera, "test_alg", config, "sched1") == util::ErrorEnum::Success);
+    CHECK(fx.svc.LibraryInUse(selector, "ab"));
+    CHECK(fx.svc.LibraryInUse(selector, "b"));
+    CHECK_FALSE(fx.svc.LibraryInUse(selector, "a"));
+    CHECK_FALSE(fx.svc.LibraryInUse("param.commoditySet", "ab"));
+    config.params = {MakeParam(selector, "removed")};
+    CHECK(fx.svc.ModifyTaskParam(camera, "test_alg", config) == util::ErrorEnum::NoSuchId);
+    CHECK(fx.svc.SaveOrUpdateTask(camera, "test_alg", config, "sched1") == util::ErrorEnum::NoSuchId);
+    CHECK(fx.svc.LibraryInUse(selector, "ab"));
+
+    config.params = {MakeParam(selector, "a")};
+    REQUIRE(fx.svc.SaveOrUpdateTask(camera, "test_alg", config, "sched1") == util::ErrorEnum::Success);
+    DrainSwitchThreads(fx.svc);
+    CHECK(fx.svc.LibraryInUse(selector, "a"));
+    CHECK_FALSE(fx.svc.LibraryInUse(selector, "ab"));
+    REQUIRE(fx.svc.DeleteTask(camera, "test_alg") == util::ErrorEnum::Success);
+    CHECK_FALSE(fx.svc.LibraryInUse(selector, "a"));
+}
+
+TEST_CASE("Binding workwear or item libraries preserves task areas across reload",
+          "[CameraServiceImpl][library-binding]") {
+    const std::string type = GENERATE("workClothesSet", "commoditySet");
+    CAPTURE(type);
+    const std::string selector = "param." + type;
+    const std::string camera   = "test_library_binding";
+    std::filesystem::remove_all(CameraConfigRoot() / camera);
+    TestFixture fx(camera, "rtsp://test",
+                   MakeMetadataJson({MakeMetadataParam(selector, "", true, 0, type),
+                                     MakeMetadataParam("param.threshold", "5", true, 0)}));
+    ALLOW_CALL(fx.mocks.scheduleSvc, Exist2("sched1", _)).LR_SIDE_EFFECT(_2 = "Schedule 1").RETURN(true);
+    ALLOW_CALL(fx.mocks.algSvc, GetAlgorithmName("test_alg")).RETURN("Test Algorithm");
+
+    MsgTaskArea zone;
+    zone.areaId = "1";
+    zone.name   = "entrance";
+    zone.points = {{0.1, 0.1}, {0.9, 0.1}, {0.9, 0.9}};
+    MsgTaskArea shield;
+    shield.areaId = "2";
+    shield.name   = "window";
+    shield.points = {{0.6, 0.2}, {0.8, 0.2}, {0.8, 0.4}};
+    MsgTaskConfig config;
+    config.params        = {MakeParam("param.threshold", "8")};
+    config.areas         = {zone};
+    config.shieldedAreas = {shield};
+    REQUIRE(fx.svc.PrepareTask(camera, "test_alg", config, "sched1") == util::ErrorEnum::Success);
+
+    const auto check_binding = [&] {
+        MsgTaskConfig saved;
+        REQUIRE(fx.svc.QueryTaskParam(camera, "test_alg", saved.params) == util::ErrorEnum::Success);
+        CHECK(FindParamValue(saved, selector) == "a,b");
+        CHECK(FindParamValue(saved, "param.threshold") == "8");
+        REQUIRE(fx.svc.QueryTaskArea(camera, "test_alg", saved.areas, saved.shieldedAreas) ==
+                util::ErrorEnum::Success);
+        CHECK(nlohmann::json(saved.areas) == nlohmann::json(config.areas));
+        CHECK(nlohmann::json(saved.shieldedAreas) == nlohmann::json(config.shieldedAreas));
+    };
+
+    REQUIRE(fx.svc.BindTaskLibPara(camera, "test_alg", {"a", "b"}, selector) == util::ErrorEnum::Success);
+    check_binding();
+    REQUIRE(fx.svc.BindTaskLibPara(camera, "test_alg", {"a", "b"}, selector) == util::ErrorEnum::Success);
+    fx.svc.NotifyAlgorithmsChanged({"test_alg"}, true);
+    check_binding();
+}
+
 TEST_CASE("CameraServiceImpl basic task operations", "[CameraServiceImpl]") {
     std::filesystem::remove_all(CameraConfigRoot() / "test_camera_01");
     TestFixture fx("test_camera_01", "rtsp://test");
@@ -217,6 +298,41 @@ TEST_CASE("CameraServiceImpl basic task operations", "[CameraServiceImpl]") {
         auto ret = fx.svc.DeleteTask(fx.cameraId, "non_existent");
         REQUIRE(ret == util::ErrorEnum::TaskNotExist);
     }
+}
+
+TEST_CASE("Flushing a camera waits for an ongoing URL update", "[CameraService][concurrency]") {
+    using namespace std::chrono_literals;
+    TestFixture fx("test_camera_flush", "rtsp://127.0.0.1:1/old");
+    MsgCameraInfo config;
+    config.videoChannelId = fx.cameraId;
+    config.channelName    = "updated";
+    config.url            = "rtsp://127.0.0.1:1/new";
+
+    std::promise<void> updating, release, flushing;
+    auto released = release.get_future();
+    REQUIRE_CALL(fx.mocks.taskSvc, TaskChannelSetUrl(fx.cameraId, config.url))
+        .LR_SIDE_EFFECT(updating.set_value())
+        .LR_SIDE_EFFECT(released.wait_for(5s));
+    auto update = std::async(std::launch::async, [&] { return fx.svc.Update(config); });
+    REQUIRE(updating.get_future().wait_for(3s) == std::future_status::ready);
+    auto flush         = std::async(std::launch::async, [&] {
+        flushing.set_value();
+        return fx.svc.FlushConfiguration();
+    });
+    const auto started = flushing.get_future().wait_for(3s);
+    const auto pending = flush.wait_for(50ms);
+    release.set_value();
+    REQUIRE(update.get() == util::ErrorEnum::Success);
+    REQUIRE(flush.get());
+    CHECK(started == std::future_status::ready);
+    CHECK(pending == std::future_status::timeout);
+
+    std::ifstream input(CameraConfigRoot() / "cameraList.json");
+    const auto saved = nlohmann::json::parse(input);
+    REQUIRE(saved.size() == 1);
+    CHECK(saved[0].at("videoChannelId") == fx.cameraId);
+    CHECK(saved[0].at("channelName") == config.channelName);
+    CHECK(saved[0].at("url") == config.url);
 }
 
 TEST_CASE("CameraServiceImpl supports more than five tasks per channel", "[CameraServiceImpl]") {
@@ -492,6 +608,40 @@ TEST_CASE("CameraServiceImpl SaveOrUpdateTask commits configuration atomically",
         CHECK(fx.svc.QueryTaskParam(fx.cameraId, "test_alg", saved_params) == util::ErrorEnum::TaskNotExist);
     }
 
+    SECTION("a save immediately after switch-on preserves both task snapshots") {
+        REQUIRE(fx.svc.PrepareTask(fx.cameraId, "test_alg", params, "sched1") == util::ErrorEnum::Success);
+        std::vector<MsgTaskConfig> applied;
+        const auto task_id = fx.cameraId + "_test_alg";
+        ALLOW_CALL(fx.mocks.taskSvc, SetTaskParam(fx.cameraId, task_id, _))
+            .LR_SIDE_EFFECT(applied.push_back(_3))
+            .RETURN(true);
+        REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+        params.params[0].value = "20";
+        params.areas[0].name   = "zone-2";
+        REQUIRE(fx.svc.SaveOrUpdateTask(fx.cameraId, "test_alg", params, "sched1") ==
+                util::ErrorEnum::Success);
+        REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", false) == util::ErrorEnum::Success);
+        DrainSwitchThreads(fx.svc);
+        REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+        DrainSwitchThreads(fx.svc);
+
+        REQUIRE(applied.size() == 2);
+        REQUIRE(applied[0].areas.size() == 1);
+        REQUIRE(applied[1].areas.size() == 1);
+        CHECK(FindParamValue(applied[0], "param.threshold") == "10");
+        CHECK(applied[0].areas[0].name == "zone-1");
+        CHECK(FindParamValue(applied[1], "param.threshold") == "20");
+        CHECK(applied[1].areas[0].name == "zone-2");
+        const auto directory = CameraConfigRoot() / fx.cameraId / "test_alg";
+        CameraTaskUnitParam disk_params;
+        CameraTaskUnitArea disk_areas;
+        REQUIRE(util::LoadStructFromJsonFile((directory / "param.json").string(), disk_params));
+        REQUIRE(util::LoadStructFromJsonFile((directory / "area.json").string(), disk_areas));
+        CHECK(FindParamValue(disk_params.params, "param.threshold") == "20");
+        REQUIRE(disk_areas.areas.size() == 1);
+        CHECK(disk_areas.areas[0].name == "zone-2");
+    }
+
     SECTION("validation failure preserves an existing task") {
         REQUIRE(fx.svc.SaveOrUpdateTask(fx.cameraId, "test_alg", params, "sched1") ==
                 util::ErrorEnum::Success);
@@ -752,18 +902,76 @@ TEST_CASE("CameraServiceImpl preparation refuses to mutate an enabled task",
     REQUIRE(fx.svc.GetTasks(fx.cameraId)[0].enable);
 }
 
-TEST_CASE("CameraServiceImpl managed activation waits outside the schedule window",
-          "[CameraServiceImpl][management]") {
+TEST_CASE("CameraServiceImpl activation waits outside the schedule window",
+          "[CameraServiceImpl][management][schedule]") {
     std::filesystem::remove_all(CameraConfigRoot() / "test_camera_managed_schedule");
     TestFixture fx("test_camera_managed_schedule", "rtsp://127.0.0.1:1/test");
     ALLOW_CALL(fx.mocks.scheduleSvc, Exist2("sched1", _)).LR_SIDE_EFFECT(_2 = "Schedule 1").RETURN(true);
-    ALLOW_CALL(fx.mocks.scheduleSvc, InRunTime("sched1")).RETURN(false);
-    FORBID_CALL(fx.mocks.taskSvc, TaskStart(_, _));
+    std::atomic<int> starts{0};
+    ALLOW_CALL(fx.mocks.taskSvc, TaskStart(_, _)).LR_SIDE_EFFECT(++starts).RETURN(true);
     MsgTaskConfig params;
-    REQUIRE(fx.svc.PrepareTask(fx.cameraId, "test_alg", params, "sched1") == util::ErrorEnum::Success);
-    REQUIRE(fx.svc.SwitchManagedTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+    std::atomic<bool> open{false};
+    ALLOW_CALL(fx.mocks.scheduleSvc, InRunTime("sched1")).LR_RETURN(open.load());
+    SECTION("managed switch") {
+        REQUIRE(fx.svc.PrepareTask(fx.cameraId, "test_alg", params, "sched1") == util::ErrorEnum::Success);
+        REQUIRE(fx.svc.SwitchManagedTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+    }
+    SECTION("manual switch") {
+        REQUIRE(fx.svc.PrepareTask(fx.cameraId, "test_alg", params, "sched1") == util::ErrorEnum::Success);
+        REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+    }
+    SECTION("save followed by redundant enable") {
+        REQUIRE(fx.svc.SaveOrUpdateTask(fx.cameraId, "test_alg", params, "sched1") ==
+                util::ErrorEnum::Success);
+        REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+    }
+    SECTION("window closes while applying startup parameters") {
+        REQUIRE(fx.svc.PrepareTask(fx.cameraId, "test_alg", params, "sched1") == util::ErrorEnum::Success);
+        open = true;
+        ALLOW_CALL(fx.mocks.taskSvc, SetTaskParam(fx.cameraId, _, _))
+            .LR_SIDE_EFFECT(open = false)
+            .RETURN(true);
+        REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+        DrainSwitchThreads(fx.svc);
+    }
+    DrainSwitchThreads(fx.svc);
+    REQUIRE(starts.load() == 0);
     auto tasks = fx.svc.GetTasks(fx.cameraId);
     REQUIRE(tasks.size() == 1);
     REQUIRE(tasks[0].enable);
     REQUIRE(tasks[0].runtimeState == "scheduled");
+    REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", false) == util::ErrorEnum::Success);
+    DrainSwitchThreads(fx.svc);
+    REQUIRE(fx.svc.GetTasks(fx.cameraId).at(0).runtimeState == "stopped");
+    open = true;
+    REQUIRE(fx.svc.SwitchTask(fx.cameraId, "test_alg", true) == util::ErrorEnum::Success);
+    DrainSwitchThreads(fx.svc);
+    REQUIRE(starts.load() == 1);
+    REQUIRE(fx.svc.GetTasks(fx.cameraId).at(0).runtimeState == "running");
+}
+
+TEST_CASE("CameraServiceImpl pauses a running task rebound to a closed window",
+          "[CameraServiceImpl][schedule]") {
+    const std::string id = "test_camera_rebind_schedule";
+    std::filesystem::remove_all(CameraConfigRoot() / id);
+    TestFixture fx(id, "rtsp://127.0.0.1:1/test");
+    ALLOW_CALL(fx.mocks.scheduleSvc, Exist2(_, _)).RETURN(true);
+    ALLOW_CALL(fx.mocks.scheduleSvc, InRunTime("closed")).RETURN(false);
+    MsgTaskConfig params;
+    REQUIRE(fx.svc.SaveOrUpdateTask(id, "test_alg", params, "open") == util::ErrorEnum::Success);
+    DrainSwitchThreads(fx.svc);
+    REQUIRE(fx.svc.GetTasks(id).at(0).runtimeState == "running");
+    const auto task_id = id + "_test_alg";
+    bool running       = true;
+    ALLOW_CALL(fx.mocks.taskSvc, TaskIsStart(task_id)).LR_RETURN(running);
+    REQUIRE_CALL(fx.mocks.taskSvc, TaskStop(task_id)).LR_SIDE_EFFECT(running = false).RETURN(true);
+    FORBID_CALL(fx.mocks.taskSvc, TaskStart(_, _));
+    SECTION("save") {
+        REQUIRE(fx.svc.SaveOrUpdateTask(id, "test_alg", params, "closed") == util::ErrorEnum::Success);
+    }
+    SECTION("change strategy") {
+        REQUIRE(fx.svc.ModifyTaskStrategy(id, "test_alg", "closed") == util::ErrorEnum::Success);
+    }
+    REQUIRE_FALSE(running);
+    REQUIRE(fx.svc.GetTasks(id).at(0).runtimeState == "scheduled");
 }

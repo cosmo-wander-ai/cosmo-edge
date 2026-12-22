@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <shared_mutex>
 #include <string>
 #include <vector>
@@ -9,9 +10,12 @@
 
 namespace cosmo::service {
 
+class LocalAudioPlayer;
+
 class AudioServiceImpl : public IAudioService {
 public:
     AudioServiceImpl();
+    explicit AudioServiceImpl(std::unique_ptr<LocalAudioPlayer> local_audio_player);
     ~AudioServiceImpl() override;
 
     // ── Audio file management ──
@@ -26,6 +30,11 @@ public:
     size_t AudioFileCount() const override;
     size_t AudioFileMaxCount() const override;
 
+    cosmo::LocalAudioOutState QueryLocalAudioOut() override;
+    bool SetLocalAudioOut(bool enabled, const std::string& file_id, std::string& reason) override;
+    void QueueLocalAlarm() override;
+    void StopLocalAudioOut() override;
+
     // ── Audio column device management ──
     bool AddAudioDevice(const std::string& devName, const std::string& ip, const std::string& ethName,
                         std::string& id) override;
@@ -39,10 +48,10 @@ public:
 
 private:
     bool LoadAudio();
-    bool AudioNameExist(const std::string& name);
-    bool AudioIdExist(const std::string& id);
+    void LoadLocalAudioOut();
+    bool ResolveLocalAudioSource(const std::string& file_id, std::string& source, std::string& reason) const;
 
-    cosmo::AlarmAudioInfo AddDefaultAudio();
+    void AddDefaultAudio();
 
     std::string GetAudioPath(const cosmo::AlarmAudioInfo& info);
     std::string GetAudioFileType(const std::string& fileName);
@@ -53,16 +62,10 @@ private:
                                                    size_t index, size_t indexMax, int& totalSize);
     bool AudioFileInList(const std::string& fileName, const std::vector<std::string>& keepFileTypes);
 
-    /// Write pre-serialized JSON to a file (called outside lock scope).
-    static void SaveJsonToFile(const std::string& path, const std::string& json_str);
-
     bool LoadAudioDevice();
     std::vector<cosmo::AudioDeviceInfo> FilterAudioDevice(const std::string& devName, size_t index,
                                                           size_t indexMax, int& totalSize);
 
-    bool DeviceIpExist(const std::string& ip);
-    bool DeviceNameExist(const std::string& name);
-    bool DeviceIdExist(const std::string& id);
     bool GetAudioDevice(const std::string& id, cosmo::AudioDeviceInfo& info);
 
     bool HttpSubmit(const std::string& url, const std::string& data);
@@ -77,7 +80,12 @@ private:
     std::string default_audio_name_  = "默认";        // Default audio (business label)
     std::string default_audio_id_    = "1234567890";  // Default audio ID
     std::string default_audio_file_name_;             // Packaged default audio file
-    std::string default_audio_web_file_ = "/audioMng/beep.ogg";
+
+    // Settings and file selection share the audio library lock. Enqueue only touches the player.
+    std::unique_ptr<LocalAudioPlayer> local_audio_player_;
+    bool local_audio_enabled_{false};
+    std::string local_audio_file_id_{default_audio_id_};
+    std::string local_audio_error_;
 
     // :: AudioDevice state
     mutable std::shared_mutex device_mtx_;

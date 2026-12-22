@@ -135,6 +135,7 @@ public:
     void NotifyAlgorithmsDeleted(const std::vector<std::string>& algorithmIds) override;
     bool IsAlgorithmInUse(const std::string& algorithmId) const override;
 
+    bool LibraryInUse(std::string_view paramKey, const std::string& id) override;
     bool ScheduleInUse(const std::string& scheduleId) override;
     util::ErrorEnum AcquirePreviewChannel(const std::string& cameraId) override;
     void ReleasePreviewChannel(const std::string& cameraId) override;
@@ -166,16 +167,12 @@ public:
     void InitCameraEntities() override;
     util::ErrorEnum SwitchManagedTask(const std::string& cameraId, const std::string& algorithmId,
                                       bool enabled) override;
-    bool FlushConfiguration() override {
-        return SaveConfig();
-    }
+    bool FlushConfiguration() override;
 
 private:
     // ---- Config persistence ----
     void LoadConfig();
     bool SaveConfig();
-    util::ErrorEnum SetTaskEnabled(const std::string& cameraId, const std::string& algorithmId, bool enable,
-                                   bool respectSchedule);
 
     // ---- Camera lookup ----
     std::string GetVideoFileName(const std::string& id, const std::string& url);
@@ -209,6 +206,7 @@ private:
                              bool preserve_enable_state = false);
     util::ErrorEnum MakeCameraTask(const CameraEntityPtr& camera, CameraTaskPtr task);
     util::ErrorEnum CheckTaskStartResource() const;
+    bool PauseOutsideSchedule(const CameraEntityPtr& camera, const CameraTaskPtr& task);
     void PrepareCameraTaskOverview(const CameraEntityPtr& camera, CameraTaskPtr task);
     void SwitchCameraTask(const CameraEntityPtr& camera, CameraTaskPtr task);
     void SwitchCameraTaskAsync(CameraEntityPtr camera, CameraTaskPtr task);

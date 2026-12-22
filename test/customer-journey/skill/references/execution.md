@@ -2,7 +2,7 @@
 
 ## 可迁移资源包优先
 
-先检查环境变量 `COSMO_JOURNEY_RESOURCE_ROOT`，其次读取 ignored 的 `output/agent-runs/cosmoedge-test-kit/resource-root.local.json`。存在根目录配置时，使用该目录下的 `resources.private.json`，不要退回旧的绝对路径配置。新机器只需在仓库根执行 `python <资源包根目录>/kit.py configure`；包内工具可兼容尚未包含资源根目录功能的仓库版本。
+私有运行根由 `COSMO_AGENT_RUNS_ROOT` 指定，值须为绝对路径。未设置时使用 Git 已忽略的 `output/agent-runs/`。先检查 `COSMO_JOURNEY_RESOURCE_ROOT`，其次读取运行根下的 `cosmoedge-test-kit/resource-root.local.json`。选定资源包后，使用包内的 `resources.private.json`。新机器在仓库根执行 `python tools/customer_journey.py configure-resources --root <资源包根目录>`，即可在当前运行根保存指针。
 
 开始或换机续测前执行 `python <资源包根目录>/kit.py check --network`；首次迁移加 `--full` 做 SHA-256 校验。读取 `checks/latest.json`，按资源编号把缺口绑定到依赖用例，端口可达不代表登录或业务验收。`kit.py` 的 `init/preflight/next/record/report` 参数与下列工具一致。包内 `runtime/` 是工具快照，不是另一份用例库；正式用例仍读取当前仓库 XLSX。
 
@@ -10,7 +10,7 @@
 
 ## 常规命令
 
-以下命令在仓库根执行。`<run>` 必须在 `output/agent-runs/`，例如按时间创建的新目录；不要复用历史run执行另一台设备。私有配置采用 `test/customer-journey/resources.example.json` 的结构，一次配置以后由技能复用。当前用户的既有设备、账号、国标原始字段和素材路径已填入默认私有配置。
+以下命令在仓库根执行。`<run>` 使用当前私有运行根下的独立子目录，每台设备使用本轮专属的运行目录。私有配置采用 `test/customer-journey/resources.example.json` 的结构，一次配置以后由技能复用。
 
 ```text
 python tools/customer_journey.py validate

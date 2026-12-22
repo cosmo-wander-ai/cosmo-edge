@@ -23,6 +23,9 @@ Transcode::Transcode(Transcode&& other) : conv_value_(other.conv_value_) {
 
 Transcode& Transcode::operator=(Transcode&& other) {
     if (this != &other) {
+        if (conv_value_ != reinterpret_cast<iconv_t>(-1)) {
+            iconv_close(conv_value_);
+        }
         conv_value_       = other.conv_value_;
         other.conv_value_ = reinterpret_cast<iconv_t>(-1);
     }

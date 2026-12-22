@@ -256,6 +256,28 @@
           </div>
         </el-form-item>
 
+        <el-form-item
+          v-if="isVideoCategoryFilter && item.type === 'labelFilterList' && showFormItem(item) && (availableBehaviorFilters.length || selectedBehaviorFilters.length)"
+          :label="t('glossary.behaviorAttributes')"
+          label-width="90px"
+        >
+          <el-select
+            v-model="selectedBehaviorFilters"
+            class="form-content"
+            size="small"
+            multiple
+            clearable
+            :placeholder="t('validate.pleaseSelect', { name: '' })"
+          >
+            <el-option
+              v-for="behavior in availableBehaviorFilters"
+              :key="behavior.class_name"
+              :label="`${behavior.nameCN}（${behavior.class_name}）`"
+              :value="behavior.class_name"
+            />
+          </el-select>
+        </el-form-item>
+
         <!-- modelSelect 定制化组件  -->
         <div class="select-table-body" v-if="item.type.includes('modelSelect') && !['modelSelect_dino','modelSelect_ocr','modelSelect_sam2','modelSelect_qwen3vl','modelSelect_qwen3_5'].includes(item.type)">
           <div class="select-table-title">{{ t('glossary.selectLabel') }}</div>
@@ -329,13 +351,14 @@ import {
   getAreaRuleOptionLabel,
   getAreaRulePurpose,
   inferAreaRuleUiType,
-  mergeMetaParamsPreservingUnknown,
-  mergeParamsPreservingUnknown
+  mergeParamsPreservingUnknown,
+  separateInactiveAreaRuleFields
 } from './areaRuleCompatibility.js'
 import {
   collectAlarmAlgorithms,
   isAlarmAlgorithmsKey
 } from './linkageFormCompatibility.js'
+import { behaviorFilterOptions, buildBehaviorFilterParams, readBehaviorFilters } from './behaviorFilter.js'
 
 // Props
 const props = defineProps({
@@ -368,6 +391,7 @@ const isPictureLibraryMatch = computed(
 )
 const isPicturePairMatch = computed(() => (props.actionDetail?.actionId || props.actionDetail?.id) === 'PB_00007')
 const isPictureComparison = computed(() => isPictureLibraryMatch.value || isPicturePairMatch.value)
+const isVideoCategoryFilter = computed(() => (props.actionDetail?.actionId || props.actionDetail?.id) === 'BA_00002')
 const isPairThreshold = item => isPicturePairMatch.value && item.key === 'pair.threshold'
 const isPictureMatchLibrary = item => isPictureLibraryMatch.value &&
   (item.key === 'param.faceSet' || item.key === 'param.workClothesSet')
@@ -391,6 +415,9 @@ const originalAreaParams = isAreaAlarmAction.value
 const originalAreaWebConfig = isAreaAlarmAction.value
   ? _.cloneDeep(props.configObject?.webConfig || {})
   : {}
+const originalAreaHistory = originalAreaWebConfig.inactiveAreaRule || {}
+let areaHistory = originalAreaWebConfig.inactiveAreaRule
+const areaSceneFields = new Map(isAreaAlarmAction.value ? props.sceneParams.map(field => [field.key, field]) : [])
 const areaRuleUiType = ref(AREA_RULE_UI_TYPES.TARGET_LIMIT)
 const areaRulePurpose = ref('alarm')
 
@@ -466,6 +493,10 @@ const selectedTrackAtomic = ref({})
 const labelFilterList = ref([])
 const labelList = ref([])
 const categoriesLabelList = ref([])
+const selectedBehaviorFilters = ref([])
+const availableBehaviorFilters = computed(() => behaviorFilterOptions(
+  props.atomicList, editor?.edges?.value, props.actionDetail.flowActionId
+))
 const targetLabelArr = ref([
   {
     atomicCode: '',
@@ -606,7 +637,9 @@ onMounted(() => {
     const input = sceneDefault !== undefined && sceneDefault !== null && (isPairThreshold(item) || String(sceneDefault) !== '')
       ? { value: sceneDefault }
       : _.find(props.configObject?.params, { key: item.key }) ||
-        _.find(props.configObject?.webConfig?.metaDataParams, { key: item.key })
+        _.find(props.configObject?.webConfig?.metaDataParams, { key: item.key }) ||
+        _.find(originalAreaHistory.params, { key: item.key }) ||
+        _.find(originalAreaHistory.metaDataParams, { key: item.key })
     if (input) {
       paramConfigs.value.push({
         ...item,
@@ -626,7 +659,8 @@ onMounted(() => {
   })
 
   if (isAreaAlarmAction.value) {
-    areaRuleUiType.value = inferAreaRuleUiType(currentAreaParams.value)
+    const savedRule = originalAreaParams.some(field => field.key === 'areaAlarmType')
+    areaRuleUiType.value = inferAreaRuleUiType(savedRule ? originalAreaParams : currentAreaParams.value)
     areaRulePurpose.value = getAreaRulePurpose(areaRuleUiType.value)
   }
 
@@ -655,8 +689,11 @@ onMounted(() => {
   if (labelFilterListItem) {
     labelFilterListType.value = true
     labelFilterList.value = props.atomicList
+    if (isVideoCategoryFilter.value) {
+      selectedBehaviorFilters.value = readBehaviorFilters(props.configObject?.params)
+    }
     const targetLabelArrTemp = []
-    props.configObject?.webConfig?.labelFilterList.forEach(
+    props.configObject?.webConfig?.labelFilterList?.forEach(
       (item) => {
         targetLabelArrTemp.push({
           ...item,
@@ -1224,7 +1261,8 @@ const emitAtomicUpdate = () => {
       position,
       atomicCode,
       atomicName,
-      labelList: resultFilter
+      labelList: resultFilter,
+      behaviorScores: selectedAtomic.value?.behaviorScores
     })
   }
 }
@@ -1261,6 +1299,7 @@ watch(
     paramConfigs,
     inferenceInputSize,
     targetLabelArr,
+    selectedBehaviorFilters,
     targetLimitLabelArr,
     condition,
     labelList,
@@ -1448,6 +1487,17 @@ const mergeList = (obj) => {
 }
 
 const submitForm = () => {
+  if (isAreaAlarmAction.value && areaRuleUiType.value === AREA_RULE_UI_TYPES.UNKNOWN) {
+    // A newer rule can use these keys differently. Only update the shared region.
+    const saved = _.cloneDeep(props.configObject)
+    const region = paramConfigs.value.find(field => field.key === 'inputAreaType')
+    const previous = saved.params?.find(field => field.key === 'inputAreaType')
+    if (previous && region) previous.value = region.value
+    if (!previous && region && region.value !== region.defaultValue) {
+      saved.params.push({ key: region.key, value: region.value })
+    }
+    return saved
+  }
   const configObject = {
     webConfig: {
       labelList: [],
@@ -1555,6 +1605,9 @@ const submitForm = () => {
         position: props.actionDetail.flowActionId,
         labelList: resultFilter
       }
+      if (selectedAtomic.value.behaviorScores?.length) {
+        configObject.webConfig.atomic.behaviorScores = selectedAtomic.value.behaviorScores
+      }
       resultFilter.length &&
         (configObject.webConfig.atomic.categoriesLabelList =
           categoriesLabelList.value)
@@ -1622,6 +1675,17 @@ const submitForm = () => {
       }
     }
   } else if (labelFilterListType.value) {
+    for (const descriptor of buildBehaviorFilterParams(
+      selectedBehaviorFilters.value,
+      availableBehaviorFilters.value,
+      props.sceneParams,
+      props.configObject?.params || [],
+      t
+    )) {
+      const { key, value } = descriptor
+      configObject.params.push({ key, value })
+      configObject.webConfig.metaDataParams.push(descriptor)
+    }
     targetLabelArr.value.forEach((item) => {
       configObject.webConfig.labelFilterList.push({
         ...item
@@ -1689,9 +1753,14 @@ const submitForm = () => {
     }
   })
   if (isAreaAlarmAction.value) {
+    // A branch can be edited and then switched away before its first save.
+    const savedRuntimeKeys = new Set([...originalAreaParams, ...(originalAreaHistory.params || [])].map(field => field.key))
+    const branchEdits = paramConfigs.value
+      .filter(field => field.level !== '2' && field.dependsOn?.key === 'areaAlarmType' &&
+        (savedRuntimeKeys.has(field.key) || field.value !== field.defaultValue))
+      .map(({ key, value }) => ({ key, value }))
     configObject.params = mergeParamsPreservingUnknown(
-      originalAreaParams,
-      configObject.params
+      originalAreaParams, mergeParamsPreservingUnknown(branchEdits, configObject.params)
     )
     configObject.webConfig = {
       ...originalAreaWebConfig,
@@ -1704,11 +1773,17 @@ const submitForm = () => {
         configObject.webConfig.labelFilterList.length > 0
           ? configObject.webConfig.labelFilterList
           : originalAreaWebConfig.labelFilterList || [],
-      metaDataParams: mergeMetaParamsPreservingUnknown(
+      metaDataParams: mergeParamsPreservingUnknown(
         originalAreaWebConfig.metaDataParams,
         configObject.webConfig.metaDataParams
       )
     }
+    // Tab switches can remove a field from the scene before the final save.
+    props.sceneParams.forEach(field => areaSceneFields.set(field.key, field))
+    if (areaHistory) configObject.webConfig.inactiveAreaRule = areaHistory
+    const saved = separateInactiveAreaRuleFields({ ...props.configObject, ...configObject }, paramConfigs.value, [...areaSceneFields.values()])
+    areaHistory = saved.webConfig.inactiveAreaRule
+    return saved
   }
   if (String(props.actionDetail.actionId || props.actionDetail.id || '').startsWith('P')) {
     configObject.webConfig.metaDataParams = configObject.webConfig.metaDataParams.filter(item => !String(item.key).endsWith('.detPostion'))

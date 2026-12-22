@@ -3,6 +3,7 @@
 #include "service/face/impl/ArticlesReidDaoServiceImpl.h"
 
 #include "service/detail/ServiceRegistry.h"
+#include "service/face/impl/LibraryPhotoDeletion.h"
 #include "service/infra/IDbService.h"
 
 namespace cosmo::service {
@@ -31,11 +32,13 @@ bool ArticlesReidDaoServiceImpl::UpdateArticlesReidLib(const db::LibInfo& data) 
 }
 
 bool ArticlesReidDaoServiceImpl::RemoveArticlesReidLib(const std::string& articlesReidLibId) {
-    return dao_.RemoveArticlesReidLib(articlesReidLibId);
+    return DeleteLibraryPhotos(dao_, {}, articlesReidLibId,
+                               [&] { return dao_.RemoveArticlesReidLib(articlesReidLibId); });
 }
 
 bool ArticlesReidDaoServiceImpl::ClearArticlesReidLib(const std::string& articlesReidLibId) {
-    return dao_.ClearArticlesReidLib(articlesReidLibId);
+    return DeleteLibraryPhotos(dao_, {}, articlesReidLibId,
+                               [&] { return dao_.ClearArticlesReidLib(articlesReidLibId); });
 }
 
 std::vector<std::string> ArticlesReidDaoServiceImpl::GetAllArticlesReidLibs() {
@@ -49,8 +52,12 @@ bool ArticlesReidDaoServiceImpl::AddArticlesReid(const std::string& articlesReid
     return dao_.AddArticlesReid(articlesReidId, articlesReidLibId, articlesReidName, feature);
 }
 
-bool ArticlesReidDaoServiceImpl::RemoveArticlesReid(const std::string& articlesReidId) {
-    return dao_.RemoveArticlesReid(articlesReidId);
+bool ArticlesReidDaoServiceImpl::RemoveArticlesReid(const std::string& articlesReidId,
+                                                    const std::string& libraryId) {
+    if (articlesReidId.empty())
+        return false;
+    return DeleteLibraryPhotos(dao_, articlesReidId, libraryId,
+                               [&] { return dao_.RemoveArticlesReid(articlesReidId, libraryId); });
 }
 
 db::ThingsLibQueryResult ArticlesReidDaoServiceImpl::QueryThingsLib(const db::ThingsLibQueryCondition& cond) {

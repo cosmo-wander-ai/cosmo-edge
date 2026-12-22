@@ -323,24 +323,21 @@ for (const failConsumer of [false, true]) {
   const storage = makeStorage('-1')
   const uploaded = [], cancelled = [], progress = []
   const failure = new Error('algorithm package rejected')
-  const file = { name: 'algorithm.zip', size: 42 }
+  const file = new File(['sample'], 'algorithm.zip')
   let stageCalls = 0
   const algorithms = await mountComponent('views/gam/countManagement/algorithmicManagement/algorithmicIndex.vue', {
     mocks: {
-      '@/components/TopBar.vue': empty, moment: { default: () => ({ format: () => '' }) },
-      '@/utils/chunkUpload': {
-        UploadPurpose: { ALGORITHM: 'algorithm' },
-        uploadFileInChunks: async (received, options) => {
-          stageCalls++
-          assert.equal(received, file)
-          assert.equal(options.purpose, 'algorithm')
-          options.onProgress({ percent: 100 })
-          return { uploadId: 'staged-algorithm' }
-        }
-      }
+      '@/components/TopBar.vue': empty, moment: { default: () => ({ format: () => '' }) }
     },
-    globals: globalsFor(storage),
+    globals: { ...globalsFor(storage), FormData },
     api: {
+      getUploadCapabilities: async () => ({}),
+      uploadAtomicModelTemp: async data => {
+        stageCalls++
+        assert.equal(data.get('file').name, file.name)
+        assert.equal(data.get('purpose'), 'algorithm')
+        return { resData: { uploadId: 'staged-algorithm', nextChunkIndex: 1, complete: true } }
+      },
       algorithmInquire: async () => ({ resData: { rows: [], total: 0 } }),
       getChannelList: async () => ({ resData: { rows: [] } }),
       boxAlgorithmUpload: async data => { uploaded.push(plain(data)); if (failConsumer) throw failure; return { resCode: 1 } },

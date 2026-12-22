@@ -161,7 +161,7 @@ void TaskBase::RegisterActionHandlers() {
         },
         [this](AlgActionBasePtr inst, const std::string&, const std::string& tId) -> bool {
             auto recogInst = std::dynamic_pointer_cast<AiRecognizer>(inst);
-            return recognizer_mng_.DeleteInst(recogInst, tId, recogInst ? recogInst->GetName() : "");
+            return recognizer_mng_.DeleteInst(recogInst, tId, recogInst ? recogInst->GetAtomicCode() : "");
         }};
 
     // Stream channel (special: GetInst/DeleteInst require channelId/taskId)
@@ -180,6 +180,14 @@ TaskElementPtr TaskBase::TaskCreate(const std::string& channelId, const std::str
     if (!actionAlg) {
         LOG_ERRO("Create Task [{}/{}] Failed. But The ActionAlg Is Empty", channelId, taskId);
         return nullptr;
+    }
+
+    for (const auto& node : actionAlg->workFlow) {
+        if (action_handlers_.find(node.actionId) == action_handlers_.end()) {
+            LOG_WARN("[{}-{} Create {}] Unsupported action {}", channelId, taskId, actionAlg->algorithmName,
+                     node.actionId);
+            return nullptr;
+        }
     }
 
 #if defined(COSMO_NN_USE_AXERA_BACKEND) && defined(COSMO_MEDIA_USE_AXERA_BACKEND)
@@ -300,9 +308,26 @@ TaskElementPtr TaskBase::TaskCreate(const std::string& channelId, const std::str
     task->taskId      = taskId;
     task->action_alg  = actionAlg;
 
+    struct Rollback {
+        const decltype(action_handlers_)& handlers;
+        TaskElement& task;
+        bool committed{false};
+        ~Rollback() {
+            if (committed)
+                return;
+            for (auto it = task.actions.rbegin(); it != task.actions.rend(); ++it) {
+                if (it->actionInst) {
+                    const auto handler = handlers.find(it->action.actionId);
+                    if (handler != handlers.end())
+                        handler->second.destroy(it->actionInst, task.channelId, task.taskId);
+                }
+            }
+        }
+    } rollback{action_handlers_, *task};
+
     bool bHaveChanelAction = false;
     for (auto actionNode : actionAlg->workFlow) {
-        TaskAction ta;
+        auto& ta = task->actions.emplace_back();
         for (auto& actionKeyParam : actionNode.configObject.params) {
             auto keys = util::Split(actionKeyParam.key.ToRefString(), ".");
             actionKeyParam.keys.assign(keys.begin(), keys.end());
@@ -317,43 +342,23 @@ TaskElementPtr TaskBase::TaskCreate(const std::string& channelId, const std::str
             bHaveChanelAction    = true;
         }
 
-        auto it = action_handlers_.find(actionNode.actionId);
-        if (it != action_handlers_.end()) {
-            ta.actionInst = it->second.create(channelId, taskId, actionNode);
-        } else {
-            LOG_WARN("[{}-{} Create {}] Action: {}-{} Not Support", channelId, taskId,
-                     actionAlg->algorithmName, actionNode.actionId, actionNode.actionName);
-            TaskDelete(task);
+        ta.actionInst = action_handlers_.at(actionNode.actionId).create(channelId, taskId, actionNode);
+        if (!ta.actionInst)
             return nullptr;
-        }
-
-        if (!ta.actionInst) {
-            LOG_WARN("[{}-{} Create {}] Action: {} could not be created", channelId, taskId,
-                     actionAlg->algorithmName, actionNode.actionId);
-            TaskDelete(task);
-            return nullptr;
-        }
 
         LOG_INFO("[{}-{} Create {}] Action Add: {} ", channelId, taskId, actionAlg->algorithmName,
                  ta.action.actionId);
-        if (ta.actionInst) {
-            ta.actionInst->RegisterTaskContext(taskId, actionAlg, ta.action);
-        }
-        task->actions.push_back(ta);
+        ta.actionInst->RegisterTaskContext(taskId, actionAlg, ta.action);
     }
 
     // Note: when no channel action is present, handle reverse registration accordingly
     if (!bHaveChanelAction) {
-        TaskAction ta;
+        auto& ta             = task->actions.emplace_back();
         ta.action.actionId   = BAStreamChannel_Code;
         ta.action.actionName = BAStreamChannel_Name;
-        auto channelInst     = channel_mng_.GetInst(channelId, taskId, ta.action);
-        if (!channelInst) {
-            TaskDelete(task);
+        ta.actionInst        = channel_mng_.GetInst(channelId, taskId, ta.action);
+        if (!ta.actionInst)
             return nullptr;
-        }
-        ta.actionInst = channelInst;
-        task->actions.push_back(ta);
     }
 
     // Root node (BAStreamChannel) with flowActionId "-1" prevents child nodes from matching
@@ -403,6 +408,7 @@ TaskElementPtr TaskBase::TaskCreate(const std::string& channelId, const std::str
     }
 
     LOG_INFO("[{}-{} Create {}] Ok", channelId, taskId, actionAlg->algorithmName);
+    rollback.committed = true;
     return task;
 }
 

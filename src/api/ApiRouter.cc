@@ -156,21 +156,19 @@ void ApiRouter::RegisterCoreRoutes() {
     // ── Core API compatible route (unified /gtw/cwai/ prefix for frontend) ────────────
     url_map_[util::ToLower("/gtw/cwai/aihost/PTaskCreate")] = {
         kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<MsgPTaskCreateSend, MsgPTaskCreateRecv>(GetMessageFrom(), *handler_,
-                                                                                jsonStr, errc);
+            return detail::DispatchJson<MsgPTaskCreateRecv>(GetMessageFrom(), *handler_, jsonStr, errc);
         }};
     url_map_[util::ToLower("/gtw/cwai/aihost/PTaskCancle")] = {
         kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<MsgPTaskCancleSend, MsgPTaskCancleRecv>(GetMessageFrom(), *handler_,
-                                                                                jsonStr, errc);
+            return detail::DispatchJson<MsgPTaskCancleRecv>(GetMessageFrom(), *handler_, jsonStr, errc);
         }};
     url_map_[util::ToLower("/gtw/cwai/aihost/PTaskDetectPic")] = {
         kAuth,
         {},
         [this](const RequestDispatchContext& context, const std::string& jsonStr,
                std::error_condition& errc) {
-            return detail::DispatchJsonWithContext<MsgPTaskDetectPicSend, MsgPTaskDetectPicRecv>(
-                GetMessageFrom(), *handler_, context, jsonStr, errc);
+            return detail::DispatchJsonWithContext<MsgPTaskDetectPicRecv>(GetMessageFrom(), *handler_,
+                                                                          context, jsonStr, errc);
         }};
 
     // ── Login (No Auth) ─────────────────────────────────────────────────
@@ -199,8 +197,8 @@ void ApiRouter::RegisterCoreRoutes() {
                 doc["mtk"]         = context.credential;
                 authenticated_json = doc.dump();
             }
-            return detail::DispatchJson<Auth::MsgModifyPasswordSend, Auth::MsgModifyPasswordRecv>(
-                GetMessageFrom(), *auth_handler_, authenticated_json, errc);
+            return detail::DispatchJson<Auth::MsgModifyPasswordRecv>(GetMessageFrom(), *auth_handler_,
+                                                                     authenticated_json, errc);
         }};
 }
 
@@ -242,23 +240,22 @@ void ApiRouter::RegisterAlgorithmRoutes() {
     // ──────────
     url_map_[util::ToLower("/gtw/cwai/algorithm/layout/save")] = {
         kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<Algorithm::MsgLayoutSaveSend, Algorithm::MsgLayoutSaveRecv>(
-                GetMessageFrom(), *algorithm_handler_, jsonStr, errc);
+            return detail::DispatchJson<Algorithm::MsgLayoutSaveRecv>(GetMessageFrom(), *algorithm_handler_,
+                                                                      jsonStr, errc);
         }};
     url_map_[util::ToLower("/gtw/cwai/algorithm/layout/detail")] = {
         kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<Algorithm::MsgLayoutDetailSend, Algorithm::MsgLayoutDetailRecv>(
-                GetMessageFrom(), *algorithm_handler_, jsonStr, errc);
+            return detail::DispatchJson<Algorithm::MsgLayoutDetailRecv>(GetMessageFrom(), *algorithm_handler_,
+                                                                        jsonStr, errc);
         }};
     url_map_[util::ToLower("/gtw/cwai/algorithm/layout/list")] = {
         kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<Algorithm::MsgLayoutListSend, Algorithm::MsgLayoutListRecv>(
-                GetMessageFrom(), *algorithm_handler_, jsonStr, errc);
+            return detail::DispatchJson<Algorithm::MsgLayoutListRecv>(GetMessageFrom(), *algorithm_handler_,
+                                                                      jsonStr, errc);
         }};
     url_map_[util::ToLower("/gtw/cwai/algorithm/layout/exportSingleAlg")] = {
         kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<Algorithm::MsgLayoutExportSingleSend,
-                                        Algorithm::MsgLayoutExportSingleRecv>(
+            return detail::DispatchJson<Algorithm::MsgLayoutExportSingleRecv>(
                 GetMessageFrom(), *algorithm_handler_, jsonStr, errc);
         }};
     file_download_routes_.insert(util::ToLower("/gtw/cwai/algorithm/layout/exportSingleAlg"));
@@ -266,7 +263,7 @@ void ApiRouter::RegisterAlgorithmRoutes() {
     // Export all orchestration algorithms (Special handling: return tar.gz file content for download)
     url_map_[util::ToLower("/gtw/cwai/algorithm/layout/export")] = {
         kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<Algorithm::MsgLayoutExportAllSend, Algorithm::MsgLayoutExportAllRecv>(
+            return detail::DispatchJson<Algorithm::MsgLayoutExportAllRecv>(
                 GetMessageFrom(), *algorithm_handler_, jsonStr, errc);
         }};
     file_download_routes_.insert(util::ToLower("/gtw/cwai/algorithm/layout/export"));
@@ -274,8 +271,7 @@ void ApiRouter::RegisterAlgorithmRoutes() {
     // Note: This route URL does not follow layout/ prefix rule
     url_map_[util::ToLower("/gtw/cwai/atomic/action/list")] = {
         kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<Algorithm::MsgAtomicActionListSend,
-                                        Algorithm::MsgAtomicActionListRecv>(
+            return detail::DispatchJson<Algorithm::MsgAtomicActionListRecv>(
                 GetMessageFrom(), *algorithm_handler_, jsonStr, errc);
         }};
 }

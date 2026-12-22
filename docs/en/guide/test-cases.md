@@ -26,7 +26,7 @@ Testing covers these layers:
 Preserve these boundaries:
 
 - Each build selects exactly one inference backend. ONNX, Sophon `.nn`/`.bmodel`, and RKNN `.rknn` artifacts are not cross-backend artifacts.
-- BM1688, CV186X, RK3576, and RV1126B artifacts are not interchangeable based on file names.
+- For BM1688, CV186X, RK3576, RK3588, and RV1126B, check the package `TARGET_CHIP` and the model's target chip.
 - Open packages use plaintext models and do not require a device-binding certificate. Protected model distribution and its device certificate are separate capabilities.
 - `COSMO_DEV_MODE` controls development logging, watchdog, and related production behavior. It is not an HTTP-login or device-SN authentication bypass.
 - Live boxes and labels are rendered from Pipeline metadata. The current action catalog has no standalone OSD node.
@@ -43,6 +43,7 @@ Preserve these boundaries:
 | Sophon BM1688 | BMRT / target-specific model package | Installation, inference, media, capacity, and stability | Requires a BM1688 package and device |
 | Sophon CV186X | BMRT / target-specific model package | Installation, inference, media, capacity, and stability | Requires a CV186X package and device |
 | Rockchip RK3576 | RKNN Runtime / `.rknn` | RKNN, MPP/RGA, capacity, and stability | Requires an RK3576 package and device |
+| Rockchip RK3588 | aarch64, RKNN / `.rknn`, MPP/RGA | Single-channel person detection, alarm images, raw and annotated previews, event recording | [Historical measurements on Ubuntu 20.04.6 LTS](../../benchmarks/scenario-bench/rk3588/README.md) identify the tested engines and workloads. The sustained mixed-workload observation is complete. Full acceptance is pending review. |
 | Rockchip RV1126B | RKNN Runtime / `.rknn` | Build and conditional device validation | Deployable acceptance also needs the target model overlay |
 
 Record the actual OS, driver, runtime, model, and package identity in the report. This table is not a version lock.
@@ -85,7 +86,7 @@ Record the actual OS, driver, runtime, model, and package identity in the report
 | --- | --- | --- | --- |
 | `TC-MOD-001` | x86 model import | Import a supported fixed ONNX with complete metadata | The model is usable; positive and negative image results match the baseline |
 | `TC-MOD-002` | Sophon model import | Import a chip-matched `.bmodel`/model package on the target device | Loading, tensors, and postprocessing pass; upload success alone is not acceptance |
-| `TC-MOD-003` | RKNN model import | Load the corresponding `.rknn` on RK3576 or RV1126B | Runtime, input format, and output parsing match the target profile |
+| `TC-MOD-003` | RKNN model import | Load the matching `.rknn` on RK3576, RK3588, or RV1126B | Runtime, input format, and output parsing match the target profile |
 | `TC-MOD-004` | Wrong target artifact | Import a target-specific artifact on an incompatible chip or backend | Initialization or preflight fails explicitly; no silent fallback is reported as success |
 | `TC-MOD-005` | Export policy | Export a user-managed model and a preset/encrypted/device-bound model | Exportable models return attachments; protected models return an explicit non-exportable error |
 

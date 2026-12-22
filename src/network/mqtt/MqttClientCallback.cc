@@ -1,94 +1,108 @@
-// Paho MQTT C library callback implementations.
-// Uses CMvMQTTClient public methods (no friend functions).
-
+// Paho owns the network threads. Copy incoming data before acknowledging delivery and
+// invoke application callbacks on our worker so they can safely call client operations.
 #include "network/mqtt/MqttClientInternal.h"
 #include "nlohmann/json.hpp"
 
-using nlohmann::json;
-namespace mqtt = cosmo::network::mqtt;
+namespace cosmo::network::mqtt {
 
-// Connection lost callback — notifies user and triggers reconnection path.
-void cosmo::network::mqtt::MQTTClient_ConnectionLost_CB(void* context, char* cause) {
-    auto* client = static_cast<mqtt::CMvMQTTClient*>(context);
-    if (nullptr == client) {
-        LOG_ERRO("{}", "[connLost] Fatal error: context is NULL and never try to reconnect");
-        return;
-    }
-    LOG_ERRO("[connLost] Callback: connection lost, cause: [{}]", cause ? cause : "null");
-
-    // Notify user that connection has been lost
-    client->InvokeConnectionLostCallback();
-    // External reconnection — callback caller handles reconnect
-    client->InvokeReconnectCallback();
+int CMvMQTTClient::InstallReceiveCallbacks(void* handle) {
+    return MQTTAsync_setCallbacks(
+        handle, this, [](void* context, char*) { static_cast<CMvMQTTClient*>(context)->ConnectionLost(); },
+        [](void* context, char* topic, int length, MQTTAsync_message* packet) -> int {
+            try {
+                MessageArrived message;
+                if (length > 0)
+                    message.topic.assign(topic, static_cast<size_t>(length));
+                else
+                    message.topic.assign(topic);
+                if (packet->payloadlen > 0)
+                    message.payload.assign(static_cast<const char*>(packet->payload),
+                                           static_cast<size_t>(packet->payloadlen));
+                message.qos = packet->qos;
+                static_cast<CMvMQTTClient*>(context)->QueueReceived(std::move(message));
+            } catch (...) {
+                // Returning zero leaves both buffers with Paho for redelivery.
+                return 0;
+            }
+            MQTTAsync_freeMessage(&packet);
+            MQTTAsync_free(topic);
+            return 1;
+        },
+        nullptr);
 }
 
-// Subscription message arrival callback — handles async-to-sync correlation.
-int cosmo::network::mqtt::MQTTClient_MessageArrived_CB(void* context, char* topicName, int /*topicLen*/,
-                                                       MQTTClient_message* m) {
-    LOG_INFO(
-        "[msg] Callback: message received on topic [{}], msgid: [{}], "
-        "dup: [{}], retained: [{}], qos: [{}], payloadlen: [{}]",
-        topicName, m->msgid, m->dup, m->retained, m->qos, m->payloadlen);
+void CMvMQTTClient::ConnectionLost() {
+    std::lock_guard<std::mutex> lock(receive_mutex_);
+    if (!receive_enabled_)
+        return;
+    receive_enabled_ = false;
+    loss_pending_    = true;
+    CancelPendingAcks();
+    receive_cv_.notify_all();
+}
 
-    auto* client = static_cast<mqtt::CMvMQTTClient*>(context);
-    if (nullptr == client) {
-        MQTTClient_free(topicName);
-        MQTTClient_freeMessage(&m);
-        LOG_ERRO("{}", "[msg] Fatal error: context is NULL and all messages will be lost");
-        return static_cast<int>(mqtt::MqttErrorCode::kContextIsNull);
-    }
+void CMvMQTTClient::QueueReceived(MessageArrived&& message) {
+    std::lock_guard<std::mutex> lock(receive_mutex_);
+    if (!receive_enabled_)
+        return;
 
-    std::string request_id;
-    std::string topic   = topicName;
-    std::string payload = std::string(static_cast<char*>(m->payload), m->payloadlen);
-    int qos             = m->qos;
-    MQTTClient_free(topicName);
-    MQTTClient_freeMessage(&m);
-
-    bool is_sync_msg = false;
-
-    // Try to parse the requestId from the JSON payload for async-to-sync correlation
-    try {
-        auto j     = json::parse(payload);
-        request_id = j.at("head").at("requestId").get<std::string>();
-    } catch (const nlohmann::detail::exception& e) {
-        LOG_WARN("[msg] Parsing requestId of head failed, catch: {}", e.what());
-        LOG_WARN("[msg] Payload: {}", payload);
-    }
-
-    if (!request_id.empty()) {
-        const auto& prefix = client->GetSyncRequestIdPrefix();
-        // Empty prefix means all subscribed messages are checked for sync correlation
-        if (prefix.empty() || request_id.compare(0, prefix.length(), prefix) == 0) {
-            mqtt::SyncPubResult sync_result;
-            sync_result.sync_state = static_cast<int>(mqtt::SyncPubState::kAcked);
-            sync_result.qos        = qos;
-            sync_result.request_id = request_id;
-            sync_result.payload    = payload;
-            sync_result.topic      = topic;
-
-            is_sync_msg = client->UpdateSyncResult(sync_result);
-            if (!is_sync_msg) {
-                LOG_INFO("[msg] Message with requestId: [{}] don't need to or can't notify sync wait",
-                         request_id);
+    // Complete replies on receipt, even if a business callback is waiting for its own publish.
+    const auto parsed = nlohmann::json::parse(message.payload, nullptr, false);
+    if (parsed.is_object()) {
+        auto head = parsed.find("head");
+        if (head != parsed.end() && head->is_object()) {
+            auto id = head->find("requestId");
+            if (id != head->end() && id->is_string()) {
+                const auto& request_id = id->get_ref<const std::string&>();
+                if (!request_id.empty() && request_id.compare(0, sync_prefix_.size(), sync_prefix_) == 0) {
+                    SyncPubResult ack;
+                    ack.request_id = request_id;
+                    ack.sync_state = static_cast<int>(SyncPubState::kAcked);
+                    ack.qos        = message.qos;
+                    ack.payload    = message.payload;
+                    ack.topic      = message.topic;
+                    if (UpdateSyncResult(ack))
+                        return;
+                }
             }
         }
     }
+    received_.push_back(std::move(message));
+    receive_cv_.notify_one();
+}
 
-    // If not a sync-correlated response, invoke the user's message callback
-    if (!is_sync_msg) {
-        mqtt::MessageArrived arrived;
-        arrived.qos     = qos;
-        arrived.payload = std::move(payload);
-        arrived.topic   = std::move(topic);
-        client->InvokeMessageCallback(arrived);
+void CMvMQTTClient::ReceiveLoop() {
+    std::unique_lock<std::mutex> lock(receive_mutex_);
+    for (;;) {
+        receive_cv_.wait(lock, [this] { return terminating_ || !received_.empty() || loss_pending_; });
+        if (terminating_)
+            return;
+        const bool lost = received_.empty();
+        MessageArrived message;
+        if (lost) {
+            loss_pending_ = false;
+        } else {
+            message = std::move(received_.front());
+            received_.pop_front();
+        }
+        ++dispatch_started_;
+        lock.unlock();
+        try {
+            if (lost) {
+                InvokeConnectionLostCallback();
+                InvokeReconnectCallback();
+            } else {
+                InvokeMessageCallback(message);
+            }
+        } catch (const std::exception& e) {
+            LOG_ERRO("MQTT callback failed: {}", e.what());
+        } catch (...) {
+            LOG_ERRO("{}", "MQTT callback failed");
+        }
+        lock.lock();
+        ++dispatch_finished_;
+        receive_cv_.notify_all();
     }
-    return mqtt::kMsgReceived;
 }
 
-// Delivery complete callback — called for QoS > 0 messages.
-void cosmo::network::mqtt::MQTTClient_DeliveryComplete_CB(void* /*context*/, MQTTClient_deliveryToken dt) {
-    static std::atomic<uint64_t> delivery_count{0};
-    ++delivery_count;
-    LOG_INFO("[delivery] Delivery complete msg count: [{}], delivery token: [{}]", delivery_count.load(), dt);
-}
+}  // namespace cosmo::network::mqtt

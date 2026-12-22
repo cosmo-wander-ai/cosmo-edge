@@ -1,8 +1,10 @@
 """Quick casebook and ledger/report integration tests; no device access."""
+import os
 import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -27,7 +29,9 @@ class QuickSuiteTests(unittest.TestCase):
         self.assertIn('VLM-MODEL', by_id['Q29']['requires'])
 
     def test_case_recording_exports_by_quick_id_and_preserves_source(self):
-        with tempfile.TemporaryDirectory(prefix='quick-journey-', dir=ROOT / 'output/agent-runs') as name:
+        with tempfile.TemporaryDirectory(prefix='quick-journey-') as name, patch.dict(
+            os.environ, COSMO_AGENT_RUNS_ROOT=name, COSMO_JOURNEY_RESOURCE_ROOT=''
+        ):
             base = pathlib.Path(name)
             run = base / 'run'
             profile = base / 'profile.json'

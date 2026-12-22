@@ -17,14 +17,22 @@ This page collects the quality-check entry points that already exist in the repo
 
 | Layer | Check | Suggested Trigger |
 | --- | --- | --- |
-| Documentation site | `npm ci`, `npm run docs:verify` | Pull request |
-| Frontend | `npm ci`, `npm test`, `npm run build`, `npm run resource-i18n:check` | Pull request / push |
-| C++ formatting | `scripts/format_check.sh --check` | Pull request / push |
-| C++ static analysis | `scripts/static_analysis.sh --cppcheck`, `scripts/static_analysis.sh --clang-tidy` | Periodic / manual / self-hosted |
-| CPU test build | `scripts/build_cpu_test.sh`, `build_cpu/cosmo-tests` | Pull request / manual |
+| Documentation site | `npm ci`, `npm run docs:verify` | PRs that change site inputs / manual |
+| Frontend | `npm ci`, `npm test`, `npm run build` | PRs that change frontend inputs / manual |
+| C++ formatting | clang-format 18 | PRs that add or modify C++ files / manual |
+| C++ static analysis | `scripts/static_analysis.sh --cppcheck` | PRs that change analysis inputs or tooling / manual |
+| CPU test build | `scripts/build_cpu_test.sh`, `build_cpu/cosmo-tests` | PRs that change x86 build or test inputs / manual |
 | x86 Docker | [Build and start for the host environment](../guide/build.md#x86-docker-development-runtime) | Manual / before release |
 | Sophon release package | [Select BM1688 / CV186X and the host entry](../guide/build.md#sophon-artifacts) | Manual / self-hosted |
 | Rockchip release package | [Select RK3576 / RV1126B](../guide/build.md#rockchip-artifacts) | Daily at 02:12 Beijing Time / manual |
+
+PR routing compares paths from the merge base, including deletions and both sides of renames. Mixed changes run the union of the checks for each path. Workflow edits and unclassified paths trigger all six suites. Formatting and static analysis follow their own inputs.
+
+- Changes limited to the existing PR template or the issue forms and configuration listed in `scripts/pr-validation-scope.py` retain routing and result reporting but skip the six suites. New templates follow the unknown-path fallback.
+- Recognized model binaries and the RKNN model license skip the frontend checks. They still trigger agent checks and x86 checks where applicable. Resource templates, configuration and translations still trigger the frontend checks.
+- Linux discovers all `test/agent/test_*.py` modules. Windows routing tests run unless every agent input is under `tools/rknn/`, is a listed RKNN-only test or is one of the RKNN artifacts above. Shared entry points, platform configuration, remote access and unknown inputs still trigger Windows tests.
+
+`build-and-test` reports a result on every PR. It passes when routing succeeds and the x86 build either passes or is intentionally skipped. Run **PR Checks** or **Build and Test (x86)** manually to run all checks in that workflow.
 
 ## Documentation Site Checks
 
@@ -51,8 +59,7 @@ npm run docs:preview
 
 Notes:
 
-- The `docs` job in `.github/workflows/pr-checks.yml` runs the same `npm run docs:verify` command on pull
-  requests.
+- Site inputs include README synchronization files, benchmark report generators, and the ScenarioBench files whose digests appear in the release manifest. The `docs` job runs the same `npm run docs:verify` command for applicable PRs.
 - VitePress compiles tutorials and checks internal links. Dedicated scripts no longer constrain
   fixed pages' titles, H1 headings, navigation, image alt text, or frontmatter rendering.
 - Full benchmark validation already checks sources, so `--source-only` is not repeated before the build.
@@ -111,9 +118,9 @@ bash scripts/format_check.sh --fix
 
 Notes:
 
-- The script checks `.h` / `.cc` files under `src` and `test`.
-- Requires `clang-format` to be installed locally.
-- Directories such as `3rd` and `build` are excluded.
+- Manual full checks cover `.h` and `.cc` files under `src` and `test`, excluding build directories.
+- The commit hook selects staged files with `--staged`. PRs run `bash scripts/format_check.sh --base-ref REF --check` for files added or modified between the merge base REF and HEAD. These modes are mutually exclusive. Both skip deletions and the `3rd`, `prebuild` and `node_modules` directories.
+- The script requires clang-format 18. A failed Git query fails the check. A successful query with no matching files passes.
 
 ## C++ Static Analysis
 

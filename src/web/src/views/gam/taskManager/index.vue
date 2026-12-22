@@ -433,12 +433,7 @@ const composeUsbUrl = (deviceIndex, tier) => {
 }
 
 const uploadVideoByChunk = async (file) => {
-  const result = await uploadFileInChunks(file, {
-    purpose: UploadPurpose.VIDEO,
-    uploadChunk: formData => proxy.$API.uploadAtomicModelTemp(formData),
-    cancelUpload: data => proxy.$API.cancelAtomicModelUpload(data),
-    getCapabilities: () => proxy.$API.getUploadCapabilities()
-  })
+  const result = await uploadFileInChunks(file, { api: proxy.$API, purpose: UploadPurpose.VIDEO })
   if (!result.uploadId) {
     throw new Error(t('validate.tempVideoPathMissing'))
   }

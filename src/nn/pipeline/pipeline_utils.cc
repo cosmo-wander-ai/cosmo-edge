@@ -7,6 +7,7 @@
 
 #include "nn/core/model_input_contracts.h"
 #include "nn/node/yolo_obb_decode_node.h"
+#include "nn/utils/person_attribute_layout.h"
 #include "util/Log.h"
 
 namespace cosmo::nn {
@@ -579,8 +580,11 @@ namespace pipeline_utils {
     }
 
     Status ParsePipelineConfig(const std::string& json_content, PipelineConfig& config) {
+        return ParsePipelineDocument(nlohmann::json::parse(json_content, nullptr, false), config);
+    }
+
+    Status ParsePipelineDocument(const nlohmann::json& root, PipelineConfig& config) {
         try {
-            auto root = nlohmann::json::parse(json_content, nullptr, false);
             if (root.is_discarded())
                 return Status(COSMO_NN_ERR_JSON_PARSE, "Failed to parse pipeline JSON");
 
@@ -595,6 +599,9 @@ namespace pipeline_utils {
             std::string size_error;
             if (!ReadInferenceInputSizes(root, config.input_sizes, size_error))
                 return Status(COSMO_NN_ERR_INVALID_CFG, size_error);
+            if (!config.input_sizes.sizes.empty() && root["models"][0]["params"].contains("input_variants"))
+                return Status(COSMO_NN_ERR_INVALID_CFG,
+                              "A fixed detector variant must be selected before initialization");
 
             const nlohmann::json* models_json = FindObjectMember(root, "models");
             if (!models_json || !models_json->is_array() || models_json->empty())
@@ -648,6 +655,19 @@ namespace pipeline_utils {
                     label.threshold = threshold ? GetFloatArray(*threshold) : std::vector<float>();
                     config.labels.push_back(label);
                 }
+            }
+
+            config.person_attributes.clear();
+            const nlohmann::json* attributes = FindObjectMember(root, "attributes");
+            if (config.model_type == "yolo26_person_attributes" && attributes) {
+                if (config.models.size() != 1 || config.models[0].outputs.size() != 1 ||
+                    config.models[0].outputs[0].shape.size() != 3)
+                    return Status(COSMO_NN_ERR_INVALID_CFG, "Person attributes require one rank-3 output");
+                auto names = ResolvePersonAttributeNames(config.models[0].outputs[0].shape[2], attributes);
+                if (!names)
+                    return Status(COSMO_NN_ERR_INVALID_CFG,
+                                  "Invalid person attribute names for output shape");
+                config.person_attributes = std::move(*names);
             }
 
             const nlohmann::json* extra_config = FindObjectMember(root, "config");

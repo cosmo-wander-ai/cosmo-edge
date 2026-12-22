@@ -2,6 +2,8 @@
 
 #include "flow/stream/StreamViewerEncoder.h"
 
+#include <chrono>
+
 #include "media/PixelFormat.h"
 #include "media/PreviewPipelineMetrics.h"
 #include "mem/IDeviceContext.h"
@@ -28,8 +30,7 @@ StreamViewerEncoder::StreamViewerEncoder(media::VideoCodecType videoType, int wi
       video_pusher_(videoPusher),
       timed_preview_token_(timedPreviewToken),
       owner_permanent_failure_(ownerPermanentFailure),
-      async_queue_("StreamViewerEncoderQueue", 8),
-      duration_stat_("Encode") {
+      async_queue_("StreamViewerEncoderQueue", 8) {
     if (!OpenEncoder()) {
         return;
     }
@@ -85,13 +86,11 @@ void StreamViewerEncoder::ProcFrame(VideoFramePtr frame) {
                 return;
             }
         }
-        duration_stat_.BeginSample();
         const auto encodeStart       = std::chrono::steady_clock::now();
         auto packet                  = encoder_->Encode(frame);
         const auto encodeNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                            std::chrono::steady_clock::now() - encodeStart)
                                            .count();
-        duration_stat_.EndSample();
         media::GetPreviewPipelineMetrics().RecordTimedEncode(timed_preview_token_,
                                                              static_cast<uint64_t>(encodeNanoseconds));
         if (!packet) {

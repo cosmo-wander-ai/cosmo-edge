@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <sstream>
+#include <string_view>
 
 #include "platform/NetCardOp.h"
 #include "platform/NetCardOpInternal.h"
@@ -20,6 +21,7 @@
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
+#include "util/RuntimeIsolation.h"
 #include "util/SafeParse.h"
 #include "util/TimingConstants.h"
 
@@ -30,6 +32,10 @@ namespace {
     constexpr const char* kWiredDnsFile = "/etc/systemd/network/10-netplan-eth0.network.d/90-cosmo-dns.conf";
 
     bool ConfigureWiredDns(const std::vector<std::string>& dns) {
+#ifdef COSMO_NN_USE_RKNN_BACKEND
+        if (std::string_view(COSMO_RKNN_TARGET_CHIP) == "rk3588")
+            return platform::ApplyActiveNetworkManagerDns(dns);
+#endif
         std::string config = "[Network]\nDNS=\n";
         for (const auto& address : dns) {
             if (!platform::internal::IsValidIpAddress(address)) {
@@ -87,6 +93,7 @@ void NetworkConfigServiceImpl::StopAsyncApply() {
 }
 
 void NetworkConfigServiceImpl::GetMacs() {
+    std::unique_lock<std::shared_mutex> lock(mtx_);
     if (mac_infos_.empty() || main_mac_.empty() || sub_mac_.empty()) {
         mac_infos_ = ServiceRegistry::Instance().Get<IDeviceHardware>().GetMacs();
         for (const auto& macInfo : mac_infos_) {
@@ -337,6 +344,9 @@ bool NetworkConfigServiceImpl::UpdateNetDnsCfg(std::vector<std::string> dnss) {
 }
 
 bool NetworkConfigServiceImpl::SetCardInfo(const platform::NetCardInfo& info) {
+    if (runtime::IsIsolatedRuntime()) {
+        return false;
+    }
     auto lease = NetworkMutationLease::TryAcquire();
     return lease && ApplyCardInfo(info);
 }
@@ -374,6 +384,9 @@ bool NetworkConfigServiceImpl::ApplyCardInfo(const platform::NetCardInfo& info) 
 }
 
 void NetworkConfigServiceImpl::ApplyCardInfoAsync(const platform::NetCardInfo& info) {
+    if (runtime::IsIsolatedRuntime()) {
+        return;
+    }
     auto lease = NetworkMutationLease::TryAcquire();
     if (!lease) {
         throw util::ErrorMessage(util::ErrorEnum::Failed, "Network configuration is in progress");
@@ -403,11 +416,25 @@ void NetworkConfigServiceImpl::ApplyCardInfoAsync(const platform::NetCardInfo& i
 }
 
 bool NetworkConfigServiceImpl::SetDnss(std::vector<std::string> dnss) {
+    if (runtime::IsIsolatedRuntime()) {
+        return false;
+    }
     auto lease = NetworkMutationLease::TryAcquire();
     if (!lease) {
         throw util::ErrorMessage(util::ErrorEnum::Failed, "Network configuration is in progress");
     }
     const auto previous = GetCfgDns();
+#ifdef COSMO_NN_USE_RKNN_BACKEND
+    if (std::string_view(COSMO_RKNN_TARGET_CHIP) == "rk3588") {
+        if (!UpdateNetDnsCfg(dnss))
+            return false;
+        if (platform::ApplyActiveNetworkManagerDns(dnss))
+            return true;
+        if (!UpdateNetDnsCfg(previous))
+            LOG_ERRO("{}", "Failed to restore the saved wired DNS configuration");
+        return false;
+    }
+#endif
     if (platform::HasWirelessInterface()) {
         if (!ConfigureWiredDns(dnss)) {
             return false;
@@ -425,6 +452,9 @@ bool NetworkConfigServiceImpl::SetDnss(std::vector<std::string> dnss) {
 }
 
 void NetworkConfigServiceImpl::Init() {
+    if (runtime::IsIsolatedRuntime()) {
+        return;
+    }
     GetMacs();
 #ifdef SOPHON_SHARED_NETWORK
     LOG_INFO("{}", "SOPHON_SHARED_NETWORK enabled, skip local network configuration.");
@@ -432,10 +462,10 @@ void NetworkConfigServiceImpl::Init() {
 #endif
     LoadCfg();
     if (platform::HasWirelessInterface()) {
-        // Reapplying Netplan here would interrupt a connection managed by networkd.
+        // Keep the live wired connection while Wi-Fi is managed separately.
         const auto dns = GetCfgDns();
         if (!dns.empty() && !ConfigureWiredDns(dns)) {
-            LOG_ERRO("{}", "Failed to apply wired DNS through systemd-resolved");
+            LOG_ERRO("{}", "Failed to apply wired DNS");
         }
         return;
     }

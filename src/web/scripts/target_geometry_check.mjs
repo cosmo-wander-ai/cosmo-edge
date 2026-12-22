@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
+import { mountComponent } from './helpers/mount_behavior_component.mjs'
 import { drawAlarmVideoTargetGeometry, drawTargetGeometry } from '../src/utils/targetGeometry.js'
 
 const box = { x: 10, y: 20, width: 80, height: 40 }
@@ -84,9 +83,6 @@ for (const orientedCorners of [null, [], playbackCorners.slice(0, 3),
 
 // Exercise the player's actual frame callback: clearing a target must preserve
 // every static region and tripwire, including empty pre-roll frames.
-const playerSource = readFileSync(new URL('../src/components/videoPlaying265.vue', import.meta.url), 'utf8')
-const playerScript = playerSource.match(/<script setup>([\s\S]*?)<\/script>/)[1]
-  .replace(/^import .*$/gm, '')
 const region = [{ xRatio: 0.1, yRatio: 0.1 }, { xRatio: 0.7, yRatio: 0.1 },
   { xRatio: 0.7, yRatio: 0.7 }, { xRatio: 0.1, yRatio: 0.7 }]
 const recording = {
@@ -113,22 +109,26 @@ const playerContext = {
   strokeRect(...rect) { visiblePaths.push([['strokeRect', ...rect]]) },
   save() {}, restore() {}, rect() {}, clip() {}
 }
-const player = {
-  console: { log() {} }, ref: value => ({ value }), watch() {}, onBeforeUnmount() {},
-  defineEmits: () => () => {},
-  defineProps: () => ({ width: 800, height: 450, structureDataUrl: 'recording.json' }),
-  fetch: async () => ({ json: async () => recording }),
-  setInterval(callback) { tick = callback; return 1 },
-  clearInterval() {}, t: value => value, drawAlarmVideoTargetGeometry,
-  ctx: playerContext
-}
-vm.createContext(player)
-vm.runInContext(`${playerScript}
-elCanvas.value = { getContext: () => ctx }
-elVideo.value = { style: {}, duration: 5, videoWidth: 1920, videoHeight: 1080, play() {} }
-globalThis.ready = onLoaded()
-`, player)
-await player.ready
+const video = { style: {}, duration: 5, videoWidth: 1920, videoHeight: 1080, paused: true, play() {}, remove() {} }
+const canvas = { style: {}, getContext: () => playerContext, remove() {} }
+const player = await mountComponent('components/videoPlaying265.vue', {
+  props: { visible: true, url: 'recording.mp4', structureDataUrl: 'recording.json' },
+  mocks: { '@/assets/play.png': { default: '/play.png' } },
+  globals: {
+    document: { createElement: tag => ({ video, canvas })[tag] },
+    fetch: async () => ({ json: async () => recording }),
+    setInterval(callback) { tick = callback; return 1 },
+    clearInterval() {}
+  }
+})
+const [dialog] = player.all(node => node.type === 'el-dialog')
+const [wrap] = player.all(node => node.props.class === 'mini-video-play-wrap')
+const inserted = []
+wrap.appendChild = element => inserted.push(element)
+dialog.props.onOpened()
+assert.deepEqual(inserted, [video, canvas])
+assert.equal(video.src, 'recording.mp4')
+await video.onloadedmetadata()
 const staticPaths = structuredClone(visiblePaths)
 assert.equal(staticPaths.length, 3, 'initial main region, associated region and tripwire')
 tick()
@@ -138,5 +138,6 @@ assert.deepEqual(visiblePaths.slice(0, 3), staticPaths, 'target frame must prese
 assert.equal(visiblePaths.length, 4, 'target frame must also draw the oriented target')
 tick()
 assert.deepEqual(visiblePaths, staticPaths, 'empty frame must clear the previous target only')
+player.unmount()
 
 console.log('Target geometry checks passed (image and recorded-video geometry, source scaling, letterbox clipping, legacy and malformed fallback, empty-frame region preservation).')

@@ -231,7 +231,7 @@ util::ErrorEnum PictureRuleAction::HandPic(AlgDataPtr data) {
                 const auto limit = Number(text);
                 const double actual =
                     parts[2] == "confidence"
-                        ? target.confidence.confidence
+                        ? static_cast<double>(target.confidence.confidence)
                         : (parts[2] == "side" ? std::min(target.box.width, target.box.height)
                                               : static_cast<double>(target.box.width) * target.box.height);
                 if ((parts[3] == "min" && actual < *limit) || (parts[3] == "max" && actual > *limit)) {

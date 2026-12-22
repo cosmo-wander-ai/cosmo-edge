@@ -4,7 +4,10 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "service/media/dto/VideoFrameFwd.h"
@@ -153,6 +156,16 @@ public:
     /// @return true if at least one task references this schedule.
     virtual bool ScheduleInUse(const std::string& scheduleId) = 0;
 
+    // Hold through validation and publication of a binding or photo. Deletion needs
+    // exclusive access from the reference check through the database commit.
+    [[nodiscard]] std::shared_lock<std::shared_mutex> LockLibraryUpdate() {
+        return std::shared_lock<std::shared_mutex>(library_mutex_);
+    }
+    [[nodiscard]] std::unique_lock<std::shared_mutex> LockLibraryDeletion() {
+        return std::unique_lock<std::shared_mutex>(library_mutex_);
+    }
+    virtual bool LibraryInUse(std::string_view paramKey, const std::string& id) = 0;
+
     /// Keep the camera channel active while a live-preview publisher exists.
     /// The first lease starts the channel on demand; later leases share it.
     /// @param cameraId Camera identifier.
@@ -180,6 +193,9 @@ public:
                                                    const std::string& algorithmCode,
                                                    const std::vector<std::string>& bindLibs,
                                                    const std::string& paramKey) = 0;
+
+private:
+    std::shared_mutex library_mutex_;
 };
 
 }  // namespace cosmo::service

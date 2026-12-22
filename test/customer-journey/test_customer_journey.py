@@ -1,9 +1,11 @@
 import importlib.util
 import json
+import os
 import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -14,10 +16,12 @@ spec.loader.exec_module(j)
 
 class JourneyTests(unittest.TestCase):
     def setUp(self):
-        base = ROOT / 'output/agent-runs'
-        base.mkdir(parents=True, exist_ok=True)
-        self.tmp = tempfile.TemporaryDirectory(prefix='journey-unit-', dir=base)
+        self.tmp = tempfile.TemporaryDirectory(prefix='journey-unit-')
+        self.addCleanup(self.tmp.cleanup)
         self.base = pathlib.Path(self.tmp.name)
+        env = patch.dict(os.environ, COSMO_AGENT_RUNS_ROOT=str(self.base), COSMO_JOURNEY_RESOURCE_ROOT='')
+        env.start()
+        self.addCleanup(env.stop)
         self.run = self.base / 'run'
         self.suite = j.load_suite(j.DEFAULT_SUITE)
         self.suite['cases'] = self.suite['cases'][:2]
@@ -27,9 +31,6 @@ class JourneyTests(unittest.TestCase):
         j.write(self.base / 'profile.json', self.profile)
         j.init_run(self.run, self.base / 'suite.json', self.base / 'profile.json')
         j.write(self.run / 'evidence/check.json', {'observation': 'fixture only; not a device test'})
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def passing(self):
         evidence = ['evidence/check.json']

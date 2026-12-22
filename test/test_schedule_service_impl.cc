@@ -61,6 +61,23 @@ TEST_CASE("ScheduleServiceImpl: 时间模板 CRUD", "[schedule-service]") {
         REQUIRE(total == 4);
         REQUIRE(list.size() == 4);
 
+        SECTION("pagination preserves row order and total at the page boundaries") {
+            const auto first = sut.Query("", 1, 3, total);
+            REQUIRE(total == 4);
+            REQUIRE(first.size() == 3);
+            for (size_t i = 0; i < first.size(); ++i)
+                CHECK(first[i].scheduleId == list[i].scheduleId);
+
+            const auto last = sut.Query("", 2, 3, total);
+            REQUIRE(total == 4);
+            REQUIRE(last.size() == 1);
+            CHECK(last.front().scheduleId == newId);
+
+            total = 0;
+            CHECK(sut.Query("", 65537, 65536, total).empty());
+            CHECK(total == 4);
+        }
+
         SECTION("Update 能够更新用户自定义模板，但不能更新默认模板") {
             MsgScheduleTemplate updateTpl = tpl;
             updateTpl.scheduleName        = "Updated Schedule";

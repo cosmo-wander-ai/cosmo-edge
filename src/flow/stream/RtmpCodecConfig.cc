@@ -310,10 +310,10 @@ void RtmpCodecConfig::SetParameters(const std::vector<uint8_t>& extradata) {
     bool parsed = false;
     switch (codec_type_) {
         case media::VideoCodecType::kH264:
-            parsed = extradata[0] == 1 ? ParseAvcC(extradata) : ParseAnnexBAvc(extradata);
+            parsed = extradata[0] == 1 ? ParseAvcC(extradata) : ParseAnnexBParameters(extradata);
             break;
         case media::VideoCodecType::kH265:
-            parsed = ParseHevcC(extradata);
+            parsed = extradata[0] == 1 ? ParseHevcC(extradata) : ParseAnnexBParameters(extradata);
             break;
         default:
             break;
@@ -323,49 +323,69 @@ void RtmpCodecConfig::SetParameters(const std::vector<uint8_t>& extradata) {
     }
 }
 
-bool RtmpCodecConfig::ParseAnnexBAvc(const std::vector<uint8_t>& data) {
-    // FFmpeg's RTSP demuxer can supply SPS/PPS as Annex B rather than avcC.
-    // Accumulate locally so an incomplete record never replaces valid sets.
-    size_t offset = 0;
-    size_t prefix = 0;
-    if (!FindAnnexBStartCode(data.data(), data.size(), 0, offset, prefix) || offset != 0) {
+bool RtmpCodecConfig::ParseAnnexBParameters(const std::vector<uint8_t>& data) {
+    size_t offset = 0, length = 0;
+    if (!FindAnnexBStartCode(data.data(), data.size(), 0, offset, length) ||
+        !std::all_of(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(offset),
+                     [](uint8_t value) { return value == 0; })) {
         return false;
     }
-    std::vector<uint8_t> parsed_sps;
-    std::vector<uint8_t> parsed_pps;
-    while (true) {
-        const auto nal_start = offset + prefix;
-        size_t next_offset   = 0;
-        size_t next_prefix   = 0;
-        const bool has_next =
-            FindAnnexBStartCode(data.data(), data.size(), nal_start, next_offset, next_prefix);
-        const auto nal_end = has_next ? next_offset : data.size();
-        if (nal_start >= nal_end || (data[nal_start] & 0x80) != 0) {
+
+    // Parse into temporary buffers: a truncated update must never combine new
+    // SPS with old PPS, nor destroy an already usable configuration.
+    std::vector<uint8_t> parsed_vps, parsed_sps, parsed_pps, parsed_sei;
+    bool has_sps = false;
+    for (;;) {
+        const size_t begin = offset + length;
+        size_t next = 0, next_length = 0;
+        const bool more = FindAnnexBStartCode(data.data(), data.size(), begin, next, next_length);
+        size_t end      = more ? next : data.size();
+        while (end > begin && data[end - 1] == 0)
+            --end;
+        if (end <= begin || (data[begin] & 0x80) != 0)
             return false;
-        }
-        const auto nal_type = data[nal_start] & 0x1f;
-        if (nal_type == 7 || nal_type == 8) {
-            auto& destination = nal_type == 7 ? parsed_sps : parsed_pps;
-            if (!AppendParameterSet(destination, data, nal_start, nal_end - nal_start)) {
+
+        std::vector<uint8_t>* destination = nullptr;
+        if (codec_type_ == media::VideoCodecType::kH265) {
+            if (end - begin < 2 || (data[begin + 1] & 7) == 0)
                 return false;
-            }
-        } else if (nal_type != 6 && nal_type != 9) {
-            // SEI and access-unit delimiters may accompany parameter sets;
-            // picture slices do not belong in codec extradata.
+            const auto type = (data[begin] >> 1) & 0x3f;
+            has_sps         = has_sps || type == 33;
+            destination     = type == 32                 ? &parsed_vps
+                              : type == 33               ? &parsed_sps
+                              : type == 34               ? &parsed_pps
+                              : type == 39 || type == 40 ? &parsed_sei
+                                                         : nullptr;
+        } else {
+            const auto type = data[begin] & 0x1f;
+            // VCL NAL units belong to a video packet, not to the decoder
+            // configuration. Only commit complete, parameter-only updates.
+            if (type <= 5 || type == 19 || type == 20 || type == 21)
+                return false;
+            has_sps     = has_sps || type == 7;
+            destination = type == 7 || type == 13 ? &parsed_sps
+                          : type == 8             ? &parsed_pps
+                          : type == 6             ? &parsed_sei
+                                                  : nullptr;
+        }
+        if (destination && !AppendParameterSet(*destination, data, begin, end - begin))
             return false;
-        }
-        if (!has_next) {
+        if (!more)
             break;
-        }
-        offset = next_offset;
-        prefix = next_prefix;
+        offset = next;
+        length = next_length;
     }
-    if (parsed_sps.empty() || parsed_pps.empty()) {
+    if (!has_sps || parsed_pps.empty() ||
+        (codec_type_ == media::VideoCodecType::kH265 && parsed_vps.empty()) ||
+        parsed_vps.size() + parsed_sps.size() + parsed_pps.size() + parsed_sei.size() > kMaxExtradataBytes) {
         return false;
     }
+    vps_ = std::move(parsed_vps);
     sps_ = std::move(parsed_sps);
     pps_ = std::move(parsed_pps);
-    LOG_INFO("ParseAnnexBAvc: extracted SPS({}B) PPS({}B)", sps_.size(), pps_.size());
+    sei_ = std::move(parsed_sei);
+    LOG_INFO("ParseAnnexBParameters: extracted VPS({}B) SPS({}B) PPS({}B)", vps_.size(), sps_.size(),
+             pps_.size());
     return true;
 }
 

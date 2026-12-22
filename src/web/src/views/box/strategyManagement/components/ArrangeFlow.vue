@@ -61,7 +61,6 @@ import { VueFlow, useVueFlow } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
 import dagre from 'dagre'
-import _ from 'lodash'
 import { t } from '@/i18n'
 
 import '@vue-flow/core/dist/style.css'
@@ -70,7 +69,10 @@ import '@vue-flow/controls/dist/style.css'
 import { flowEditorKey } from '@/views/gam/countManagement/arrangeDetail/flow/flowEditorContext.js'
 import { generateActionId } from '@/views/gam/countManagement/arrangeDetail/flow/dataTools.js'
 import { addFlowNode, createFlowGraph, deleteFlowNode, deleteFollowingFlow } from '@/utils/graphEdges.js'
-import { collectFlowData, collectMetaDataParams, createNodeState, updateAtomicList, updateNodeConfig as replaceNodeConfig } from '@/views/gam/countManagement/arrangeDetail/flow/nodeState.js'
+import {
+  collectFlowData, collectMetaDataParams, createInsertedNode, indexFlowActions,
+  parseFlowArray, prepareFlowNodes, updateAtomicList, updateNodeConfig as replaceNodeConfig
+} from '@/views/gam/countManagement/arrangeDetail/flow/nodeState.js'
 import ActionView from '@/views/gam/countManagement/arrangeDetail/flow/ActionView.vue'
 import CustomFormNode from '@/views/gam/countManagement/arrangeDetail/flow/CustomFormNode.vue'
 import StartNode from '@/views/gam/countManagement/arrangeDetail/flow/StartNode.vue'
@@ -158,19 +160,6 @@ const canvasViewport = computed(() => ({
   width: Math.max(1, props.width - (detailPanelNodeId.value && panelDocked.value ? dockedPanelSize.value.width + 12 : 0)),
   height: props.height
 }))
-
-const parseArray = (val) => {
-  if (Array.isArray(val)) return val
-  if (typeof val === 'string' && val.trim()) {
-    try {
-      const r = JSON.parse(val)
-      return Array.isArray(r) ? r : []
-    } catch (e) {
-      return []
-    }
-  }
-  return []
-}
 
 const getNodeDimensions = (node) => {
   // Keep the linkage graph on the same fixed card geometry as algorithm
@@ -431,85 +420,20 @@ provide(flowEditorKey, {
   updateAtomic: handleAtomicUpdate
 })
 
-const getNodeTypeForAction = (action) => {
-  // const category = Number(action?.businessCategory)
-  // if (category === 1) return 'detection'
-  // if (category === 2) return 'customForm'
-  return 'customForm'
-}
+const actionsById = computed(() => indexFlowActions(props.actionList))
 
 const addComponentFromAction = (action) => {
-  const normalized = {
-    ...action,
-    id: action?.id ?? action?.actionId ?? '',
-    actionName: action?.actionName ?? action?.name ?? ''
-  }
-  const type = getNodeTypeForAction(normalized)
-  const label = normalized.actionName || '新节点'
-  addComponentFromDialog(type, label, normalized)
-}
-
-const getEdgeEndpoints = (edgeId) => {
-  const edge = edges.value.find(edge => edge.id === edgeId)
-  return edge || { source: undefined, target: undefined }
-}
-
-const addComponentFromDialog = (type, label, action) => {
   const edgeId = addDialogEdgeId.value
-  if (!edgeId) return
-  const { source, target } = getEdgeEndpoints(edgeId)
-
+  const edge = edges.value.find(edge => edge.id === edgeId)
+  if (!edge) return
+  const { source, target } = edge
   const newNodeId = generateActionId()
-  let flowItem = Array.isArray(newFlowData.value)
-    ? newFlowData.value.find(
-        (f) => f.actionId === (action?.id ?? action?.actionId)
-      )
-    : undefined
-  if (!flowItem) {
-    const preId = source || '-1'
-    flowItem = {
-      actionId: action?.id ?? action?.actionId ?? '',
-      actionName: action?.actionName ?? action?.name ?? '',
-      remark: action?.description ?? action?.remark ?? '',
-      flowActionId: String(newNodeId),
-      preFlowActionId: String(preId),
-      configObject: {
-        webConfig: {
-          labelList: [],
-          labelFilterList: [],
-          metaDataParams: [],
-          atomic: {}
-        },
-        params: []
-      },
-      inputParamConfig: action?.inputParamConfig ?? ''
-    }
-  }
-
-  // 方式一：直接通过 v-model 维护的 nodes/edges 数组更新（更直观、更稳定）
-  const newNode = {
-    id: newNodeId,
-    type,
+  const newNode = createInsertedNode(action, newFlowData.value, {
+    id: newNodeId, source,
     position: { x: addDialogX.value, y: addDialogY.value },
-    data: {
-      label: label || '新节点',
-      selectValue: '',
-      checkedValues: [],
-      inputValue: '',
-      actionId: action?.id ?? action?.actionId,
-      actionName: action?.actionName,
-      actionType: action?.actionType,
-      // businessCategory: action?.businessCategory,
-      description: action?.description ?? action?.remark,
-
-      ...createNodeState(flowItem, {
-        ...(action || {}),
-        actionId: action?.id ?? action?.actionId ?? '',
-        flowActionId: String(newNodeId),
-        inputParamConfig: flowItem?.inputParamConfig ?? action?.inputParamConfig
-      })
-    }
-  }
+    branchConfig: branchInputParamConfig.value,
+    defaultLabel: '新节点'
+  })
   commitGraph(addFlowNode(nodes.value, edges.value, newNode, {
     edgeId, source, target
   }, generateActionId))
@@ -518,53 +442,14 @@ const addComponentFromDialog = (type, label, action) => {
 }
 
 const rebuildFlowGraph = () => {
-  const items = Array.isArray(newFlowData.value) ? newFlowData.value : []
+  const items = newFlowData.value
 
   detailPanelNodeId.value = null
   closeEdgeMenu()
   addDialogVisible.value = false
 
-  const actionMap = new Map(
-    (Array.isArray(props.actionList) ? props.actionList : []).map((a) => [
-      a.id,
-      a
-    ])
-  )
-  const makeType = (item) => {
-    const meta = actionMap.get(item.actionId)
-    return 'customForm'
-  }
-
-  const dataNodes = items.map((item) => {
-    let newInputParamConfig = {}
-    if (item.actionId === 'BA_90002') {
-      newInputParamConfig = branchInputParamConfig.value
-    } else {
-      const action = _.find(props.actionList, { id: item.actionId })
-      if (action) {
-        newInputParamConfig = action.inputParamConfig
-      }
-    }
-    return {
-      id: String(item.flowActionId),
-      type: makeType(item),
-      position: { x: 0, y: 0 },
-      data: {
-        label: item.actionName || '节点',
-        actionId: item.actionId,
-        actionName: item.actionName,
-        // businessCategory: actionMap.get(item.actionId)?.businessCategory,
-        description: item.remark,
-
-        ...createNodeState(item, {
-          actionId: item.actionId,
-          actionName: item.actionName,
-          remark: item.remark,
-          flowActionId: item.flowActionId,
-          inputParamConfig: newInputParamConfig
-        })
-      }
-    }
+  const dataNodes = prepareFlowNodes(items, actionsById.value, {
+    branchConfig: branchInputParamConfig.value, defaultLabel: '节点'
   })
   commitGraph(createFlowGraph(items, dataNodes, generateActionId, Date.now()))
 
@@ -622,24 +507,8 @@ watch(
   [() => props.strategyId, () => props.workFlow],
   ([, newVal]) => {
     detailPanelNodeId.value = null
-    newFlowData.value = parseArray(newVal)
+    newFlowData.value = parseFlowArray(newVal)
     atomicList.value = []
-    if (newFlowData.value) {
-      newFlowData.value.forEach((item) => {
-        if (item.actionId === 'BA_90002') {
-          Object.assign(item, {
-            inputParamConfig: branchInputParamConfig.value
-          })
-        } else {
-          const action = _.find(props.actionList, { id: item.actionId })
-          if (action) {
-            Object.assign(item, { inputParamConfig: action.inputParamConfig })
-          }
-        }
-      })
-    } else {
-      newFlowData.value = []
-    }
     rebuildFlowGraph()
   },
   { immediate: true, deep: true }

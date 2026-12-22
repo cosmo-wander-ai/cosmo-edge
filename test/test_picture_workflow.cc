@@ -1,3 +1,4 @@
+#include <functional>
 #include <future>
 #include <nlohmann/json.hpp>
 #include <string_view>
@@ -43,6 +44,7 @@ public:
     size_t seen{0};
     bool modelIds{false};
     bool negativeVlm{false};
+    std::function<void(AlgData&)> infer;
     std::vector<MsgDynamicKeyValue> parameters;
     bool SetParam(const std::string&, std::vector<MsgDynamicKeyValue>& values) override {
         parameters = values;
@@ -59,6 +61,8 @@ public:
         if (modelIds && data->chanDataDetect.detRet)
             for (auto& target : data->chanDataDetect.detRet->targets)
                 target.targetId = "model-generated-uuid";
+        if (infer)
+            infer(*data);
         return status;
     }
 };
@@ -191,6 +195,90 @@ TEST_CASE("Picture business results execute rules and reset request parameters",
     request.resultMode = "legacy";
     REQUIRE(runtime.ExecutePicture(task, Input(), request, response, rendered) == util::ErrorEnum::Success);
     REQUIRE(nlohmann::json(response)["resData"].contains("areaList"));
+}
+
+TEST_CASE("Picture model selections apply to each detection and classifier score",
+          "[picture][workflow][selected-labels]") {
+    const auto configured = [](std::string id, std::string_view kind, std::string parent, std::string label) {
+        nlohmann::json saved                            = Node(id, kind, parent);
+        saved["configObject"]["webConfig"]["labelList"] = {{{"class_name", label}}};
+        return saved.get<ActionNode>();
+    };
+    auto task     = Task();
+    auto detect   = configured("det", PADetect_Code, "-1", "pedestrian");
+    auto classify = configured("helmet", PAClassify_Code, "det", "pedSafeHelmet");
+    REQUIRE(nlohmann::json(classify).get<ActionNode>().pictureLabels == classify.pictureLabels);
+    auto detector   = std::make_shared<FakePictureAction>(detect);
+    detector->infer = [](AlgData& data) {
+        auto& targets = data.chanDataDetect.detRet->targets;
+        targets.clear();
+        for (const auto* label : {"pedestrian", "pedestrian", "pedestrian", "vehicle"}) {
+            AiDetectRstEl person;
+            person.confidence.label      = label;
+            person.confidence.confidence = 0.99F;
+            person.box                   = util::Box(static_cast<int>(targets.size()) * 50, 5, 40, 60);
+            targets.push_back(person);
+        }
+    };
+    auto classifier   = std::make_shared<FakePictureAction>(classify);
+    classifier->infer = [](AlgData& data) {
+        for (auto& person : data.chanDataDetect.detRet->targets) {
+            const float helmet = person.box.x == 0 ? 0.95F : (person.box.x == 50 ? 0.8F : 0.03F);
+            person.classifyRst.push_back({"pedSafeHelmet", "helmet", helmet});
+            person.classifyRst.push_back({"hatless", "helmet", 1.0F - helmet});
+        }
+    };
+    task->actions.push_back({detect, detector, {}});
+    task->actions.push_back({classify, classifier, {Param("aiParam.hatless.confidence", "0.1")}});
+    AddRule(task, Node("out", PAOutput_Code, "helmet"));
+    MsgPTaskDetectPicRecv request;
+    request.taskConfig.params = {Param("aiParam.pedSafeHelmet.confidence", "0.8")};
+    size_t expected           = 2;
+    SECTION("two helmets including a threshold tie") {
+        REQUIRE(classify.pictureLabels->size() == 1);
+    }
+    SECTION("a lower scoring selected class cannot replace the classifier winner") {
+        request.taskConfig.params = {Param("aiParam.pedSafeHelmet.confidence", "0.01")};
+    }
+    SECTION("two selected classes") {
+        expected = 3;
+        task->actions[1].action.pictureLabels->insert("hatless");
+        request.taskConfig.params.push_back(Param("aiParam.hatless.confidence", "0.8"));
+    }
+    SECTION("an explicit empty selection matches nobody") {
+        expected = 0;
+        task->actions[1].action.pictureLabels->clear();
+    }
+    SECTION("a layout without selection metadata keeps its raw classification results") {
+        expected = 3;
+        task->actions[1].action.pictureLabels.reset();
+    }
+    const auto& labels = task->actions[1].action.pictureLabels;
+    PTaskBase runtime;
+    MsgPTaskDetectPicSend response;
+    AlgDataPtr rendered;
+    REQUIRE(runtime.ExecutePicture(task, Input(), request, response, rendered) == util::ErrorEnum::Success);
+    REQUIRE(classifier->seen == 3);
+    REQUIRE(response.resData.targetList.size() == expected);
+    REQUIRE(response.resData.outputs.at(0).matchedCount == expected);
+    REQUIRE(response.resData.outputs.at(0).targetIds.size() == expected);
+    REQUIRE(rendered->chanDataDetect.detRet->targets.size() == expected);
+    for (size_t i = 0; i < expected; ++i) {
+        const auto& target = response.resData.targetList[i];
+        REQUIRE(target.confidence.at(0).label == "pedestrian");
+        if (labels) {
+            REQUIRE(target.classification);
+            REQUIRE(target.classification->confidence < target.confidence.at(0).confidence);
+            REQUIRE(target.classification->label == (i == 2 ? "hatless" : "pedSafeHelmet"));
+            REQUIRE(target.confidence.size() == 1 + labels->size());
+            REQUIRE(nlohmann::json(target).at("classification").at("confidence") ==
+                    target.classification->confidence);
+        } else {
+            REQUIRE(target.classification);
+            REQUIRE(target.classification->label == (i == 2 ? "hatless" : "pedSafeHelmet"));
+            REQUIRE(target.confidence.size() == 3);
+        }
+    }
 }
 
 TEST_CASE("Picture VLM answers survive negative selection and forks without duplicates", "[picture][vlm]") {

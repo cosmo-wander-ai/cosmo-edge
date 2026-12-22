@@ -3,14 +3,18 @@
 #include "api/MessageThingsLibHandler.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 
 #include "api/StagedImageInput.h"
 #include "db/TransactionGuard.h"
+#include "media/VideoFrame.h"
 #include "service/camera/ICameraTaskConfig.h"
+#include "service/detail/ServiceRegistry.h"
 #include "service/face/IArticlesReidDaoService.h"
 #include "service/media/IVideoFrameCodec.h"
+#include "service/media/IVideoFrameTransform.h"
 #include "util/CipherUtil.h"
 #include "util/ErrorCode.h"
 #include "util/FileUtil.h"
@@ -79,12 +83,16 @@ ThingsLib::MsgModifyThingsLibSend MessageThingsLibHandler::Handle(ThingsLib::Msg
 ThingsLib::MsgDeleteThingsLibSend MessageThingsLibHandler::Handle(ThingsLib::MsgDeleteThingsLibRecv&& data,
                                                                   std::error_condition& /*errc*/) {
     ThingsLib::MsgDeleteThingsLibSend ret{};
-    for (auto& id : data.thingsLibIdList) {
-        if (!dao_svc_.RemoveArticlesReidLib(id.ToString())) {
+    auto libraryLock = camera_task_config_.LockLibraryDeletion();
+    for (const auto& id : data.thingsLibIdList) {
+        const auto inUse = camera_task_config_.LibraryInUse(key::target::PARAM_COMMODITY_SET, id.ToString());
+        if (inUse || !dao_svc_.RemoveArticlesReidLib(id.ToString())) {
+            const auto error = inUse ? util::ErrorEnum::LibraryInUse : util::ErrorEnum::DatabaseFailed;
             MsgResultThingsLibInfo fail{};
             fail.failedThingsLibId = id;
-            fail.resCode           = static_cast<uint32_t>(util::ErrorEnum::DatabaseFailed);
-            fail.resMsg            = std::error_condition(util::ErrorEnum::DatabaseFailed).message();
+            fail.resCode           = static_cast<uint32_t>(error);
+            fail.resMsg =
+                inUse ? "api.error." + util::ErrorEnumName(error) : std::error_condition(error).message();
             ret.resData.failedThingsLibList.push_back(std::move(fail));
         }
     }
@@ -164,10 +172,34 @@ ThingsLib::MsgQueryThingsPicturesSend MessageThingsLibHandler::Handle(
 ThingsLib::MsgGetThingsPictureSend MessageThingsLibHandler::Handle(ThingsLib::MsgGetThingsPictureRecv&& data,
                                                                    std::error_condition& errc) {
     ThingsLib::MsgGetThingsPictureSend ret{};
+    if (data.rect &&
+        (data.rect->w <= 0.0 || data.rect->h <= 0.0 || data.rect->x >= 1.0 || data.rect->y >= 1.0)) {
+        errc = util::ErrorEnum::InvalidParam;
+        return ret;
+    }
     auto picture = camera_task_config_.CaptureImage(data.cameraId);
     if (!picture) {
         errc = util::ErrorEnum::ImageCatchFailed;
         return ret;
+    }
+    if (data.rect) {
+        const auto& rect  = *data.rect;
+        const auto width  = picture->GetWidth();
+        const auto height = picture->GetHeight();
+        const auto left   = static_cast<int>(std::lround(rect.x * width));
+        const auto top    = static_cast<int>(std::lround(rect.y * height));
+        const auto right  = static_cast<int>(std::lround(std::min(1.0, rect.x + rect.w) * width));
+        const auto bottom = static_cast<int>(std::lround(std::min(1.0, rect.y + rect.h) * height));
+        if (right <= left || bottom <= top) {
+            errc = util::ErrorEnum::InvalidParam;
+            return ret;
+        }
+        auto& transform = service::ServiceRegistry::Instance().Get<service::IVideoFrameTransform>();
+        picture         = transform.Crop(picture, {left, top, right - left, bottom - top});
+        if (!picture) {
+            errc = util::ErrorEnum::ImageCatchFailed;
+            return ret;
+        }
     }
     auto jpeg = video_codec_.EncodeJpeg(picture);
     if (jpeg.empty()) {
@@ -196,6 +228,7 @@ ThingsLib::MsgAddLibThingsSend MessageThingsLibHandler::Handle(ThingsLib::MsgAdd
         throw util::ErrorMessage(util::ErrorEnum::ParameterException, "Object list cannot be empty");
     }
 
+    auto libraryLock = camera_task_config_.LockLibraryUpdate();
     for (auto& thing : data.thingsList) {
         std::string thingId = util::GenerateUUID();
         std::vector<uint8_t> picBin;
@@ -207,8 +240,12 @@ ThingsLib::MsgAddLibThingsSend MessageThingsLibHandler::Handle(ThingsLib::MsgAdd
             // pictureUrl is joined under the base dir and must stay confined to it to block
             // path traversal (CWE-22).
             const auto base_dir = cosmo::path::GetBaseDir();
-            const std::string src_path =
-                (std::filesystem::path(base_dir) / thing.pictureUrl.ToString()).string();
+            auto picture_path   = std::filesystem::path(thing.pictureUrl.ToString());
+            if (picture_path.parent_path() ==
+                cosmo::path::GetWebDir(cosmo::path::GetArticlesReidLibPhotoDir())) {
+                picture_path = picture_path.relative_path();
+            }
+            const auto src_path = (std::filesystem::path(base_dir) / picture_path).string();
             if (!cosmo::path::IsWithinRoot(base_dir, src_path) || !util::FileExist(src_path)) {
                 LOG_WARN(
                     "AddLibThings skip: path outside base dir or not found, pictureUrl:{} "
@@ -238,7 +275,11 @@ ThingsLib::MsgAddLibThingsSend MessageThingsLibHandler::Handle(ThingsLib::MsgAdd
         }
         // Enter database with empty features first, complete object feature extraction pipeline later
         if (!dao_svc_.AddArticlesReid(thingId, data.thingsLibId.ToString(), thing.pictureName, {})) {
-            LOG_WARN("AddLibThings skip: database insert failed for thingId: {}", thingId);
+            // The library may have been deleted before this request acquired its lock.
+            std::error_code cleanupError;
+            std::filesystem::remove(jpgPath, cleanupError);
+            LOG_WARN("AddLibThings skip: database insert failed for thingId: {}, cleanup: {}", thingId,
+                     cleanupError.message());
             continue;
         }
         ret.resData.thingsId.push_back(thingId);
@@ -281,6 +322,7 @@ ThingsLib::MsgAddLibThingsSend MessageThingsLibHandler::Handle(ThingsLib::MsgAdd
 ThingsLib::MsgBindTaskThingsLibSend MessageThingsLibHandler::Handle(
     ThingsLib::MsgBindTaskThingsLibRecv&& data, std::error_condition& errc) {
     ThingsLib::MsgBindTaskThingsLibSend ret{};
+    auto libraryLock = camera_task_config_.LockLibraryUpdate();
     std::vector<std::string> bindLibs;
 
     if (data.searchAll || data.thingsLibId.empty()) {
@@ -310,6 +352,7 @@ ThingsLib::MsgBindTaskThingsLibSend MessageThingsLibHandler::Handle(
 ThingsLib::MsgDeleteLibThingsSend MessageThingsLibHandler::Handle(ThingsLib::MsgDeleteLibThingsRecv&& data,
                                                                   std::error_condition& errc) {
     ThingsLib::MsgDeleteLibThingsSend ret{};
+    auto libraryLock = camera_task_config_.LockLibraryDeletion();
     if (data.removeAll) {
         if (!data.thingsLibId.empty()) {
             if (!dao_svc_.ClearArticlesReidLib(data.thingsLibId)) {
@@ -318,14 +361,14 @@ ThingsLib::MsgDeleteLibThingsSend MessageThingsLibHandler::Handle(ThingsLib::Msg
         } else {
             for (const auto& id : dao_svc_.GetAllArticlesReidLibs()) {
                 if (!dao_svc_.ClearArticlesReidLib(id)) {
-                    LOG_WARN("ClearArticlesReidLib failed for lib: {}", id);
+                    errc = util::ErrorEnum::DatabaseFailed;
                 }
             }
         }
         return ret;
     }
     for (auto& thingsId : data.thingsIdList) {
-        if (!dao_svc_.RemoveArticlesReid(thingsId)) {
+        if (!dao_svc_.RemoveArticlesReid(thingsId, data.thingsLibId)) {
             MsgResultInfo fail{};
             fail.id      = thingsId;
             fail.resCode = static_cast<uint32_t>(util::ErrorEnum::DatabaseFailed);

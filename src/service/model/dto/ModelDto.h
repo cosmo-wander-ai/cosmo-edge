@@ -64,6 +64,7 @@ namespace Model {
         std::string id;
         std::string modelName;
         std::string modelCode;
+        std::string modelType;
         std::string gpuCode;
         std::string updateTime;
         std::string version;
@@ -352,9 +353,9 @@ namespace Model {
         std::string label;
         std::vector<MsgAtomicModelLabel> labelList;
         std::string modelType;
-        std::vector<MsgAtomicModelBehaviorScore> behaviorScores;
         std::vector<InferenceInputSize> inputSizes;
         InferenceInputSize defaultInputSize;
+        std::vector<MsgAtomicModelBehaviorScore> behaviorScores;
         friend void to_json(nlohmann::json& j, const MsgAtomicModel& v);
         friend void from_json(const nlohmann::json& j, MsgAtomicModel& v);
     };

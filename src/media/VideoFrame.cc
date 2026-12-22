@@ -16,7 +16,6 @@
 #include "mem/MemoryPoolMng.h"
 #include "util/Log.h"
 #include "util/TimingConstants.h"
-#include "util/UuidUtil.h"
 
 namespace cosmo {
 namespace media {
@@ -65,8 +64,8 @@ namespace media {
 #endif
         frame_index_ = frameIndex;
         timestamp_   = ts;
-        uuid_        = util::GenerateUUID();
-        active_      = true;
+        util::GenerateUUID(uuid_);
+        active_ = true;
     }
 
     VideoFrame::VideoFrame(int w, int h, PixelFormat fmt, uint64_t frameIndex, int64_t ts,
@@ -74,14 +73,14 @@ namespace media {
         const auto frame_size = PixelFormatUtils::CalculateFrameSize(w, h, fmt);
         if (!frame_size || !materializer)
             return;
-        pixel_fmt_     = fmt;
-        width_         = static_cast<size_t>(w);
-        height_        = static_cast<size_t>(h);
-        channel_       = PixelFormatUtils::PixelFormatChannels(fmt);
-        size_          = *frame_size;
-        frame_index_   = frameIndex;
-        timestamp_     = ts;
-        uuid_          = util::GenerateUUID();
+        pixel_fmt_   = fmt;
+        width_       = static_cast<size_t>(w);
+        height_      = static_cast<size_t>(h);
+        channel_     = PixelFormatUtils::PixelFormatChannels(fmt);
+        size_        = *frame_size;
+        frame_index_ = frameIndex;
+        timestamp_   = ts;
+        util::GenerateUUID(uuid_);
         deferred_data_ = std::make_shared<DeferredData>(std::move(materializer));
         active_        = true;
 #ifdef COSMO_AXERA_FACE_ISOLATED_DEVICE_TEST
@@ -93,14 +92,14 @@ namespace media {
         const auto frame_size = PixelFormatUtils::CalculateFrameSize(w, h, fmt);
         if (!frame_size)
             return;
-        pixel_fmt_     = fmt;
-        width_         = static_cast<size_t>(w);
-        height_        = static_cast<size_t>(h);
-        channel_       = PixelFormatUtils::PixelFormatChannels(fmt);
-        size_          = *frame_size;
-        frame_index_   = frameIndex;
-        timestamp_     = ts;
-        uuid_          = util::GenerateUUID();
+        pixel_fmt_   = fmt;
+        width_       = static_cast<size_t>(w);
+        height_      = static_cast<size_t>(h);
+        channel_     = PixelFormatUtils::PixelFormatChannels(fmt);
+        size_        = *frame_size;
+        frame_index_ = frameIndex;
+        timestamp_   = ts;
+        util::GenerateUUID(uuid_);
         metadata_only_ = true;
         active_        = true;
 #ifdef COSMO_AXERA_FACE_ISOLATED_DEVICE_TEST
@@ -125,7 +124,7 @@ namespace media {
             stream_index_  = data.GetStreamIndex();
             active_        = data.Active();
             metadata_only_ = data.metadata_only_;
-            uuid_          = util::GenerateUUID();
+            util::GenerateUUID(uuid_);
 
             block_           = data.block_;
             host_frame_data_ = data.host_frame_data_;
@@ -234,7 +233,7 @@ namespace media {
     }
 
     std::string VideoFrame::GetName() const {
-        return uuid_;
+        return uuid_.data();
     }
 
     uint8_t* VideoFrame::GetHostData() {

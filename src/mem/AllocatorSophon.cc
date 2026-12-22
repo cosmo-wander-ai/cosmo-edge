@@ -17,21 +17,17 @@ Block* AllocatorSophon::Allocate(size_t size) {
 
     auto handle = reinterpret_cast<bm_handle_t>(ctx_.GetMemoryHandle());
 
-    // RAII: unique_ptr manages bm_device_mem_t lifetime instead of raw malloc/free.
-    auto device_mem = std::make_unique<bm_device_mem_t>();
-
     if (size > std::numeric_limits<unsigned int>::max()) {
         return nullptr;
     }
 
+    auto block      = std::make_unique<Block>();
+    auto device_mem = std::make_unique<bm_device_mem_t>();
     auto ret = bm_malloc_device_byte_heap(handle, device_mem.get(), 1, static_cast<unsigned int>(size));
     if (ret != bm_status_t::BM_SUCCESS) {
         return nullptr;
     }
 
-    // RAII: unique_ptr manages Block lifetime; release() transfers ownership
-    // to the caller (FixedBlockPool) which manages the raw pointer in its pool.
-    auto block  = std::make_unique<Block>();
     block->data = reinterpret_cast<uint8_t*>(device_mem.release());
     block->size = size;
 

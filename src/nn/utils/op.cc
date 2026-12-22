@@ -55,7 +55,11 @@ std::string CropResize::Description() {
     return stream.str();
 }
 
-YoloPost::YoloPost(std::string name_) : Op(std::move(name_)) {}
+YoloPost::YoloPost(std::string name_) : Op(std::move(name_)) {
+    // Decoded person-attribute rows retain model order unless NMS is explicitly enabled.
+    if (name == "yolo26_person_attributes_postprocess")
+        nms_threshold = 1.0f;
+}
 YoloPost::~YoloPost() {}
 std::string YoloPost::Description() {
     std::stringstream stream;

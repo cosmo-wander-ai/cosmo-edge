@@ -545,10 +545,8 @@ export default {
       let stagedUpload
       try {
         stagedUpload = await uploadFileInChunks(params.file, {
+          api: this.$API,
           purpose: UploadPurpose.ALGORITHM,
-          uploadChunk: formData => this.$API.uploadAtomicModelTemp(formData),
-          cancelUpload: data => this.$API.cancelAtomicModelUpload(data),
-          getCapabilities: () => this.$API.getUploadCapabilities(),
           onProgress: progress => {
             if (typeof params.onProgress === 'function') {
               params.onProgress({ percent: progress.percent })

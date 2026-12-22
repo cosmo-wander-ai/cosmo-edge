@@ -42,6 +42,9 @@ int DoNetCards(const NetCardInfo& main, const NetCardInfo& sub);
 
 // Set DNS
 void DnsEffect(const std::vector<std::string>& dns_servers);
+#ifdef COSMO_NN_USE_RKNN_BACKEND
+bool ApplyActiveNetworkManagerDns(const std::vector<std::string>& dns_servers);
+#endif
 
 // Get network interface info
 std::vector<NetCardInfo> GetIpInfos();

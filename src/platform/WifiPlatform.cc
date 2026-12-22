@@ -25,10 +25,12 @@
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 
 #include "cryptopp/pwdbased.h"
 #include "cryptopp/sha.h"
+#include "platform/WifiNetworkManager.h"
 #include "util/Exec.h"
 
 namespace cosmo::platform {
@@ -108,6 +110,16 @@ namespace {
         while (!value.empty() && (value.back() == '\n' || value.back() == '\r'))
             value.pop_back();
         return value;
+    }
+    std::string StatusValue(const std::string& status, const std::string& key) {
+        const auto marker = key + "=";
+        auto begin        = status.find(marker);
+        while (begin != std::string::npos && begin != 0 && status[begin - 1] != '\n')
+            begin = status.find(marker, begin + marker.size());
+        if (begin == std::string::npos)
+            return {};
+        begin += marker.size();
+        return status.substr(begin, status.find('\n', begin) - begin);
     }
     int Run(const std::vector<std::string>& args, std::string& output) {
         std::vector<std::string> bounded{"timeout", "10s"};
@@ -235,7 +247,8 @@ namespace {
             return false;
 #endif
         }
-        nlohmann::json Snapshot(const std::string& interface_name) override {
+        nlohmann::json Snapshot(const std::string& interface_name, const nlohmann::json&,
+                                WifiChange) override {
             nlohmann::json files = nlohmann::json::object();
             for (const auto& file :
                  {SupplicantFile(interface_name), paths_.network_file, std::string(kWiredDropIn)}) {
@@ -290,12 +303,46 @@ namespace {
             }
             throw std::runtime_error("serviceUnavailable");
         }
-        std::string Request(const std::string& interface_name, const std::string& command) override {
+        WifiLinkStatus LinkStatus(const std::string& interface_name) override {
+            const auto status = Request(interface_name, "STATUS");
+            const auto state  = StatusValue(status, "wpa_state");
+            if (state.empty())
+                throw std::runtime_error("serviceUnavailable");
+            WifiLinkStatus link{WifiLinkState::kDisconnected, DecodeSsid(StatusValue(status, "ssid")), {}};
+            if (state == "COMPLETED")
+                link.state = WifiLinkState::kAssociated;
+            else if (state != "DISCONNECTED" && state != "INACTIVE" && state != "INTERFACE_DISABLED")
+                link.state = WifiLinkState::kConnecting;
+            return link;
+        }
+        WifiLinkStatus ConnectionStatus(const std::string& interface_name, const nlohmann::json&,
+                                        const WifiOperationWait& wait) override {
+            const auto event = WaitEvent(interface_name, std::min(wait.Remaining(), wait.poll_interval));
+            if (event.find("WRONG_KEY") != std::string::npos ||
+                event.find("AUTH-REJECT") != std::string::npos ||
+                event.find("SSID-TEMP-DISABLED") != std::string::npos)
+                throw std::runtime_error("authenticationFailed");
+            return LinkStatus(interface_name);
+        }
+        nlohmann::json Scan(const std::string& interface_name, const WifiOperationWait& wait) override {
+            DrainEvents(interface_name);
+            if (Request(interface_name, "SCAN").find("OK") != 0)
+                throw std::runtime_error("scanFailed");
+            while (wait.Active()) {
+                const auto event = WaitEvent(interface_name, std::min(wait.Remaining(), wait.poll_interval));
+                if (event.find("CTRL-EVENT-SCAN-FAILED") != std::string::npos)
+                    throw std::runtime_error("scanFailed");
+                if (event.find("CTRL-EVENT-SCAN-RESULTS") != std::string::npos)
+                    return ParseWifiScanResults(Request(interface_name, "SCAN_RESULTS"));
+            }
+            throw std::runtime_error(wait.stopped ? "interrupted" : "scanTimeout");
+        }
+        std::string Request(const std::string& interface_name, const std::string& command) {
             CheckInterface(interface_name);
             ControlSocket socket(paths_.control_dir + "/" + interface_name);
             return socket.Request(command);
         }
-        std::string WaitEvent(const std::string& interface_name, std::chrono::milliseconds timeout) override {
+        std::string WaitEvent(const std::string& interface_name, std::chrono::milliseconds timeout) {
             CheckInterface(interface_name);
             if (!events_ || event_interface_ != interface_name) {
                 events_ = std::make_unique<ControlSocket>(paths_.control_dir + "/" + interface_name);
@@ -307,8 +354,10 @@ namespace {
             }
             return events_->Receive(timeout);
         }
-        void Apply(const std::string& interface_name, const nlohmann::json& settings) override {
+        void Apply(const std::string& interface_name, nlohmann::json& settings, const nlohmann::json&,
+                   const WifiOperationWait&) override {
             CheckInterface(interface_name);
+            DrainEvents(interface_name);
             WritePrivateFile(SupplicantFile(interface_name), WifiSupplicantConfig(settings, true));
             WriteNetworkFile(paths_.network_file, WifiNetworkConfig(interface_name, settings));
             WriteNetworkFile(kWiredDropIn, "[DHCPv4]\nRouteMetric=100\n");
@@ -395,7 +444,7 @@ namespace {
             RunChecked({"systemctl", auto_connect ? "enable" : "disable", Unit(interface_name)},
                        "saveFailed");
         }
-        void Clear(const std::string& interface_name, bool forget) override {
+        void Clear(const std::string& interface_name, const nlohmann::json&, bool forget) override {
             std::string ignored;
             if (!forget) {
                 if (Request(interface_name, "DISCONNECT").find("OK") != 0)
@@ -420,89 +469,7 @@ namespace {
                        "disconnectFailed");
         }
         bool HasAddressConflict(const std::string& interface_name, const std::string& address) override {
-            CheckInterface(interface_name);
-            const auto index = if_nametoindex(interface_name.c_str());
-            const int fd     = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETH_P_ARP));
-            if (fd < 0 || index == 0) {
-                if (fd >= 0)
-                    close(fd);
-                throw std::runtime_error("addressConflictCheckUnavailable");
-            }
-            struct SocketCloser {
-                int fd;
-                ~SocketCloser() {
-                    close(fd);
-                }
-            } socket_closer{fd};
-            ifreq request{};
-            std::memcpy(request.ifr_name, interface_name.c_str(), interface_name.size() + 1);
-            if (ioctl(fd, SIOCGIFHWADDR, &request) != 0)
-                throw std::runtime_error("addressConflictCheckFailed");
-            ifaddrs* raw_interfaces = nullptr;
-            if (getifaddrs(&raw_interfaces) != 0)
-                throw std::runtime_error("addressConflictCheckFailed");
-            const std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> local_interfaces(raw_interfaces,
-                                                                                    freeifaddrs);
-            std::vector<std::array<unsigned char, 6>> local_macs;
-            for (auto* entry = raw_interfaces; entry; entry = entry->ifa_next) {
-                if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_PACKET)
-                    continue;
-                const auto* link = reinterpret_cast<const sockaddr_ll*>(entry->ifa_addr);
-                if (link->sll_halen != 6)
-                    continue;
-                std::array<unsigned char, 6> mac{};
-                std::copy_n(link->sll_addr, mac.size(), mac.begin());
-                local_macs.push_back(mac);
-            }
-            std::array<unsigned char, 42> packet{};
-            std::fill_n(packet.begin(), 6, 0xff);
-            std::copy_n(reinterpret_cast<unsigned char*>(request.ifr_hwaddr.sa_data), 6, packet.begin() + 6);
-            // Ethernet header followed by an RFC 5227 ARP probe (sender IPv4 is zero).
-            packet[12] = 0x08;
-            packet[13] = 0x06;
-            packet[14] = 0;
-            packet[15] = 1;
-            packet[16] = 0x08;
-            packet[17] = 0;
-            packet[18] = 6;
-            packet[19] = 4;
-            packet[20] = 0;
-            packet[21] = 1;
-            std::copy_n(packet.begin() + 6, 6, packet.begin() + 22);
-            in_addr candidate{};
-            if (inet_pton(AF_INET, address.c_str(), &candidate) != 1)
-                throw std::runtime_error("invalidIpv4");
-            std::memcpy(packet.data() + 38, &candidate.s_addr, 4);
-            std::array<unsigned char, 4> candidate_bytes{};
-            std::memcpy(candidate_bytes.data(), &candidate.s_addr, candidate_bytes.size());
-            sockaddr_ll destination{};
-            destination.sll_family   = AF_PACKET;
-            destination.sll_protocol = htons(ETH_P_ARP);
-            destination.sll_ifindex  = static_cast<int>(index);
-            destination.sll_halen    = 6;
-            std::fill_n(destination.sll_addr, 6, 0xff);
-            if (bind(fd, reinterpret_cast<sockaddr*>(&destination), sizeof(destination)) != 0)
-                throw std::runtime_error("addressConflictCheckFailed");
-            for (int probe = 0; probe < 3; ++probe) {
-                if (sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<sockaddr*>(&destination),
-                           sizeof(destination)) != static_cast<ssize_t>(packet.size()))
-                    throw std::runtime_error("addressConflictCheckFailed");
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
-                while (std::chrono::steady_clock::now() < deadline) {
-                    pollfd descriptor{fd, POLLIN, 0};
-                    const int count = poll(&descriptor, 1, 50);
-                    if (count < 0 && errno != EINTR)
-                        throw std::runtime_error("addressConflictCheckFailed");
-                    if (count <= 0)
-                        continue;
-                    std::array<unsigned char, 2048> response{};
-                    const auto length = recv(fd, response.data(), response.size(), MSG_DONTWAIT);
-                    if (length > 0 && IsConflictingArpPacket(response.data(), static_cast<size_t>(length),
-                                                             candidate_bytes, local_macs))
-                        return true;
-                }
-            }
-            return false;
+            return ProbeWifiAddressConflict(interface_name, address);
         }
         void UpdateDnsRoute(const std::string& current_interface) override {
             for (const auto& info : ReadNetworkInterfaces()) {
@@ -520,6 +487,11 @@ namespace {
         }
 
     private:
+        void DrainEvents(const std::string& interface_name) {
+            for (int i = 0; i < 256 && !WaitEvent(interface_name, std::chrono::milliseconds(0)).empty();
+                 ++i) {
+            }
+        }
         void CheckInterface(const std::string& name) const {
             if (!ValidName(name))
                 throw std::runtime_error("invalidInterface");
@@ -537,6 +509,120 @@ namespace {
         std::string event_interface_;
     };
 }  // namespace
+
+bool IsValidWifiInterfaceName(const std::string& name) {
+    return ValidName(name);
+}
+
+int WifiIpv4Prefix(const std::string& mask) {
+    return Prefix(mask);
+}
+
+std::string IWifiPlatform::SelectInterface() {
+    for (const auto& info : Interfaces())
+        if (info.type == "wifi")
+            return info.interface_name;
+    return {};
+}
+
+bool WifiOperationWait::Active() const {
+    return !stopped && std::chrono::steady_clock::now() < deadline;
+}
+
+std::chrono::milliseconds WifiOperationWait::Remaining() const {
+    return std::max(std::chrono::milliseconds::zero(), std::chrono::ceil<std::chrono::milliseconds>(
+                                                           deadline - std::chrono::steady_clock::now()));
+}
+
+void WifiOperationWait::Pause() const {
+    std::this_thread::sleep_for(std::min(poll_interval, Remaining()));
+}
+
+bool ProbeWifiAddressConflict(const std::string& interface_name, const std::string& address) {
+    if (!ValidName(interface_name))
+        throw std::runtime_error("invalidInterface");
+    const auto index = if_nametoindex(interface_name.c_str());
+    const int fd     = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETH_P_ARP));
+    if (fd < 0 || index == 0) {
+        if (fd >= 0)
+            close(fd);
+        throw std::runtime_error("addressConflictCheckUnavailable");
+    }
+    struct SocketCloser {
+        int fd;
+        ~SocketCloser() {
+            close(fd);
+        }
+    } socket_closer{fd};
+    ifreq request{};
+    std::memcpy(request.ifr_name, interface_name.c_str(), interface_name.size() + 1);
+    if (ioctl(fd, SIOCGIFHWADDR, &request) != 0)
+        throw std::runtime_error("addressConflictCheckFailed");
+    ifaddrs* raw_interfaces = nullptr;
+    if (getifaddrs(&raw_interfaces) != 0)
+        throw std::runtime_error("addressConflictCheckFailed");
+    const std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> local_interfaces(raw_interfaces, freeifaddrs);
+    std::vector<std::array<unsigned char, 6>> local_macs;
+    for (auto* entry = raw_interfaces; entry; entry = entry->ifa_next) {
+        if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_PACKET)
+            continue;
+        const auto* link = reinterpret_cast<const sockaddr_ll*>(entry->ifa_addr);
+        if (link->sll_halen != 6)
+            continue;
+        std::array<unsigned char, 6> mac{};
+        std::copy_n(link->sll_addr, mac.size(), mac.begin());
+        local_macs.push_back(mac);
+    }
+    std::array<unsigned char, 42> packet{};
+    std::fill_n(packet.begin(), 6, 0xff);
+    std::copy_n(reinterpret_cast<unsigned char*>(request.ifr_hwaddr.sa_data), 6, packet.begin() + 6);
+    // Ethernet header followed by an RFC 5227 ARP probe (sender IPv4 is zero).
+    packet[12] = 0x08;
+    packet[13] = 0x06;
+    packet[14] = 0;
+    packet[15] = 1;
+    packet[16] = 0x08;
+    packet[17] = 0;
+    packet[18] = 6;
+    packet[19] = 4;
+    packet[20] = 0;
+    packet[21] = 1;
+    std::copy_n(packet.begin() + 6, 6, packet.begin() + 22);
+    in_addr candidate{};
+    if (inet_pton(AF_INET, address.c_str(), &candidate) != 1)
+        throw std::runtime_error("invalidIpv4");
+    std::memcpy(packet.data() + 38, &candidate.s_addr, 4);
+    std::array<unsigned char, 4> candidate_bytes{};
+    std::memcpy(candidate_bytes.data(), &candidate.s_addr, candidate_bytes.size());
+    sockaddr_ll destination{};
+    destination.sll_family   = AF_PACKET;
+    destination.sll_protocol = htons(ETH_P_ARP);
+    destination.sll_ifindex  = static_cast<int>(index);
+    destination.sll_halen    = 6;
+    std::fill_n(destination.sll_addr, 6, 0xff);
+    if (bind(fd, reinterpret_cast<sockaddr*>(&destination), sizeof(destination)) != 0)
+        throw std::runtime_error("addressConflictCheckFailed");
+    for (int probe = 0; probe < 3; ++probe) {
+        if (sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<sockaddr*>(&destination),
+                   sizeof(destination)) != static_cast<ssize_t>(packet.size()))
+            throw std::runtime_error("addressConflictCheckFailed");
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+        while (std::chrono::steady_clock::now() < deadline) {
+            pollfd descriptor{fd, POLLIN, 0};
+            const int count = poll(&descriptor, 1, 50);
+            if (count < 0 && errno != EINTR)
+                throw std::runtime_error("addressConflictCheckFailed");
+            if (count <= 0)
+                continue;
+            std::array<unsigned char, 2048> response{};
+            const auto length = recv(fd, response.data(), response.size(), MSG_DONTWAIT);
+            if (length > 0 && IsConflictingArpPacket(response.data(), static_cast<size_t>(length),
+                                                     candidate_bytes, local_macs))
+                return true;
+        }
+    }
+    return false;
+}
 
 bool IsConflictingArpPacket(const unsigned char* packet, size_t length,
                             const std::array<unsigned char, 4>& candidate,
@@ -855,9 +941,29 @@ std::string WifiNetworkConfig(const std::string& interface_name, const nlohmann:
     result += "\n[DHCPv4]\nRouteMetric=600\nUseDNS=" + std::string(auto_dns ? "yes" : "no") + "\n";
     return result;
 }
-nlohmann::json ParseWifiScanResults(const std::string& response) {
+nlohmann::json StrongestWifiScanResults(nlohmann::json access_points) {
     auto result = nlohmann::json::array();
     std::map<std::pair<std::string, std::string>, size_t> seen;
+    for (auto& network : access_points) {
+        try {
+            // Arbitrary non-UTF-8 SSIDs cannot be represented in this JSON API.
+            network.dump();
+        } catch (const nlohmann::json::exception&) {
+            continue;
+        }
+        const auto key =
+            std::make_pair(network.at("ssid").get<std::string>(), network.at("security").get<std::string>());
+        const auto [entry, inserted] = seen.emplace(key, result.size());
+        if (inserted)
+            result.push_back(std::move(network));
+        else if (network.at("signal") > result[entry->second].at("signal"))
+            result[entry->second] = std::move(network);
+    }
+    return result;
+}
+
+nlohmann::json ParseWifiScanResults(const std::string& response) {
+    auto result = nlohmann::json::array();
     std::istringstream input(response);
     std::string line;
     std::getline(input, line);
@@ -888,29 +994,22 @@ nlohmann::json ParseWifiScanResults(const std::string& response) {
         else if (flags.find("WPA") != std::string::npos || flags.find("WEP") != std::string::npos)
             security = "unsupported";
         try {
-            const int signal = std::stoi(columns[2]);
-            auto network     = nlohmann::json{{"ssid", columns[4]},
-                                              {"security", security},
-                                              {"signal", signal},
-                                              {"frequency", std::stoi(columns[1])},
-                                              {"bssid", columns[0]}};
-            // An arbitrary byte SSID that is not UTF-8 cannot be represented in this JSON API.
-            network.dump();
-            const auto key   = std::make_pair(columns[4], security);
-            const auto found = seen.find(key);
-            if (found == seen.end()) {
-                seen.emplace(key, result.size());
-                result.push_back(std::move(network));
-            } else if (signal > result[found->second].at("signal").get<int>()) {
-                result[found->second] = std::move(network);
-            }
+            result.push_back({{"ssid", columns[4]},
+                              {"security", security},
+                              {"signal", std::stoi(columns[2])},
+                              {"frequency", std::stoi(columns[1])},
+                              {"bssid", columns[0]}});
         } catch (const std::exception&) {
             continue;
         }
     }
-    return result;
+    return StrongestWifiScanResults(std::move(result));
 }
 std::shared_ptr<IWifiPlatform> MakeWifiPlatform() {
+#ifdef COSMO_NN_USE_RKNN_BACKEND
+    if (std::string_view(COSMO_RKNN_TARGET_CHIP) == "rk3588")
+        return MakeNetworkManagerWifiPlatform();
+#endif
     return std::make_shared<NativeWifiPlatform>();
 }
 }  // namespace cosmo::platform

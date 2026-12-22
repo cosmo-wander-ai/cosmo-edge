@@ -25,6 +25,7 @@ Run only the command group for your host and target.
 | Installation package | Linux x86_64 or Windows x86_64 / PowerShell | BM1688 | [Sophon BM1688](#bm1688); `build_output/public-runtime/bm1688/` |
 | Installation package | Linux x86_64 or Windows x86_64 / PowerShell | CV186X | [Sophon CV186X](#cv186x); `build_output/public-runtime/cv186x/` |
 | Installation package | Linux x86_64 / Bash | RK3576 | [Rockchip RK3576](#rk3576); `build_output/rk3576/` |
+| Package from source | Linux x86_64 / Bash | RK3588 | [Rockchip RK3588](#rk3588), Open output in `build_output/rk3588/` |
 | Installation package | Linux x86_64 / Bash | RV1126B | [Rockchip RV1126B](#rv1126b); `build_output/rv1126b/` |
 | C++ unit tests | Linux x86_64 / build container | x86 CPU | [CPU tests](#cpu-test-build); `build_cpu/cosmo-tests` |
 
@@ -57,9 +58,9 @@ version copied from a tutorial.
 
 Linux Compose commands use `./scripts/docker-compose.sh`, which selects V2/V1 and requests
 sudo when the account cannot access the daemon. Windows commands use PowerShell; the Sophon
-PowerShell script and Mac Preview require Compose V2. Ordinary builds below assume the
-Open (`public-runtime`) and `COSMO_PACKAGE_MODELS=include` defaults. Restore those defaults
-if you previously set overrides. See [advanced options](#advanced-build-options) for other profiles.
+PowerShell script and Mac Preview require Compose V2. The default Open profile (`public-runtime`)
+includes models (`include`). RK3588 also has an application-update example that retains installed
+models. Set the variables for your chosen example. See [advanced options](#advanced-build-options) for other profiles.
 
 ## x86 Docker Development Runtime
 
@@ -201,17 +202,13 @@ Passing tests and device business acceptance each require their own execution ev
 
 ## Rockchip Artifacts
 
-Run these commands in **Bash at the repository root on a Linux x86_64 host** to build an
-aarch64 Open package for RK3576 or RV1126B. This section does not provide a Windows or
-macOS cross-compilation entry point.
-
-First pull the shared builder pinned by digest in the repository. Do this once for the image in use:
+Cross-compile aarch64 packages in **Bash at the repository root on a Linux x86_64 host**.
+For RK3588, start with its [dedicated builder](#rk3588). For RK3576 and RV1126B, first pull
+the shared builder pinned by digest in the repository.
 
 ```bash
 ./scripts/docker-compose.sh -f docker-compose.rockchip.yml pull cosmo-rockchip-package
 ```
-
-Then choose one chip below.
 
 ### RK3576
 
@@ -230,6 +227,79 @@ cat build_output/rk3576/TARGET_CHIP
 Output: `build_output/rk3576/`. For Protected, see [RK3576 Protected Build](#rk3576-protected-build). RKLLM Runtime v1.3.0 and its license are mandatory in this
 package. Qwen3.5 models are not distributed with the Open package; see
 [RK3576 / RKNN Integration](./rk3576-rknn-development.md) for model and runtime contracts.
+
+### RK3588
+
+The public v1.2.0 Open packages cover BM1688, CV186X, RK3576, and RV1126B. For RK3588,
+use a source checkout containing `Dockerfile.rockchip-rk3588`. Open a separate Bash session
+for RK3588 at the repository root. Read the pinned SDK image digest from Compose and use it to build the
+dedicated glibc 2.31 image. Packaging checks its lock file against the current checkout.
+
+```bash
+sdk_image=$(COSMO_ROCKCHIP_BUILDER_IMAGE= ./scripts/docker-compose.sh \
+  -f docker-compose.rockchip.yml config | awk '$1 == "image:" {print $2}')
+export COSMO_ROCKCHIP_BUILDER_IMAGE=cosmo-rk3588:glibc231
+DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
+  --build-arg ROCKCHIP_SDK_IMAGE="$sdk_image" \
+  -f Dockerfile.rockchip-rk3588 -t "$COSMO_ROCKCHIP_BUILDER_IMAGE" .
+```
+
+Set `rk_sysroot` to the absolute host path of a system root copied from the target firmware,
+including its aarch64 loader, system libraries, and symlinks. Both profiles mount it read-only
+to check ELF dependencies and enforce a glibc symbol-version ceiling of 2.31.
+
+```bash
+export COSMO_TARGET_CHIP=rk3588
+export COSMO_ABI_TARGET_SYSROOT=/target-sysroot
+rk_sysroot=/absolute/path/to/rk3588-sysroot
+```
+
+**Update an application with models already installed.** Use the Open `preserve` policy when
+the device already has matching plaintext RK3588 models.
+
+```bash
+COSMO_MODEL_GUARD_BUILD_PROFILE=public-runtime COSMO_PACKAGE_MODELS=preserve \
+  ./scripts/docker-compose.sh -f docker-compose.rockchip.yml run --rm \
+  -v "$rk_sysroot:$COSMO_ABI_TARGET_SYSROOT:ro" cosmo-rockchip-package
+```
+
+**Include models for a first installation.** Supply your own RK3588 models. Set `rk_bundle`
+to the host directory containing `artifact-manifest.json` and its inputs. The manifest must
+declare `chip` as `rk3588`. Its file paths are relative to the repository root inside the
+container (`/workspace`). Files from the mounted bundle use the prefix `output/rk3588-inputs/` in this example.
+
+```bash
+rk_bundle=/absolute/path/to/rk3588-model-bundle
+COSMO_MODEL_GUARD_BUILD_PROFILE=public-runtime COSMO_PACKAGE_MODELS=include \
+COSMO_RKNN_ARTIFACT_MANIFEST=/workspace/output/rk3588-inputs/artifact-manifest.json \
+  ./scripts/docker-compose.sh -f docker-compose.rockchip.yml run --rm \
+  -v "$rk_sysroot:$COSMO_ABI_TARGET_SYSROOT:ro" \
+  -v "$rk_bundle:/workspace/output/rk3588-inputs:ro" cosmo-rockchip-package
+```
+
+`include` generates and verifies the RK3588 resource overlay from the manifest. To reuse a
+prepared overlay with a model-bundle manifest, see [Models and Resources](../reference/models.md#rk3588).
+For encrypted models, see [RK3588 Protected Build](#rk3588-protected-build).
+
+#### Verify the RK3588 Package
+
+Open packages are written to `build_output/rk3588/`. Check the chip marker, media runtime
+profile, and archive checksum. Confirm that `status` in `elf-abi-report.json` is `PASS`.
+
+```bash
+package_dir=build_output/rk3588
+(
+  set -e
+  cd "$package_dir"
+  grep -Fx rk3588 TARGET_CHIP
+  grep -Fx rk3588-glibc231-v1 MEDIA_RUNTIME_PROFILE
+  sha256sum -c SHA256SUMS
+  python3 -c 'import json; print(json.load(open("elf-abi-report.json"))["status"])' | grep -Fx PASS
+)
+```
+
+Install the verified package using the [SSH deployment steps](./deployment.md#ssh-installation-path).
+For video analytics measurements on a specific device, see the [historical RK3588 report](../../benchmarks/scenario-bench/rk3588/README.md).
 
 ### RV1126B
 
@@ -317,13 +387,14 @@ Sophon or Rockchip device behavior.
 | --- | --- | --- |
 | BM1688 | Supported | Supported with the Sophon Guard SDK |
 | CV186X | Supported | Supported with the Sophon Guard SDK |
-| RK3576 | Supported | Supported with the RKNN Guard SDK |
+| RK3576 | Supported | Model Guard v2.6.0 RKNN SDK by default |
+| RK3588 | Supported | Model Guard v2.6.0 RKNN SDK by default |
 | RV1126B | Supported | Unsupported; rejected by configuration and package auditing |
 | x86 / macOS Preview | CPU development mode | Model Guard unsupported |
 
 Open uses plaintext models without device authorization or provisioning tools. Protected uses
 the target platform's Guard runtime and `cosmo-model-provision`; protected models require
-device authorization. All three supported Protected targets export to
+device authorization. All supported Protected targets export to
 `build_output/production-release/<chip>/`. Open directories are listed in the platform sections above.
 
 Both profiles use `cosmo-V<version>-<32-char-md5>.tar.gz` and the same upgrade lifecycle.
@@ -361,11 +432,10 @@ controlled inputs and must not enter the public repository.
 
 ### RK3576 Protected Build
 
-Use Linux x86_64 / Bash and the same Rockchip Compose entry. The default SDK is
-`prebuild/model-guard-v2-rknn-abi1/` (Model Guard v2.4 RKNN ABI 1), containing the matching
-header, `libcosmo_model_guard_rknn.so.1.0.0`, provisioning tool, and manifest. Configuration
-validates the SDK; package auditing checks the runtime, provisioner, and model policy.
-A Sophon SDK cannot replace this RKNN SDK.
+RK3576 and RK3588 Protected builds default to the Model Guard v2.6.0 RKNN ABI 1 SDK
+in `prebuild/model-guard-v2.6.0-rknn-abi1/`. The build verifies the pinned SHA-256 of
+`sdk-files.sha256` and the component hashes, including the header,
+`libcosmo_model_guard_rknn.so.1.1.0`, and the provisioning tool.
 
 This command **updates the application while retaining installed models**. Deployment relies on
 the device's existing authorization and models; compilation does not require a device connection:
@@ -391,10 +461,29 @@ matching RK3576 encrypted models and resources through `COSMO_RKNN_MODELS_DIR` a
 The repository's default plaintext `.rknn` models cannot be used directly in a Protected
 package; the package audit rejects them.
 
-`COSMO_MODEL_GUARD_SDK_ROOT` may override the RKNN SDK path, subject to the same compatibility
-checks. Its accompanying terms govern fork authorization and distribution. Build support does
-not establish device acceptance for this run. Changing the chip parameter to RV1126B does
-not produce a supported Protected package.
+Set `COSMO_MODEL_GUARD_SDK_ROOT` to override the SDK path inside the container. To select
+the previous v2.4 SDK explicitly on RK3576, use `/workspace/prebuild/model-guard-v2-rknn-abi1`.
+The SDK's accompanying terms govern its use and distribution.
+
+### RK3588 Protected Build
+
+First prepare the dedicated image and set the chip and sysroot variables under [RK3588](#rk3588).
+Protected uses the Model Guard v2.6.0 RKNN ABI 1 SDK. This application update uses the
+device's existing encrypted RK3588 models and device authorization.
+
+```bash
+COSMO_MODEL_GUARD_BUILD_PROFILE=production-release COSMO_PACKAGE_MODELS=preserve \
+  ./scripts/docker-compose.sh -f docker-compose.rockchip.yml run --rm \
+  -v "$rk_sysroot:$COSMO_ABI_TARGET_SYSROOT:ro" cosmo-rockchip-package
+```
+
+To include encrypted models on first installation, use the `include` example above with
+`production-release` and a manifest for the encrypted artifacts. Set `package_dir` to
+`build_output/production-release/rk3588` in the [package verification steps](#verify-the-rk3588-package).
+
+Open targets computer vision (CV) by default. A Protected build can explicitly select a
+container-accessible RKLLM SDK root with `COSMO_RK3588_RKLLM_ROOT`. It requires `include/rkllm.h`,
+`lib/librkllmrt.so`, and `LICENSE`. VLM workloads also require matching models and separate device validation.
 
 ### Builder Images, Cache, and Custom Models
 

@@ -1,4 +1,5 @@
 #include "catch_amalgamated.hpp"
+#include "support/BoundedTestProcess.h"
 /*
  * test_periodic_timer.cc — PeriodicTimer unit tests
  *
@@ -102,6 +103,8 @@ TEST_CASE("PeriodicTimer: Cancel with invalid ID is safe", "[periodic-timer]") {
 
 TEST_CASE("PeriodicTimer isolates exceptions without changing task repetition",
           "[periodic-timer][callback-exception]") {
+    if (cosmo::test::RunInBoundedChild(std::chrono::seconds(12)))
+        return;
     const bool unknown_exception = GENERATE(false, true);
     std::mutex mutex;
     std::condition_variable changed;
@@ -161,6 +164,8 @@ TEST_CASE("PeriodicTimer isolates exceptions without changing task repetition",
 
 TEST_CASE("PeriodicTimer Destroy joins an active callback that throws",
           "[periodic-timer][callback-exception]") {
+    if (cosmo::test::RunInBoundedChild(std::chrono::seconds(16)))
+        return;
     const bool unknown_exception = GENERATE(false, true);
     std::promise<void> entered;
     std::promise<void> release;
@@ -195,9 +200,9 @@ TEST_CASE("PeriodicTimer Destroy joins an active callback that throws",
     // Release the callback before assertions so failure cannot strand the joining thread.
     release.set_value();
     const auto joined = stopped.wait_for(std::chrono::seconds(3));
+    REQUIRE(joined == std::future_status::ready);
     stopped.get();
 
     CHECK(destroy_started == std::future_status::ready);
     CHECK(waiting_for_callback == std::future_status::timeout);
-    CHECK(joined == std::future_status::ready);
 }

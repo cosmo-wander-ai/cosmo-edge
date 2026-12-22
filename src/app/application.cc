@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -21,6 +23,7 @@
 #include "app/app_init.h"
 #include "mem/DeviceContext.h"
 #include "mem/IDeviceContext.h"
+#include "platform/RockchipPerformance.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/network/IHttpLifecycle.h"
 #include "util/Log.h"
@@ -123,7 +126,14 @@ namespace {
     void ConfigureAllocator() {
         auto apply = [](int param, const char* env_name, int default_val) {
             const char* env = std::getenv(env_name);
-            int val         = env ? std::atoi(env) : default_val;
+            int val         = default_val;
+            if (env) {
+                const std::string_view text(env);
+                const auto end    = text.data() + text.size();
+                const auto parsed = std::from_chars(text.data(), end, val);
+                if (parsed.ec != std::errc{} || parsed.ptr != end)
+                    return;
+            }
             if (val > 0) {
                 mallopt(param, val);
             }
@@ -140,7 +150,7 @@ void LogInit(const std::string& name, const std::string& basedir, const std::str
 
     // Log initialization
     auto log_path = std::filesystem::path(basedir) / "logs";
-    cosmo::log::LogInit(name.c_str(), log_path.c_str(), version.c_str());
+    cosmo::log::LogInit(name.c_str(), log_path.c_str(), version.c_str(), kMaxLogTotalBytes);
     cosmo::log::SetLogCleanLogMode(0);
     cosmo::log::SetMaxLogFileCount(kMaxLogFileCount);
     cosmo::log::SetMaxLogFileKeepDays(kMaxLogFileKeepDays);
@@ -159,7 +169,9 @@ void LogInit(const std::string& name, const std::string& basedir, const std::str
     cosmo::log::SetPrintLevel(LOG_LEVEL_INFO);
 }
 
-int Application::run(const char* base_dir) {
+int Application::run(const char* base_dir, const runtime::RuntimeOptions& options) {
+    runtime::ValidateRuntimeOptions(options);
+    const runtime::RuntimeIsolationScope isolation(options.isolated);
     // DeviceContext must outlive all services — created before SwDeviceInit,
     // destroyed after SwDeviceDestroy. Declared here (not constructed) so the
     // teardown after the catch still sees it; construction moved inside try so a
@@ -181,19 +193,26 @@ int Application::run(const char* base_dir) {
         // per-thread arena fragmentation (see ConfigureAllocator comment).
         ConfigureAllocator();
 
-        SwDevicePreInit();
+        SwDevicePreInit(options);
 
         // Log initialization
         LogInit(app_name_, cosmo::path::GetLogPath(), cosmo::util::GetAbbrVersion());
 
         LOG_INFO("{} Version:{}", cosmo::util::GetProgramDesc(), cosmo::util::GetAbbrVersion());
 
+        if (options.isolated) {
+            LOG_WARN("{}", "Isolated runtime: loopback HTTP/WS; host management disabled");
+        } else if (const auto* profile = platform::GetRockchipPerformance()) {
+            if (!platform::ApplyRockchipGovernors(*profile, "/sys"))
+                LOG_WARN("Some {} governors were not applied, continuing startup", profile->chip);
+        }
+
         // Construct after LogInit so a bm_dev_request failure is logged to a configured glog.
         device_ctx = std::make_unique<cosmo::mem::DeviceContext>();
 
         // Register DeviceContext via non-owning Set (it outlives ServiceRegistry)
         cosmo::service::ServiceRegistry::Instance().Set<cosmo::mem::IDeviceContext>(device_ctx.get());
-        SwDeviceInit();
+        SwDeviceInit(options);
 
         auto& http_lifecycle =
             cosmo::service::ServiceRegistry::Instance().Get<cosmo::service::IHttpLifecycle>();

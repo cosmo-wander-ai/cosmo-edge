@@ -271,9 +271,9 @@ TEST_CASE("ServiceRegistry: Registration lifecycle is explicit", "[ServiceRegist
 }
 
 TEST_CASE("ServiceRegistry: Duplicate owned registration is rejected", "[ServiceRegistry]") {
+    std::vector<std::string> destruction_order;
     RegistryGuard guard;
     auto& registry = cosmo::service::ServiceRegistry::Instance();
-    std::vector<std::string> destruction_order;
 
     registry.Register<ITestServiceA>(std::make_unique<DestructionOrderServiceA>("first", &destruction_order));
     REQUIRE_THROWS_AS(registry.Register<ITestServiceA>(
@@ -302,9 +302,9 @@ TEST_CASE("ServiceRegistry: Owned registration cannot be masked by Set", "[Servi
 
 TEST_CASE("ServiceRegistry: Owned services are destroyed in reverse registration order",
           "[ServiceRegistry]") {
+    std::vector<std::string> destruction_order;
     RegistryGuard guard;
     auto& registry = cosmo::service::ServiceRegistry::Instance();
-    std::vector<std::string> destruction_order;
 
     registry.Register<ITestServiceA>(std::make_unique<DestructionOrderServiceA>("first", &destruction_order));
     registry.Register<ITestServiceB>(
@@ -316,9 +316,9 @@ TEST_CASE("ServiceRegistry: Owned services are destroyed in reverse registration
 }
 
 TEST_CASE("ServiceRegistry: Destructors can inspect shutdown state without deadlock", "[ServiceRegistry]") {
+    DestructorCallbackState callback_state;
     RegistryGuard guard;
     auto& registry = cosmo::service::ServiceRegistry::Instance();
-    DestructorCallbackState callback_state;
 
     registry.Register<ITestServiceA>(std::make_unique<TestServiceAImpl>("dependency", 1));
     registry.Register<ITestServiceC>(std::make_unique<DestructorCallbackService>(&callback_state));

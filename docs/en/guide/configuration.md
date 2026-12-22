@@ -97,21 +97,28 @@ variables described by older guides. Diagnose GHCR pulls, npm-cache population, 
 
 | Variable / argument | Default | Description |
 | --- | --- | --- |
-| `COSMO_TARGET_CHIP` | `rk3576` | `rk3576` or `rv1126b`; Compose passes it to `--chip` |
-| `COSMO_MODEL_GUARD_BUILD_PROFILE` | `public-runtime` | Open; `production-release` supports RK3576 Protected only |
-| `COSMO_MODEL_GUARD_SDK_ROOT` | Repository RKNN SDK when not overridden | Protected uses `prebuild/model-guard-v2-rknn-abi1/`; overrides must be container-accessible |
+| `COSMO_TARGET_CHIP` | `rk3576` | `rk3576`, `rk3588`, or `rv1126b`, passed to `--chip` by Compose |
+| `COSMO_MODEL_GUARD_BUILD_PROFILE` | `public-runtime` | Open by default. RK3576 and RK3588 also support `production-release`. |
+| `COSMO_MODEL_GUARD_SDK_ROOT` | `prebuild/model-guard-v2.6.0-rknn-abi1/` | Model Guard v2.6.0 RKNN SDK. Override paths must be container-accessible. |
+| `COSMO_MODEL_GUARD_SDK_CHECKSUM_FILE` | `sdk-files.sha256` in the SDK root | Matching v2.6.0 SDK checksum list |
+| `COSMO_MODEL_GUARD_SDK_CHECKSUM_SHA256` | Checksum-list SHA-256 pinned in source | Approved checksum-list SHA-256 when selecting another authorized SDK |
 | `COSMO_PACKAGE_MODELS` | `include` | `include` carries models; `preserve` retains installed models and cannot initialize a blank device |
 | `COSMO_BUILD_JOBS` | `4` | Cross-build parallelism |
-| `COSMO_ROCKCHIP_BUILDER_IMAGE` | Repository-pinned GHCR digest | Controlled builder-image override |
+| `COSMO_ROCKCHIP_BUILDER_IMAGE` | Pinned digest of the shared RK3576 / RV1126B image | For RK3588, select the dedicated glibc 2.31 image matching the current source lock |
+| `COSMO_ABI_TARGET_SYSROOT` | Unset | Both RK3588 profiles require the container path where the target firmware sysroot is mounted read-only |
+| `COSMO_RK3588_RKLLM_ROOT` | Unset | Optional for RK3588 Protected. Container path to the RKLLM SDK headers, runtime library, and license |
 | `COSMO_RKNN_ARTIFACT_MANIFEST` | Manifest from the platform profile | Selects a model bundle with source, hash, usage, and license identity; commercial or proprietary inputs use a separate manifest in an ignored task directory |
 
 The builder also uses the npm cache/retry variables listed for Sophon. An RV1126B `include` build generates
 and verifies `output/platform-artifacts/rv1126b/resource-overlay` from the selected artifact manifest;
-`preserve` carries no models; build results do not establish model delivery or device acceptance. The repository default is
+`preserve` carries no models; build results do not establish model delivery or device acceptance. The RV1126B default is
 an AGPL-3.0 community example bundle, not a commercial model deliverable. Commercial or proprietary models
 require an independent manifest and license record.
 
-See [advanced build options](./build.md#advanced-build-options) for Protected commands and chip support.
+The RK3588 profile has no default example model manifest. To include models on first installation,
+set `COSMO_RKNN_ARTIFACT_MANIFEST` or use a verified overlay with its model manifest. See the
+[RK3588 build instructions](./build.md#rk3588) for variables and mounts, and
+[advanced build options](./build.md#advanced-build-options) for Protected commands and chip support.
 
 ## Resource Directories
 
@@ -121,6 +128,7 @@ See [advanced build options](./build.md#advanced-build-options) for Protected co
 | Sophon BM1688 | `data/resource/aiboxresource_bm1688` |
 | Sophon CV186X | `data/resource/aiboxresource_cv186x` |
 | Rockchip RK3576 | `data/resource/aiboxresource_rknn` |
+| Rockchip RK3588 | Shared `data/resource/aiboxresource_rknn` templates with a target overlay in `output/platform-artifacts/rk3588/resource-overlay` by default |
 | Rockchip RV1126B | Shared `data/resource/aiboxresource_rknn` templates plus the `model-artifacts/rv1126b` community example manifest; the target overlay is generated |
 
 The build scripts pass the selected path as `RESOURCE_DIR` to the install rules. Binary models for different
@@ -134,7 +142,7 @@ inventory, size, and SHA-256.
 | --- | --- |
 | `/appfs/cosmo_wander/cwai_data` | Default application installation directory |
 | `/data/cwaiuserdata` | Default Sophon and x86 data root; x86 mounts a named volume |
-| `/userdata/cwaiuserdata` | Default RK3576 / RV1126B data root |
+| `/userdata/cwaiuserdata` | Default RK3576, RK3588, and RV1126B data root. `/userdata` must be a writable persistent mount |
 | `<data-root>/log/logs` | Application logs |
 | `<data-root>/upgrade` | Upgrade staging directory |
 | `<data-root>/tmp/*` | nginx temporary directories |

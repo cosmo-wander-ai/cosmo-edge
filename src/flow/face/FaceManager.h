@@ -17,6 +17,11 @@
 #include "util/dto/FilterTypes.h"
 #include "util/dto/OverviewTypes.h"
 
+namespace cosmo::db {
+struct FacePersonQueryCondition;
+struct FacePersonQueryResult;
+}  // namespace cosmo::db
+
 namespace cosmo {
 struct MsgQueryFacesSendPerson : public MsgQueryFacesS::Person {
     explicit MsgQueryFacesSendPerson(const MsgQueryFacesS::Person& person) : MsgQueryFacesS::Person(person) {}
@@ -82,6 +87,9 @@ public:
                                    AiDetectMatchHighScoreInfo& info, float param_limit_score);
 
 private:
+    static MsgQueryFacesS ConvertFacePersonResult(const db::FacePersonQueryResult& result);
+    static db::FacePersonQueryCondition ToDbFacePersonCond(const MsgQueryFacesR& condition);
+
     // Export implementation
     std::ostream& WriteHeader(std::ostream&);
     std::ostream& WritePersonData(std::ostream&, size_t index, const MsgQueryFacesSendPerson& res_person,

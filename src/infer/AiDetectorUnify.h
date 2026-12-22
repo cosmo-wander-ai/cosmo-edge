@@ -3,9 +3,12 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 
+#include "infer/AiClassifierUnify.h"
 #include "infer/AiCommon.h"
 #include "infer/AiComponment.h"
+#include "infer/SecondaryClassifier.h"
 #include "media/VideoFrame.h"
 #include "nn/utils/default_component.h"
 #ifdef COSMO_NN_USE_AXERA_BACKEND
@@ -205,6 +208,8 @@ private:
     std::string model_path_;
     std::vector<std::string> labels_;
     std::unique_ptr<cosmo::nn::DefaultComponent> detector_;
+    std::optional<SecondaryClassifierConfig> secondary_cfg_;
+    std::unique_ptr<AiClassifierUnify> secondary_classifier_;
 };
 
 using AiDetectorUnifyPtr = std::shared_ptr<AiDetectorUnify>;

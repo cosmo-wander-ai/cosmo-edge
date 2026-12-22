@@ -9,6 +9,7 @@
 
 #include "util/JsonFieldOpt.h"
 #include "util/LimitedTypeJson.h"
+#include "util/dto/ActionCodes.h"
 
 // Auto-generated JSON serialization
 namespace cosmo {
@@ -29,6 +30,11 @@ void to_json(nlohmann::json& j, const ActionNode& n) {
     j["actionId"]     = n.actionId;
     j["actionName"]   = n.actionName;
     j["configObject"] = n.configObject;
+    if (n.pictureLabels) {
+        auto& labels = j["configObject"]["webConfig"]["labelList"] = nlohmann::json::array();
+        for (const auto& label : *n.pictureLabels)
+            labels.push_back({{"class_name", label}, {"used", true}});
+    }
 }
 
 void from_json(const nlohmann::json& j, ActionNode& n) {
@@ -36,6 +42,15 @@ void from_json(const nlohmann::json& j, ActionNode& n) {
     j.at("actionId").get_to(n.actionId);  // mandatory
     JSON_OPT(j, n, actionName);
     JSON_OPT(j, n, configObject);
+    n.pictureLabels.reset();
+    const nlohmann::json::json_pointer labels("/configObject/webConfig/labelList");
+    if ((n.actionId == PADetect_Code || n.actionId == PAClassify_Code) && j.contains(labels) &&
+        j.at(labels).is_array()) {
+        n.pictureLabels.emplace();
+        for (const auto& item : j.at(labels))
+            if (item.value("used", true))
+                n.pictureLabels->insert(item.at("class_name").get<std::string>());
+    }
 }
 
 void to_json(nlohmann::json& j, const ActionAlg& a) {

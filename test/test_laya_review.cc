@@ -154,11 +154,11 @@ TEST_CASE("Laya observe is asynchronous and stopped runs never infer", "[laya][r
 }
 TEST_CASE("Laya queue saturation releases alarms without unbounded work", "[laya][review]") {
     StoreFixture f;
-    std::promise<void> release;
-    auto gate = release.get_future().share();
     cosmo::LayaReview service(
         f.store, [](const auto&, const auto& request, const auto&) { return Response(request); });
-    auto run = std::make_shared<cosmo::LayaShadowRun>("epoch-1");
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+    auto run  = std::make_shared<cosmo::LayaShadowRun>("epoch-1");
     for (int i = 0; i < 3; ++i)
         REQUIRE(service.Submit(
             Identity("event-" + std::to_string(i)), run,

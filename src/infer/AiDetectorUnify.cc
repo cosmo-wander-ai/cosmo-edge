@@ -7,13 +7,18 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <filesystem>
 #include <iterator>
+#include <nlohmann/json.hpp>
 #include <utility>
 
 #include "infer/DetectorBatchResults.h"
 #include "nn/core/inference_pipeline_metrics.h"
 #include "nn/device/axera/axera_route_identity.h"
+#include "nn/pipeline/pipeline_utils.h"
 #include "util/Log.h"
+#include "util/NnBackendConstants.h"
+#include "util/PathUtil.h"
 #include "util/UuidUtil.h"
 #ifdef COSMO_NN_USE_AXERA_BACKEND
 #include "infer/NativePersonIdentity.h"
@@ -488,28 +493,65 @@ util::ErrorEnum AiDetectorUnify::Init(std::optional<InferenceInputSize> input_si
     }
 
     try {
+        // Both stages use the same snapshot, even if another task selects a different size.
+        std::string content;
+        auto status = nn::ModelInfoUtils::LoadJson(cfg_path_, content);
+        if (!status)
+            throw std::invalid_argument(status.description());
+        auto doc = nlohmann::json::parse(content);
+        std::string filename, error;
+        if (!SelectInferenceInputVariant(doc, input_size, filename, error))
+            throw std::invalid_argument(error);
+        auto model_path = model_path_;
+        if (!filename.empty()) {
+            const auto dir  = std::filesystem::absolute(cfg_path_).parent_path();
+            const auto file = dir / filename;
+            if (file.extension() != util::kModelFileExt || std::filesystem::is_symlink(file) ||
+                !path::ResolveExistingPathWithinRoot(dir.string(), file.string(),
+                                                     path::PathEntryType::kRegularFile, model_path))
+                throw std::invalid_argument("Missing or invalid detector weight: " + filename);
+        }
+        nn::PipelineConfig config;
+        status = nn::pipeline_utils::ParsePipelineDocument(doc, config);
+        if (!status)
+            throw std::invalid_argument(status.description());
+        auto secondary_cfg = ParseSecondaryClassifierConfig(doc, cfg_path_, error);
+        if (!error.empty())
+            throw std::invalid_argument(error);
         cosmo::nn::DefaultComponent::Options options;
         options.input_size = input_size;
-        detector_ =
-            std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType());
+        auto detector = std::make_unique<cosmo::nn::DefaultComponent>(options, std::move(config), model_path,
+                                                                      GetDeviceType());
+        std::unique_ptr<AiClassifierUnify> secondary;
+        if (secondary_cfg) {
+            secondary = std::make_unique<AiClassifierUnify>(atomic_code_, secondary_cfg->config_path,
+                                                            secondary_cfg->model_path);
+            if (secondary->Init(/*force_box_crop=*/true) != util::ErrorEnum::Success) {
+                LOG_ERRO("Init Secondary Classifier Failed. CfgPath:{}", secondary_cfg->config_path);
+                return util::ErrorEnum::Failed;
+            }
+            LOG_INFO(
+                "Init Secondary Classifier Ok. target={} blend={} crop_scale={:.2f} CfgPath:{} ModelPath:{} "
+                "min_score={:.2f} min_attr_score={:.2f}",
+                secondary_cfg->target, secondary_cfg->blend_mode, secondary_cfg->crop_scale,
+                secondary_cfg->config_path, secondary_cfg->model_path, secondary_cfg->min_score,
+                secondary_cfg->min_attr_score);
+        }
+
+        // Publish both stages together so a failed initialization can be retried.
+        model_path_              = std::move(model_path);
+        max_batch_size_          = static_cast<size_t>(detector->GetMaxBatchSize());
+        labels_                  = detector->GetSelectedClassnames();
+        joint_person_attributes_ = detector->GetModelType() == "yolo26_person_attributes";
+        secondary_cfg_           = std::move(secondary_cfg);
+        secondary_classifier_    = std::move(secondary);
+        detector_                = std::move(detector);
     } catch (const std::exception& e) {
         LOG_ERRO("Init SDK Detector Failed. CfgPath:{} ModelPath:{}, {}", cfg_path_, model_path_, e.what());
-        detector_.reset();
-        return util::ErrorEnum::Failed;
-    }
-
-    if (!detector_) {
-        LOG_ERRO("Init SDK Detector Failed. CfgPath:{} ModelPath:{}", cfg_path_, model_path_);
         return util::ErrorEnum::Failed;
     }
     LOG_INFO("Init SDK Detector Ok. CfgPath:{} ModelPath:{}", cfg_path_, model_path_);
-
-    max_batch_size_ = static_cast<size_t>(detector_->GetMaxBatchSize());
     LOG_DEBUG("{} Detector Max Batch Size {}", model_path_, max_batch_size_);
-
-    labels_                  = detector_->GetSelectedClassnames();
-    joint_person_attributes_ = detector_->GetModelType() == "yolo26_person_attributes";
-
     return util::ErrorEnum::Success;
 }
 
@@ -649,6 +691,37 @@ util::ErrorEnum AiDetectorUnify::Forward(const std::vector<VideoFramePtr>& image
         const auto status = ConvertResults(outputs[i], dims.at(2), dims.at(1), result);
         if (status != util::ErrorEnum::Success)
             return status;
+        if (secondary_classifier_ && secondary_cfg_ && !result.empty()) {
+            std::vector<size_t> candidate_indices;
+            std::vector<AiDetectRstEl> probe_els;
+            for (size_t idx = 0; idx < result.size(); ++idx) {
+                if (ShouldRunSecondaryClassifier(result[idx], *secondary_cfg_)) {
+                    candidate_indices.push_back(idx);
+                    AiDetectRstEl probe;
+                    probe.box = ExpandSecondaryCropBox(result[idx].box, static_cast<int>(dims.at(2)),
+                                                       static_cast<int>(dims.at(1)), *secondary_cfg_);
+                    probe_els.push_back(std::move(probe));
+                }
+            }
+            if (!probe_els.empty()) {
+                const media::NativeVideoBufferPtr native_buf =
+                    i < native_buffers.size() ? native_buffers[i] : nullptr;
+                const auto sret = secondary_classifier_->Classify(images[i], probe_els, true, native_buf);
+                if (sret == util::ErrorEnum::Success) {
+                    for (size_t k = 0; k < candidate_indices.size(); ++k) {
+                        FuseSecondaryClassifierScores(result[candidate_indices[k]], probe_els[k].classifyRst,
+                                                      *secondary_cfg_);
+                    }
+                    if (secondary_cfg_->target == "primary" && secondary_cfg_->min_output_score > 0.0f) {
+                        result.erase(std::remove_if(result.begin(), result.end(),
+                                                    [](const AiDetectRstEl& el) { return el.bFilter; }),
+                                     result.end());
+                    }
+                } else {
+                    LOG_WARN("Secondary Classifier Failed. Ret:{} candidates:{}", sret, probe_els.size());
+                }
+            }
+        }
         results.push_back(std::move(result));
     }
     return util::ErrorEnum::Success;
@@ -692,7 +765,7 @@ util::ErrorEnum AiDetectorUnify::ConvertResults(const std::vector<nn::ObjectInfo
         el.classId                = obj.infos.at(0).class_id + 1;
         el.targetId               = util::GenerateUUID();
         if (joint_person_attributes_) {
-            if (obj.infos.size() != 5 || obj.infos.front().class_id != 0 ||
+            if (obj.infos.size() < 2 || obj.infos.front().class_id != 0 ||
                 obj.infos.front().class_name != "person") {
                 LOG_ERRO("Unexpected person and attribute output from {}", model_path_);
                 return util::ErrorEnum::AI_PARSE_OUTPUT_FAILED;

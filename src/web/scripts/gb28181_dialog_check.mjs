@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import vm from 'node:vm'
 import * as vue from 'vue'
 import { parse, compileScript } from '@vue/compiler-sfc'
+import { mountComponent } from './helpers/mount_behavior_component.mjs'
 
 const filename = new URL('../src/views/gam/taskManager/components/Gb28181Dialog.vue', import.meta.url)
 const { descriptor, errors } = parse(await readFile(filename, 'utf8'), { filename: filename.pathname })
@@ -48,7 +49,6 @@ const networkFixture = async () => ({ resData: { netCardList: [
 test('GB automatic addressing stays automatic and offers only actual usable interfaces', async () => {
   const d = await dialog(undefined, networkFixture); await d.state.open()
   assert.equal(d.state.platform.address, ''); assert.equal(d.state.addressChoice.value, 'auto')
-  assert.match(descriptor.template.content, /<el-option value="auto"/)
   assert.equal(d.state.addresses.value.length, 2)
   assert.equal(d.state.addresses.value[0].name, 'eth0 / eth1')
   assert.match(d.state.addressLabel(d.state.addresses.value[0]), /gbAccess.loginAddress/)
@@ -62,6 +62,34 @@ test('GB automatic addressing stays automatic and offers only actual usable inte
   d.state.addressChoice.value = 'auto'; d.state.chooseAddress('auto'); await d.state.savePlatform()
   assert.equal(d.calls.filter(c => c.action === 'savePlatform').at(-1).address, '')
   d.state.close(); d.stop()
+})
+test('selecting the automatic platform address saves an empty address', async t => {
+  const saves = []
+  const view = await mountComponent('views/gam/taskManager/components/Gb28181Dialog.vue', {
+    globals: { window: { location: { hostname: '192.0.2.10' } } },
+    mocks: {
+      'element-plus': { ElMessageBox: {} },
+      '@/utils/request': { request: async ({ url, data }) => {
+        if (url.endsWith('/QueryNetCard')) return networkFixture()
+        if (data.action === 'savePlatform') saves.push(data.address)
+        return { resData: { ...config, success: true, listening: false, devices: [], address: '192.0.2.11' } }
+      } }
+    },
+    wrap: component => ({ ...component, components: { ElTable: { render: () => null } } })
+  })
+  t.after(view.unmount)
+  await view.instance.open()
+  await view.settle()
+  const [select] = view.all(n => n.type === 'el-select' && n.props.modelValue === '192.0.2.11')
+  assert.ok(select, 'The address selector must show the configured interface')
+  const [automatic] = view.all(n => n.type === 'el-option' && n.props.label === 'gbAccess.autoAddress', select)
+  assert.ok(automatic, 'The address selector must offer automatic addressing')
+  assert.equal(automatic.props.value, 'auto')
+  select.props.activate(automatic.props.value)
+  await view.settle()
+  const [save] = view.all(n => n.type === 'el-button' && n.children.some(c => c.text === 'action.save'))
+  await save.props.onClick()
+  assert.deepEqual(saves, [''])
 })
 test('GB preserves existing custom addresses and supports explicit automatic reset', async () => {
   const d = await dialog(() => ({ ...config, address: '198.51.100.8' }), networkFixture); await d.state.open()

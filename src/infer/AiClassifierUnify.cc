@@ -23,13 +23,14 @@ AiClassifierUnify::~AiClassifierUnify() {
     LOG_INFO("{}", "AiClassifierUnify Delete");
 }
 
-util::ErrorEnum AiClassifierUnify::Init() {
+util::ErrorEnum AiClassifierUnify::Init(bool force_box_crop) {
     if (classifier_) {
         LOG_WARN("{}", "Init SDK Classifier Failed. Already Init");
         return util::ErrorEnum::Created;
     }
 
     cosmo::nn::DefaultComponent::Options options;
+    options.force_classification_crop = force_box_crop;
     classifier_ =
         std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType());
     LOG_DEBUG("DEBUG: Classifier {} Init", model_path_);
@@ -41,8 +42,9 @@ util::ErrorEnum AiClassifierUnify::Init() {
 }
 
 util::ErrorEnum AiClassifierUnify::Classify(const VideoFramePtr& image, std::vector<AiDetectRstEl>& io_rst,
-                                            bool use_box) {
-    if (!image->GetData() || io_rst.empty()) {
+                                            bool use_box, const media::NativeVideoBufferPtr& native_buffer) {
+    if (!image || !image->Active() || ((!native_buffer || !native_buffer->Valid()) && !image->GetData()) ||
+        io_rst.empty()) {
         return util::ErrorEnum::Success;
     }
 
@@ -52,7 +54,7 @@ util::ErrorEnum AiClassifierUnify::Classify(const VideoFramePtr& image, std::vec
     for (auto& io_el : staged) {
         std::vector<AiDetectRstEl> io_puts;
         io_puts.push_back(io_el);
-        auto ret = Classify(images, io_puts, use_box);
+        auto ret = Classify(images, io_puts, use_box, {native_buffer});
         if (util::ErrorEnum::Success != ret) {
             LOG_INFO("{}", "Classify Fail");
             return ret;
@@ -126,20 +128,26 @@ util::ErrorEnum AiClassifierUnify::Classify(const std::vector<VideoFramePtr>& im
         return ret;
     }
 
-    std::vector<std::vector<int>> datas;
-    datas.reserve(io_rst.size());
-    std::transform(io_rst.begin(), io_rst.end(), std::back_inserter(datas),
-                   [this, use_box](const auto& io_el) { return CollectBoxOrLandmarkData(io_el, use_box); });
-
+    const bool needs_auxiliary = classifier_->NeedsImageAuxiliary();
     std::vector<std::shared_ptr<cosmo::nn::Blob>> data_blobs{};
-    ret = use_box ? ConvertDatasToBlobs(datas, data_blobs) : ConvertDatasToBlobsFloat(datas, data_blobs);
-    if (util::ErrorEnum::Success != ret) {
-        LOG_ERRO("ConvertDatasToBlobs Failed. Ret:{}", ret);
-        return ret;
+    if (needs_auxiliary) {
+        std::vector<std::vector<int>> datas;
+        datas.reserve(io_rst.size());
+        std::transform(
+            io_rst.begin(), io_rst.end(), std::back_inserter(datas),
+            [this, use_box](const auto& io_el) { return CollectBoxOrLandmarkData(io_el, use_box); });
+        ret = use_box ? ConvertDatasToBlobs(datas, data_blobs) : ConvertDatasToBlobsFloat(datas, data_blobs);
+        if (util::ErrorEnum::Success != ret) {
+            LOG_ERRO("ConvertDatasToBlobs Failed. Ret:{}", ret);
+            return ret;
+        }
     }
 
-    auto do_forward = [&] { return classifier_->Forward({image_blobs, data_blobs}); };
-    auto status     = counters_ ? counters_->RunForward(do_forward) : do_forward();
+    auto do_forward = [&] {
+        return needs_auxiliary ? classifier_->Forward({image_blobs, data_blobs})
+                               : classifier_->Forward({image_blobs});
+    };
+    auto status = counters_ ? counters_->RunForward(do_forward) : do_forward();
     if (!bool(status)) {
         LOG_ERRO("Forward Failed.({})", status.description());
         return util::ErrorEnum::AI_FORWARD_FAILED;
@@ -150,13 +158,12 @@ util::ErrorEnum AiClassifierUnify::Classify(const std::vector<VideoFramePtr>& im
         LOG_ERRO("ParseOutput Failed.({})", status.description());
         return util::ErrorEnum::AI_PARSE_OUTPUT_FAILED;
     }
-    if (!ValidateClassifierResults(outputs, io_rst.size(), max_batch_size_,
-                                   GetDeviceType() == cosmo::nn::DEVICE_SOPHON_TPU)) {
-        LOG_ERRO("Classification output count does not match input count");
+    if (!ValidateClassifierResults(outputs, io_rst.size(), max_batch_size_, GetDeviceType())) {
+        LOG_ERRO("Classifier output count:{} does not match input batch:{} or capacity:{}", outputs.size(),
+                 io_rst.size(), max_batch_size_);
         return util::ErrorEnum::AI_PARSE_OUTPUT_FAILED;
     }
-
-    for (size_t i = 0; i < outputs.size(); i++) {
+    for (size_t i = 0; i < io_rst.size(); i++) {
         AppendClassifyResults(io_rst[i], outputs.at(i));
     }
 
@@ -249,6 +256,7 @@ util::ErrorEnum AiClassifierUnify::Classify(const std::vector<VideoFramePtr>& im
         return util::ErrorEnum::InvalidParam;
     }
 
+    const bool needs_auxiliary = classifier_->NeedsImageAuxiliary();
     std::vector<VideoFramePtr> input_images;
     std::vector<media::NativeVideoBufferPtr> input_native_buffers;
     std::vector<std::vector<std::vector<int>>> input_datas;
@@ -262,14 +270,16 @@ util::ErrorEnum AiClassifierUnify::Classify(const std::vector<VideoFramePtr>& im
     for (size_t i = 0; i < io_rst.size(); i++) {
         std::vector<std::vector<int>> datas;
         for (size_t j = 0; j < io_rst[i].size(); j++) {
-            datas.push_back(CollectBoxOrLandmarkData(io_rst[i][j], use_box));
+            if (needs_auxiliary)
+                datas.push_back(CollectBoxOrLandmarkData(io_rst[i][j], use_box));
             indexes.push_back(std::make_pair(i, j));
             count++;
             if ((count % max_batch_size_ == 0) || (count == total)) {
-                input_datas.push_back(datas);
+                if (needs_auxiliary)
+                    input_datas.push_back(datas);
                 size_t img = static_cast<size_t>(-1);
                 for (size_t k = 0; k < indexes.size(); k++) {
-                    if (img != indexes[k].first) {
+                    if (!needs_auxiliary || img != indexes[k].first) {
                         img = indexes[k].first;
                         input_images.push_back(images[img]);
                         input_native_buffers.push_back(img < native_buffers.size() ? native_buffers[img]
@@ -282,8 +292,7 @@ util::ErrorEnum AiClassifierUnify::Classify(const std::vector<VideoFramePtr>& im
                     LOG_ERRO("Forward Failed. Ret:{}", ret);
                     return ret;
                 }
-                if (!ValidateClassifierResults(outputs, indexes.size(), max_batch_size_,
-                                               GetDeviceType() == cosmo::nn::DEVICE_SOPHON_TPU)) {
+                if (!ValidateClassifierResults(outputs, indexes.size(), max_batch_size_, GetDeviceType())) {
                     LOG_ERRO("Classification output count does not match input count");
                     return util::ErrorEnum::AI_PARSE_OUTPUT_FAILED;
                 }

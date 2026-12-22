@@ -1,3 +1,5 @@
+#include <new>
+
 #include "catch_amalgamated.hpp"
 /*
  * test_error_code.cc — ErrorCode unit tests
@@ -6,8 +8,24 @@
  * error_condition integration, and segment boundaries.
  */
 #include "util/ErrorCode.h"
+#include "util/Exception.h"
 
 using cosmo::util::ErrorEnum;
+
+TEST_CASE("ErrorMessage propagates allocation failure while formatting a condition", "[error-code]") {
+    struct FailingCategory final : std::error_category {
+        const char* name() const noexcept override {
+            return "test";
+        }
+
+        std::string message(int) const override {
+            throw std::bad_alloc();
+        }
+    } category;
+
+    const std::error_condition condition(1, category);
+    REQUIRE_THROWS_AS(cosmo::util::ErrorMessage{condition}, std::bad_alloc);
+}
 
 TEST_CASE("ErrorCode: Success converts to non-empty message", "[error-code]") {
     auto cond = make_error_condition(ErrorEnum::Success);

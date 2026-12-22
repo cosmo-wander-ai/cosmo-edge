@@ -182,6 +182,12 @@ TEST_CASE("Management versions, dependencies and native readback are authoritati
         second["expiresAt"]   = 1;
         REQUIRE_THROWS_AS(f.Call("applyoperation", second), ManagementError);
     }
+    SECTION("reference validation returns a management error before applying the resource") {
+        auto invalid = f.Request("invalid", "v1");
+        invalid.erase("references");
+        REQUIRE_THROWS_WITH(f.Call("applyoperation", invalid), "INVALID_REFERENCES");
+        CHECK(f.native->creates == 2);
+    }
     SECTION("shared references prevent cascading removal") {
         auto child = f.Request("task-a", "v1", "task");
         child["references"].push_back({{"kind", "channel"},

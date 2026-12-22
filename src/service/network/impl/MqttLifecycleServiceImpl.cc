@@ -25,6 +25,7 @@
 #include "service/system/IDeviceHardware.h"
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
+#include "util/RuntimeIsolation.h"
 #include "util/SafeParse.h"
 #include "util/UuidUtil.h"
 #include "util/Version.h"
@@ -190,6 +191,9 @@ void MqttLifecycleServiceImpl::MqttStop() {
 }
 
 void MqttLifecycleServiceImpl::MqttStart() {
+    if (runtime::IsIsolatedRuntime()) {
+        return;
+    }
     std::lock_guard<std::recursive_mutex> lifecycle_lock(lifecycle_mtx_);
     if (shutting_down_.load(std::memory_order_acquire)) {
         return;
@@ -302,7 +306,10 @@ void MqttLifecycleServiceImpl::Reconnect() {
 }
 
 void MqttLifecycleServiceImpl::StopConnectThread() {
-    connect_running_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(connect_wait_mtx_);
+        connect_running_.store(false, std::memory_order_release);
+    }
     connect_wait_cv_.notify_all();
     if (connect_thread_.joinable()) {
         connect_thread_.join();

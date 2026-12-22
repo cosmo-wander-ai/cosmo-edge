@@ -15,6 +15,9 @@ struct RequestDispatchContext;
 class MessageAudioHandler {
 public:
     MessageAudioHandler(service::IAudioService& audio_svc, service::ILinkageService& linkage_svc);
+    Audio::MsgQueryLocalAudioOutSend Handle(Audio::MsgQueryLocalAudioOutRecv&& data,
+                                            std::error_condition& errc);
+    Audio::MsgSetLocalAudioOutSend Handle(Audio::MsgSetLocalAudioOutRecv&& data, std::error_condition& errc);
     Audio::MsgQueryAudioFileSend Handle(Audio::MsgQueryAudioFileRecv&& data, std::error_condition& errc);
     Audio::MsgDownloadAudioFileSend Handle(Audio::MsgDownloadAudioFileRecv&& data,
                                            const RequestDispatchContext& context, std::error_condition& errc);

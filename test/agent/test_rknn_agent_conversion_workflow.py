@@ -130,6 +130,24 @@ with mock.patch.object(dispatch, 'workflow_family', return_value=family), \
             self.assertNotEqual(rv["profilePath"], rk["profilePath"])
             self.assertEqual(rv["toolchainLockPath"], rk["toolchainLockPath"])
 
+    def test_rk3588_conversion_loads_target_profile_without_device_acceptance(self):
+        contract = make_contract()
+        contract["parameters"]["targetChip"] = "rk3588"
+        contract["parameters"]["toolchainChip"] = "rk3588"
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory)
+            (run_dir / "inputs").mkdir()
+            (run_dir / "inputs/model.onnx").write_bytes(b"fixture")
+            (run_dir / "inputs/sample.mp4").write_bytes(b"fixture-video")
+            parameters = conversion.conversion_parameters(contract, run_dir)
+            self.assertEqual(parameters["profile"]["conversion"]["target_platform"], "rk3588")
+            self.assertEqual(parameters["profile"]["runtime"]["default_core_mode"], "triple")
+            self.assertEqual(parameters["profile"]["qualification"]["status"], "unverified")
+            self.assertTrue(parameters["profile"]["media"]["require_sealed_sysroot"])
+            contract["parameters"]["platformProfile"] = "config/rknn/platforms/rk3576.json"
+            with self.assertRaisesRegex(core.WorkflowError, "profile chip does not match"):
+                conversion.conversion_parameters(contract, run_dir)
+
     def test_classifier_calibration_declares_shared_person_detector_contract(self):
         contract = make_contract()
         contract["parameters"]["modelName"] = "helmet"
@@ -378,6 +396,24 @@ with mock.patch.object(dispatch, 'workflow_family', return_value=family), \
             self.assertTrue(
                 (output / "licenses/model-assets/AGPL-3.0.txt").is_file()
             )
+
+    def test_staging_keeps_matching_factory_scene_and_checks_its_contents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            profile, _, artifact = self._resource_staging_fixture(root)
+            resource = root / "data/resource/template"
+            source = resource / "algorithm/fixture_RK3576.json"
+            factory = resource / "algorithm_template" / source.name
+            factory.parent.mkdir()
+            factory.write_bytes(source.read_bytes())
+            with mock.patch.object(staging, "PROJECT_ROOT", root):
+                staging.stage_platform_resources(profile, [("yolov8", artifact)])
+                out = root / "output/platform-artifacts/rv1126b/resource-overlay"
+                staged = out / "algorithm_template/fixture_RV1126B.json"
+                self.assertEqual(staged.read_bytes(), (out / "algorithm" / staged.name).read_bytes())
+                staged.write_text("{}", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                    staging.verify_staged_resources(profile)
 
     def test_artifact_manifest_rejects_tampered_archived_model(self):
         with tempfile.TemporaryDirectory() as directory:

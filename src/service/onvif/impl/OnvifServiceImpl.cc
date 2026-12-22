@@ -13,6 +13,7 @@
 #include "util/CipherUtil.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
+#include "util/RuntimeIsolation.h"
 #include "util/UuidUtil.h"
 
 namespace cosmo::service {
@@ -84,6 +85,9 @@ namespace {
 }  // namespace
 
 void OnvifServiceImpl::Init() {
+    if (runtime::IsIsolatedRuntime()) {
+        return;
+    }
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
         throw std::runtime_error("network_error");
     directory_ = path::GetCfgPath("onvif");
@@ -136,7 +140,8 @@ void OnvifServiceImpl::Init() {
     entries_ = std::move(loaded);
     ready_   = true;
 }
-onvif::Config OnvifServiceImpl::ReadRequest(const Json& request, const std::string& source) const {
+onvif::Config OnvifServiceImpl::ReadRequest(const Json& request, const std::string& source,
+                                            bool managed) const {
     onvif::Config config;
     if (!source.empty()) {
         std::lock_guard<std::mutex> lock(entries_mtx_);
@@ -145,14 +150,20 @@ onvif::Config OnvifServiceImpl::ReadRequest(const Json& request, const std::stri
             throw std::runtime_error("source_not_found");
         config = it->second.config;
     }
+    // A blank password in an edit or probe means reuse the saved secret. Managed saves supply a full config.
+    const auto read_password = [&](const char* key, std::string& password) {
+        if (!managed && !source.empty() && request.contains(key) && request.at(key) == "")
+            return;
+        ReadField(request, key, password);
+    };
     ReadField(request, "endpoint", config.endpoint, 2048);
     ReadField(request, "username", config.username, 256);
-    ReadField(request, "password", config.password);
+    read_password("password", config.password);
     ReadField(request, "profileToken", config.profileToken, 256);
     ReadField(request, "videoSourceToken", config.videoSourceToken, 256);
     ReadField(request, "uuid", config.uuid, 256);
     ReadField(request, "rtspUsername", config.rtspUsername, 256);
-    ReadField(request, "rtspPassword", config.rtspPassword);
+    read_password("rtspPassword", config.rtspPassword);
     config.separateRtspCredentials = request.value("separateRtspCredentials", config.separateRtspCredentials);
     config.endpoint                = onvif::NormalizeEndpoint(config.endpoint);
     if (config.username.empty())
@@ -163,10 +174,16 @@ Json OnvifServiceImpl::Interfaces() const {
     return onvif::Interfaces();
 }
 Json OnvifServiceImpl::Discover(const std::string& address, int timeoutMs) {
+    if (runtime::IsIsolatedRuntime()) {
+        throw std::runtime_error("isolated_runtime");
+    }
     Slot slot(active_requests_);
     return onvif::Discover(address, timeoutMs);
 }
 Json OnvifServiceImpl::Probe(const Json& request) {
+    if (runtime::IsIsolatedRuntime()) {
+        throw std::runtime_error("isolated_runtime");
+    }
     Slot slot(active_requests_);
     auto config = ReadRequest(request, request.value("source", ""));
     return onvif::Client(config).Probe();
@@ -197,6 +214,9 @@ std::string OnvifServiceImpl::SaveManaged(const Json& request, const std::string
     return SaveSource(request, source, true);
 }
 std::string OnvifServiceImpl::SaveSource(const Json& request, const std::string& source, bool managed) {
+    if (runtime::IsIsolatedRuntime()) {
+        throw std::runtime_error("isolated_runtime");
+    }
     if (!ready_)
         throw std::runtime_error("storage_error");
     // Serialize configuration transactions only; readers and network work never take writer_mtx_.
@@ -206,7 +226,7 @@ std::string OnvifServiceImpl::SaveSource(const Json& request, const std::string&
         std::lock_guard<std::mutex> lock(entries_mtx_);
         exists = entries_.count(source) != 0;
     }
-    auto config = ReadRequest(request, managed && !exists ? "" : source);
+    auto config = ReadRequest(request, managed && !exists ? "" : source, managed);
     if (config.profileToken.empty())
         throw std::runtime_error("no_profile_selected");
     const auto id = source.empty() ? "onvif://" + util::GenerateUUID() : source;

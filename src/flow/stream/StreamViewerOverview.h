@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <deque>
 #include <list>
 #include <memory>
 #include <optional>
@@ -29,7 +28,9 @@ enum class VideoOverviewAttrPriority {
     kAlarmReport = 0,  // alarm         red/large font   display 3s or update
     kAlarmFilter,      // alarm filtered blue/large font  display 3s or update
     kArea,             // area           lavender line    permanent display
+    kBoxEdge,          // subdued connectors between target corners
     kBox,              // target box     cyan line        display until next update
+    kBoxCorner,        // emphasized corners over the connecting edges
     kTrackId,          // track ID       white/small font display until next update
     kConfidence,       // confidence     white/small font display until next update
     kBoxSize,          // box size       white/small font display until next update
@@ -51,6 +52,7 @@ struct StreamOverviewTextEl {
         std::string label;
         std::optional<float> score;
         int trackId{-1};
+        bool jointAttribute{false};
     };
     VideoOverviewAttrPriority attrPriority{VideoOverviewAttrPriority::kOther};
     std::string text;
@@ -120,9 +122,6 @@ public:
     MsgOverviewDebugInfo GetProcInfo() {
         return debug_info_;
     }
-    void SetEncodeDuration(const util::DurationStatInfo& info) {
-        encode_duration_ = info;
-    }
 
 private:
     class AttrLines;
@@ -141,8 +140,9 @@ private:
     void AddTextToLocal(int64_t streamIndex, uint64_t index, int64_t timestamp, util::Point pos,
                         StreamOverviewTextEl& text, std::optional<util::Box> targetBox = std::nullopt,
                         int targetTrackId = -1);
-    void AddLineToLocal(int64_t streamIndex, uint64_t index, int64_t timestamp, StreamOverviewLine& line);
-    void LiveDataHandTarget(int64_t streamIndex, uint64_t index, int64_t timestamp, MsgTarget& target);
+    void AddLineToLocal(int64_t streamIndex, uint64_t index, int64_t timestamp,
+                        const StreamOverviewLine& line);
+    void LiveDataHandTarget(uint64_t index, int64_t timestamp, MsgTarget& target);
 
     void ProcessPersonCountAlarm(const MsgRecAlarm& aiData);
     void ProcessPassFlowAlarm(const MsgRecAlarm& aiData);
@@ -156,15 +156,8 @@ private:
     void LiveDataToLocal();
     void HandLiveOverview(VideoFramePtr frame);
 
-    void HandVodOverview(VideoFramePtr frame);
-
     OverviewInfo GetOverviewDataFromLocal(VideoFramePtr frame);
     VideoFramePtr FrameOverview(VideoFramePtr frame, OverviewInfo info);
-
-    VideoFramePtr FrameCache(VideoFramePtr frame);
-
-    void ShowText(StreamOverviewEl& overviewText);
-    void ShowOverviews(const std::string& tag);
 
     int GetTextWidth(const StreamOverviewTextEl& text);
     std::string FitTextToWidth(const StreamOverviewTextEl& text, int maxWidth);
@@ -197,11 +190,9 @@ private:
     uint64_t timed_preview_token_{0};
     std::string task_id_;
     MsgOverviewDebugInfo debug_info_;
-    // Overlay data retention window (FrameCache removed; affects GetOverviewDataFromLocal fallback and
-    // OldLocalData cleanup)
+    // Retain overlay results for nearest-frame matching and bounded cleanup.
     int64_t frame_duration_{50};  // ms
     size_t frame_size_{50};       // overlay cache entry limit (OldLocalData cleanup)
-    bool live_stream_{false};
     uint64_t hand_data_count_{0};
     int width_{0};
     int height_{0};
@@ -210,15 +201,10 @@ private:
     StreamOverviewIdentity fresh_frame_identity_;  // latest frame
     StreamOverviewInfo infos_;
     MsgTaskConfig params_;
-    std::deque<VideoFramePtr> frames_;
 
     // Duration statistics also drive the adaptive overlay matching window.
     int64_t last_duration_update_ms_{0};
     std::vector<std::pair<std::string, util::DurationStatInfo>> cache_durations_;
-    util::DurationStatInfo encode_duration_;
-    util::DurationStatInfo cache_encode_duration_;
-    util::DurationStatInfo osd_duration_;
-    util::DurationStatInfo cache_osd_duration_;
 
     // ── Box EMA smoothing ──
     struct SmoothedBox {

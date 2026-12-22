@@ -10,6 +10,8 @@
 #include "service/algorithm/IAlgorithmQuery.h"
 #include "service/camera/impl/CameraServiceImpl.h"
 #include "service/detail/ServiceRegistry.h"
+#include "service/face/IArticlesReidDaoService.h"
+#include "service/face/IPersonRecogDaoService.h"
 #include "service/model/IModelQuery.h"
 #include "service/system/IConfigReadService.h"
 #include "service/system/IDeviceInfoService.h"
@@ -17,12 +19,14 @@
 #include "service/task/ITaskChannel.h"
 #include "service/task/ITaskLifecycle.h"
 #include "service/task/ITaskQuery.h"
+#include "util/Keys.h"
 #include "util/Log.h"
 #include "util/ScoreCalc.h"
 #ifdef COSMO_NN_USE_AXERA_BACKEND
 #include "flow/detect/AxeraGraphAdmission.h"
 #include "service/algorithm/IAlgorithmQuery.h"
 #endif
+#include "util/StringUtil.h"
 
 namespace cosmo::service {
 
@@ -59,6 +63,25 @@ namespace {
         keys.reserve(config.params.size());
         return std::any_of(config.params.begin(), config.params.end(),
                            [&](const auto& param) { return !keys.emplace(param.key.ToRefString()).second; });
+    }
+
+    bool LibrariesExist(const MsgTaskConfig& config) {
+        return std::all_of(config.params.begin(), config.params.end(), [](const auto& param) {
+            const auto& paramKey = param.key.ToRefString();
+            std::vector<std::string> ids;
+            if (paramKey == key::target::PARAM_WORKCLOTHES_SET) {
+                ids = ServiceRegistry::Instance().Get<IPersonRecogDaoService>().GetAllPersonLibs();
+            } else if (paramKey == key::target::PARAM_COMMODITY_SET) {
+                ids = ServiceRegistry::Instance().Get<IArticlesReidDaoService>().GetAllArticlesReidLibs();
+            } else {
+                return true;
+            }
+            const auto tokens = util::Split(param.value.ToRefString(), ",");
+            return std::all_of(tokens.begin(), tokens.end(), [&](auto token) {
+                const auto id = util::Trim(token);
+                return id.empty() || std::find(ids.begin(), ids.end(), id) != ids.end();
+            });
+        });
     }
 }  // namespace
 
@@ -133,6 +156,11 @@ util::ErrorEnum CameraServiceImpl::SaveTask(const std::string& cameraId, const s
         return util::ErrorEnum::InvalidParam;
     }
 
+    auto libraryLock = LockLibraryUpdate();
+    if (!LibrariesExist(params)) {
+        return util::ErrorEnum::NoSuchId;
+    }
+
     auto camera = GetCamera(cameraId);
     if (!camera) {
         LOG_INFO("{} Not Exist", cameraId);
@@ -145,6 +173,7 @@ util::ErrorEnum CameraServiceImpl::SaveTask(const std::string& cameraId, const s
         return util::ErrorEnum::CameraNotExist;
     }
 
+    camera->WaitForSwitchThread();
     std::string scheduleName;
     if (!ServiceRegistry::Instance().Get<IScheduleService>().Exist(scheduleId, scheduleName)) {
         return util::ErrorEnum::TimeTemplateNotExist;
@@ -224,6 +253,9 @@ util::ErrorEnum CameraServiceImpl::SaveTask(const std::string& cameraId, const s
         start_task = effective_enable && !was_enabled;
     }
 
+    if (enable && PauseOutsideSchedule(camera, task)) {
+        return util::ErrorEnum::Success;
+    }
     if (start_task) {
         SwitchCameraTaskAsync(camera, task);
     }
@@ -235,6 +267,11 @@ util::ErrorEnum CameraServiceImpl::ModifyTaskParam(const std::string& cameraId,
     if (ContainsDuplicateRequestParamKeys(params)) {
         LOG_WARN("[{}/{}] SetParams rejected duplicate parameter keys", cameraId, algorithmId);
         return util::ErrorEnum::InvalidParam;
+    }
+
+    auto libraryLock = LockLibraryUpdate();
+    if (!LibrariesExist(params)) {
+        return util::ErrorEnum::NoSuchId;
     }
 
     return WithCamera(cameraId, [&](const CameraEntityPtr& camera) {
@@ -343,15 +380,21 @@ util::ErrorEnum CameraServiceImpl::ModifyTaskStrategy(const std::string& cameraI
     }
 
     return WithCamera(cameraId, [&](const CameraEntityPtr& camera) {
-        std::lock_guard<std::shared_mutex> lock(camera->task_mtx_);
+        camera->WaitForSwitchThread();
+        std::unique_lock<std::shared_mutex> lock(camera->task_mtx_);
 
         auto it = std::find_if(camera->tasks_.begin(), camera->tasks_.end(),
                                [&](const CameraTaskPtr& cfg) { return cfg->algorithm_code_ == algorithmId; });
         if (it != camera->tasks_.end()) {
-            if ((*it)->schedule_id_ != scheduleId) {
-                (*it)->schedule_name_ = scheduleName;
-                (*it)->schedule_id_   = scheduleId;
+            auto task = *it;
+            if (task->schedule_id_ != scheduleId) {
+                task->schedule_name_ = scheduleName;
+                task->schedule_id_   = scheduleId;
                 SaveCameraTaskList(camera);
+                lock.unlock();
+                if (task->is_enabled_) {
+                    PauseOutsideSchedule(camera, task);
+                }
             }
             return util::ErrorEnum::Success;
         }
@@ -384,6 +427,27 @@ util::ErrorEnum CameraServiceImpl::QueryTaskStrategy(const std::string& cameraId
     });
 }
 
+bool CameraServiceImpl::LibraryInUse(std::string_view paramKey, const std::string& id) {
+    const auto referencesLibrary = [&](const MsgDynamicKeyValue& param) {
+        if (param.key.ToRefString() != paramKey) {
+            return false;
+        }
+        const auto tokens = util::Split(param.value.ToRefString(), ",");
+        return std::any_of(tokens.begin(), tokens.end(), [&](auto token) { return util::Trim(token) == id; });
+    };
+    const auto taskUsesLibrary = [&](const CameraTaskPtr& task) {
+        // Match QueryTaskParam even for stopped tasks. During reload use the last effective snapshot.
+        const auto params =
+            task->task_ && task->task_->IsReady() ? task->task_->GetParams() : task->data_.taskConfig.params;
+        return std::any_of(params.begin(), params.end(), referencesLibrary);
+    };
+    std::shared_lock<std::shared_mutex> lock(mtx_);
+    return std::any_of(cameras_.begin(), cameras_.end(), [&](const auto& camera) {
+        std::shared_lock<std::shared_mutex> taskLock(camera->task_mtx_);
+        return std::any_of(camera->tasks_.begin(), camera->tasks_.end(), taskUsesLibrary);
+    });
+}
+
 bool CameraServiceImpl::ScheduleInUse(const std::string& scheduleId) {
     std::shared_lock<std::shared_mutex> lock(mtx_);
     return std::any_of(cameras_.begin(), cameras_.end(), [&scheduleId](const auto& camera) {
@@ -393,18 +457,13 @@ bool CameraServiceImpl::ScheduleInUse(const std::string& scheduleId) {
     });
 }
 
-util::ErrorEnum CameraServiceImpl::SwitchTask(const std::string& cameraId, const std::string& algorithmId,
-                                              bool enable) {
-    return SetTaskEnabled(cameraId, algorithmId, enable, false);
-}
-
 util::ErrorEnum CameraServiceImpl::SwitchManagedTask(const std::string& cameraId,
                                                      const std::string& algorithmId, bool enable) {
-    return SetTaskEnabled(cameraId, algorithmId, enable, true);
+    return SwitchTask(cameraId, algorithmId, enable);
 }
 
-util::ErrorEnum CameraServiceImpl::SetTaskEnabled(const std::string& cameraId, const std::string& algorithmId,
-                                                  bool enable, bool respectSchedule) {
+util::ErrorEnum CameraServiceImpl::SwitchTask(const std::string& cameraId, const std::string& algorithmId,
+                                              bool enable) {
     // Authorization checks were removed; resource admission remains enforced for real start transitions.
     auto camera = GetCamera(cameraId);
     if (!camera) {
@@ -437,6 +496,8 @@ util::ErrorEnum CameraServiceImpl::SetTaskEnabled(const std::string& cameraId, c
         }
     }
 
+    // Finish the previous switch before changing the flag observed by its worker.
+    camera->WaitForSwitchThread();
     CameraTaskPtr taskToSwitch = nullptr;
     {
         std::lock_guard<std::shared_mutex> lock(camera->task_mtx_);
@@ -468,9 +529,7 @@ util::ErrorEnum CameraServiceImpl::SetTaskEnabled(const std::string& cameraId, c
             taskToSwitch = task;
         }
     }
-    if (respectSchedule && enable &&
-        !ServiceRegistry::Instance().Get<IScheduleService>().InRunTime(taskToSwitch->schedule_id_)) {
-        taskToSwitch->status_.store(CameraTaskStatus::kPause, std::memory_order_release);
+    if (enable && PauseOutsideSchedule(camera, taskToSwitch)) {
         return util::ErrorEnum::Success;
     }
     // Execute expensive model destroy/rebuild/init asynchronously, freeing HTTP handler thread immediately
@@ -819,6 +878,11 @@ void CameraServiceImpl::RebuildAlgorithmForReload(const CameraEntityPtr& camera,
                 ServiceRegistry::Instance().Get<IAlgorithmQuery>().GetAlgorithm(task->algorithm_code_);
             task->algorithm_name_ =
                 ServiceRegistry::Instance().Get<IAlgorithmQuery>().GetAlgorithmName(task->algorithm_code_);
+            // BindTaskLibPara and ModifyTaskParam can change a stopped task since its last start.
+            // Keep the current bindings visible until the replacement unit is ready.
+            if (task->task_ && task->task_->IsReady()) {
+                task->data_.taskConfig.params = task->task_->GetParams();
+            }
             taskToRebuild = task;
             oldTaskUnit   = std::move(task->task_);
             break;
@@ -867,6 +931,10 @@ void CameraServiceImpl::StartTasksAfterReload(const CameraEntityPtr& camera,
 
         bool restartOk = task->task_ && task->task_->IsReady() &&
                          task->task_->ApplyLatestTaskConfig(CameraTaskUnit::ParamApplyMode::kBeforeStart);
+        if (restartOk && PauseOutsideSchedule(camera, task)) {
+            UpdateChannelState(camera);
+            continue;
+        }
         if (restartOk) {
             restartOk =
                 ServiceRegistry::Instance().Get<ITaskLifecycle>().TaskStart(camera->videoChannelId, taskId);
@@ -967,15 +1035,11 @@ util::ErrorEnum CameraServiceImpl::BindTaskLibPara(const std::string& cameraId,
 
     auto mutable_bind_libs = bindLibs;
     auto errc              = taskUnit->SetLibPara(mutable_bind_libs);
-    if (errc == util::ErrorEnum::Success) {
-        MsgTaskConfig cfg;
-        MsgDynamicKeyValue kv;
-        kv.key   = paramKey;
-        kv.value = util::JoinStrings(bindLibs);
-        cfg.params.push_back(std::move(kv));
-        if (taskUnit->IsReady()) {
-            errc = taskUnit->SetParams(cfg);
-        }
+    if (errc == util::ErrorEnum::Success && taskUnit->IsReady()) {
+        std::vector<MsgDynamicKeyValue> params(1);
+        params.front().key   = paramKey;
+        params.front().value = util::JoinStrings(bindLibs);
+        errc                 = taskUnit->SetParams(std::move(params));
     }
     return errc;
 }

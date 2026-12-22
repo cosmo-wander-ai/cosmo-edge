@@ -139,6 +139,7 @@ util::ErrorEnum Qwen3VLUnify::Forward(const std::vector<VideoFramePtr>& images,
 #ifdef COSMO_NN_USE_RKLLM_BACKEND
     return rkllm_backend_->Generate(images, prompts, gen_param, results);
 #else
+    static_cast<void>(gen_param);
     // Qwen3VL uses host-memory BGR blobs (VideoFrame is decoded host memory)
     std::vector<std::shared_ptr<cosmo::nn::Blob>> image_blobs{};
     for (const auto& img : images) {

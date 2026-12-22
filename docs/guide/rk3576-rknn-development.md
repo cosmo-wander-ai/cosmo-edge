@@ -61,34 +61,19 @@ RK3576 集成增加了面向生产的 CV 后端，不改变 CPU、CUDA 或 Sopho
 
 ### 启动默认配置
 
-产品启动器 `scripts/run_start.sh` 根据实际 device-tree 精确识别 RK3576，其他芯片
-不应用以下默认值：未显式设置 `COSMO_RKNN_CORE_MODE` 时使用 `dual`，作用于普通
-RKNN 上下文，不是模型 JSON 配置；已有的 `auto`、`core0`、`split` 等显式设置保持
-不变。启动时默认将 NPU、DMC（DDR）和 CPU 的 governor 设为 `performance`；设置
-`COSMO_RK3576_PERFORMANCE=0` 可跳过这些频率策略写入。
+引擎在 C++ 中统一选择性能策略，直接运行 `cosmo-engine` 和通过服务启动使用相同的配置。
+只有编译目标与设备树 `/proc/device-tree/compatible` 中的完整芯片标识匹配时，才启用对应策略。
 
-例如，使用 `sudo systemctl edit cosmo.service` 添加覆盖配置：
+| 芯片 | CPU、NPU、DDR 调频策略 | RKNN 核心 |
+| --- | --- | --- |
+| RK3576 | `performance` | 0、1 |
+| RK3588 | `performance` | 0、1、2 |
 
-```ini
-[Service]
-Environment="COSMO_RKNN_CORE_MODE=auto"
-Environment="COSMO_RK3576_PERFORMANCE=0"
-```
+启动时，引擎逐项写入并回读所有 CPU 调频策略、NPU 和 DMC（DDR）的 governor。
+节点缺失、权限不足或回读失败时会记录告警，继续处理其他节点并启动。隔离运行模式跳过系统调频。
 
-然后重新加载配置并重启服务：
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl restart cosmo.service
-```
-
-禁用开关只停止后续写入，不会自动还原已经生效的 governor；恢复时按板端原有策略
-设置，或在禁用后重启设备。这些默认值随产品启动器交付，无需每次升级手工改脚本；
-切换策略无需替换模型或引擎。直接运行 `cosmo-engine`、绕过启动器时，不会自动
-应用这些启动默认值。
-
-如果此前手动启用了独立的 `cosmo-performance.service`，关闭自动调频时也需停用该服务；
-它不会继承 `cosmo.service` 的环境变量。标准安装使用上述统一启动入口。
+普通 RKNN 模型和 RKLLM 视觉编码器在创建上下文时应用同一选核策略。其他芯片保留运行时默认调度。
+原有的调频和选核环境变量已移除。
 
 ## 模型与预处理约定
 

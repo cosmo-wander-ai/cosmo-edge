@@ -10,6 +10,7 @@
 
 #include "catch_amalgamated.hpp"
 #include "service/event/impl/EventNotifierImpl.h"
+#include "util/RuntimeIsolation.h"
 
 using namespace cosmo::service;
 
@@ -101,10 +102,10 @@ TEST_CASE("EventNotifierImpl: WebSocket and Events", "[EventNotifier]") {
     EventNotifierImpl notifier;
 
     SECTION("Event queues concurrent push") {
+        std::atomic<int> processCount{0};
         cosmo::AsyncQueue<cosmo::CMsgOnEventsReq> eventQue("test_que", 1000);
         notifier.SetEventPostQue(eventQue);
 
-        std::atomic<int> processCount{0};
         eventQue.SetProcessor([&processCount](cosmo::CMsgOnEventsReq&& req) {
             processCount.fetch_add(1, std::memory_order_relaxed);
         });
@@ -152,4 +153,44 @@ TEST_CASE("EventNotifierImpl: ordinary HTTP probe is rejected without aborting",
     REQUIRE(response.find("404 Not Found") != std::string::npos);
     REQUIRE(response.find("Not Found") != std::string::npos);
     REQUIRE_NOTHROW(notifier.ShutdownWebSocket());
+}
+
+TEST_CASE("Isolated WebSocket startup can retry after a bind failure", "[EventNotifier][runtime-isolation]") {
+    const cosmo::runtime::RuntimeIsolationScope isolated(true);
+    const int reserved = socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(reserved >= 0);
+    struct SocketCleanup {
+        int fd;
+        ~SocketCleanup() {
+            if (fd >= 0)
+                close(fd);
+        }
+    } cleanup{reserved};
+    sockaddr_in address{};
+    address.sin_family      = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port        = 0;
+    REQUIRE(bind(reserved, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
+    REQUIRE(listen(reserved, 1) == 0);
+    socklen_t length = sizeof(address);
+    REQUIRE(getsockname(reserved, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+    EventNotifierImpl notifier;
+    const int port = ntohs(address.sin_port);
+    CHECK_FALSE(notifier.InitializeWebSocket("127.0.0.1", port));
+    REQUIRE_NOTHROW(notifier.ShutdownWebSocket());
+    close(cleanup.fd);
+    cleanup.fd = -1;
+    REQUIRE(notifier.InitializeWebSocket("127.0.0.1", port));
+    CHECK(GetOrdinaryHttpResponse(port).find("404 Not Found") != std::string::npos);
+    notifier.ShutdownWebSocket();
+}
+
+TEST_CASE("Isolated WebSocket startup waits for a usable loopback listener",
+          "[EventNotifier][runtime-isolation]") {
+    const cosmo::runtime::RuntimeIsolationScope isolated(true);
+    EventNotifierImpl notifier;
+    const int port = ReserveLoopbackPort();
+    REQUIRE(notifier.InitializeWebSocket("127.0.0.1", port));
+    CHECK(GetOrdinaryHttpResponse(port).find("404 Not Found") != std::string::npos);
+    notifier.ShutdownWebSocket();
 }

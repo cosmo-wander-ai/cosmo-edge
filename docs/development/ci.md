@@ -17,14 +17,22 @@ next:
 
 | 层级 | 检查项 | 建议触发方式 |
 | --- | --- | --- |
-| 文档站 | `npm ci`、`npm run docs:verify` | Pull request |
-| 前端 | `npm ci`、`npm test`、`npm run build`、`npm run resource-i18n:check` | Pull request / push |
-| C++ 格式 | `scripts/format_check.sh --check` | Pull request / push |
-| C++ 静态分析 | `scripts/static_analysis.sh --cppcheck`、`scripts/static_analysis.sh --clang-tidy` | 定期 / 手动 / self-hosted |
-| CPU 测试构建 | `scripts/build_cpu_test.sh`、`build_cpu/cosmo-tests` | Pull request / 手动 |
+| 文档站 | `npm ci`、`npm run docs:verify` | 文档站输入变更的 PR / 手动 |
+| 前端 | `npm ci`、`npm test`、`npm run build` | 前端输入变更的 PR / 手动 |
+| C++ 格式 | clang-format 18 | 有新增或修改的 C++ 文件的 PR / 手动 |
+| C++ 静态分析 | `scripts/static_analysis.sh --cppcheck` | 分析输入或工具变更的 PR / 手动 |
+| CPU 测试构建 | `scripts/build_cpu_test.sh`、`build_cpu/cosmo-tests` | x86 构建或测试输入变更的 PR / 手动 |
 | x86 Docker | [按宿主环境构建并启动](../guide/build.md#x86-docker-开发运行环境) | 手动 / release 前 |
 | Sophon 发布包 | [选择 BM1688 / CV186X 和宿主入口](../guide/build.md#sophon-构建产物) | 手动 / self-hosted |
 | Rockchip 发布包 | [选择 RK3576 / RV1126B](../guide/build.md#rockchip-构建产物) | 每日 02:12（北京时间）/ 手动 |
+
+PR 从合并基点比较路径，覆盖删除和重命名的两端。混合改动执行各路径所需检查的并集。工作流改动和无法分类的路径会触发全部六组检查，格式与静态分析仍按各自输入触发。
+
+- 仅修改现有 PR 模板或已列入 `scripts/pr-validation-scope.py` 的 Issue 表单及配置时，保留路由和结果汇总，跳过六组检查。新增模板仍按未知路径处理。
+- 已识别的模型二进制文件和 RKNN 模型许可证不触发前端检查，仍按平台触发 agent 和适用的 x86 检查。资源模板、配置和翻译仍触发前端检查。
+- Linux 的 agent 作业自动发现 `test/agent/test_*.py`。仅当触发 agent 的文件都属于 `tools/rknn/`、已列出的 RKNN 专属测试或上述 RKNN 产物时，才跳过 Windows 路由测试。共享入口、平台配置、远程访问和未知输入仍触发 Windows 测试。
+
+`build-and-test` 在每个 PR 上报告结果。路由成功后，x86 构建通过或按范围跳过时，该检查通过。可手动运行 **PR Checks** 或 **Build and Test (x86)** 执行各自的全部检查。
 
 ## 文档站检查
 
@@ -49,8 +57,7 @@ npm run docs:preview
 
 说明：
 
-- `.github/workflows/pr-checks.yml` 中的 `docs` job 会在 pull request 上执行同一条
-  `npm run docs:verify` 命令。
+- 文档站输入包括 README 同步文件、基准报告生成脚本及发布清单中按摘要锁定的 ScenarioBench 文件。相关 PR 的 `docs` job 执行同一条 `npm run docs:verify` 命令。
 - 教程由 VitePress 编译并检查站内链接；不再通过专项脚本约束固定页面的标题、H1、
   导航、图片 alt 或 frontmatter 渲染形态。
 - 基准完整验证已经覆盖源码，因此不在构建前重复执行 `--source-only`；该参数仍可用于
@@ -108,9 +115,9 @@ bash scripts/format_check.sh --fix
 
 说明：
 
-- 脚本检查 `src` 和 `test` 下的 `.h` / `.cc` 文件。
-- 需要本机安装 `clang-format`。
-- `3rd`、`build` 等目录会被排除。
+- 手动全量检查覆盖 `src` 与 `test` 下的 `.h` 和 `.cc` 文件，排除构建目录。
+- 提交钩子用 `--staged` 选取暂存文件。PR 用 `bash scripts/format_check.sh --base-ref REF --check` 检查合并基点 REF 到 HEAD 新增或修改的文件。两种模式互斥，均排除删除项和 `3rd`、`prebuild`、`node_modules` 目录。
+- 需要 clang-format 18。Git 查询失败时检查失败，成功查询但没有符合条件的文件时直接通过。
 
 ## C++ 静态分析
 

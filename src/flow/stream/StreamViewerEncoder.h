@@ -12,7 +12,6 @@
 #include "media/VideoEncoder.h"
 #include "media/VideoFrame.h"
 #include "util/AsyncQueue.h"
-#include "util/DurationStat.h"
 #include "util/MsgBaseTypes.h"
 #include "util/dto/FilterTypes.h"
 #include "util/dto/OverviewTypes.h"
@@ -33,9 +32,6 @@ public:
     MsgOverviewDebugInfo GetProcInfo() {
         return debug_info_;
     }
-    util::DurationStatInfo GetDurationInfo(int durationMs = 5000) {
-        return duration_stat_.ComputeStats(durationMs);
-    }
 
 private:
     bool OpenEncoder();
@@ -53,7 +49,6 @@ private:
     std::atomic<bool> permanent_fault_{false};
     std::atomic<bool>* owner_permanent_failure_{nullptr};
     AsyncQueue<VideoFramePtr> async_queue_;
-    util::DurationStat duration_stat_;
 };
 using StreamViewerEncoderPtr = std::shared_ptr<StreamViewerEncoder>;
 }  // namespace cosmo

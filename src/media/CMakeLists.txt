@@ -1,6 +1,7 @@
 # Common (backend-agnostic) source files
 set(MEDIA_COMMON_SRC
     Color.h
+    DecoderParameterSets.cc      DecoderParameterSets.h
     EncodedImageInfo.cc           EncodedImageInfo.h
     FileDemuxStrategy.cc         FileDemuxStrategy.h
     H264AnnexBColorParser.cc     H264AnnexBColorParser.h
@@ -8,13 +9,17 @@ set(MEDIA_COMMON_SRC
     NetworkDemuxStrategy.cc      NetworkDemuxStrategy.h
     IOsdTextRenderer.h
     IVideoFrameProc.h
+    LocalLoopCodecGuard.cc       LocalLoopCodecGuard.h
+    LocalLoopTimeline.cc         LocalLoopTimeline.h
     MosaicPixels.cc             MosaicPixels.h
     OsdTextRenderer.cc           OsdTextRenderer.h
     OsdLineRasterizer.cc         OsdLineRasterizer.h
     PixelFormat.h
     PixelFormatUtils.cc          PixelFormatUtils.h
+    PacketTime.cc                PacketTime.h
     PreviewPipelineMetrics.cc    PreviewPipelineMetrics.h
     RtspDemuxStrategy.cc         RtspDemuxStrategy.h
+    TimestampMath.h
     UsbDemuxStrategy.cc          UsbDemuxStrategy.h
     VideoCodecType.h
     VideoColorProvenance.h

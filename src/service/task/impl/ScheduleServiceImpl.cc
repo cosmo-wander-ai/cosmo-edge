@@ -243,8 +243,8 @@ std::vector<cosmo::MsgScheduleTemplate> ScheduleServiceImpl::Query(const std::st
     }
     std::shared_lock<std::shared_mutex> lock(mtx_);
     size_t index       = 0;
-    size_t index_start = (page_num - 1) * page_size;
-    size_t index_end   = page_num * page_size;
+    size_t index_start = static_cast<size_t>(page_num - 1) * static_cast<size_t>(page_size);
+    size_t index_end   = index_start + static_cast<size_t>(page_size);
     total              = config_.size() + config_default_.size();
 
     // Collect matching records from both default and user-defined configs

@@ -55,6 +55,7 @@ for (const page of ['alarmRecord', 'faceBody', 'carStatistics']) {
       '@/utils/eventImage': { eventImageUrl: () => '', loadEventImageUrl: async () => '' },
       '@/utils/alarmExport': { downloadAlarmExport: async params => { exports.push(params) } },
       '@/utils/i18nResource': { resolveResourceAlgorithmName: x => x?.algorithmName || '' },
+      '../components/EventMediaDownload.vue': empty,
       '../components/LayaReviewDialog.vue': empty,
       '../components/detailDialog.vue': empty,
       '../components/rukuDialog.vue': empty,

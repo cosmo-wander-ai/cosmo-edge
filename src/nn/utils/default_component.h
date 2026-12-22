@@ -13,6 +13,7 @@
 namespace cosmo::nn {
 
 class ModelPipeline;
+struct PipelineConfig;
 
 class PUBLIC DefaultComponent {
 public:
@@ -22,10 +23,13 @@ public:
         std::string word_table_path;
         int device_id = 0;
         std::optional<InferenceInputSize> input_size;
+        bool force_classification_crop = false;
     };
 
     DefaultComponent(const Options& options, std::string json_path, std::string model_path,
                      DeviceType device_type) noexcept(false);
+    DefaultComponent(const Options& options, PipelineConfig config, std::string model_path,
+                     DeviceType device_type);
 
     ~DefaultComponent();
 
@@ -45,6 +49,7 @@ public:
     Status PrepareText(const std::string& input, std::string& output);
     int GetMaxBatchSize() const;
     std::string GetModelType() const;
+    bool NeedsImageAuxiliary() const;
 
     Status SetThreshold(int id, float threshold);
     Status SetThreshold(const std::string& label, float threshold);

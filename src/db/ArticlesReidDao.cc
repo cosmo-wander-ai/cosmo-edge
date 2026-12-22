@@ -265,7 +265,11 @@ bool ArticlesReidDao::ClearArticlesReidLib(const std::string& articles_reid_lib_
     SQLite::Statement stmt(Db(), "DELETE FROM t_articlesreid_feature WHERE articlesreid_lib_id=?");
     stmt.bind(1, articles_reid_lib_id);
     LOG_INFO("ClearArticlesReidLib {}", articles_reid_lib_id);
-    return stmt.exec() > 0;
+    if (stmt.exec() > 0)
+        return true;
+    SQLite::Statement exists(Db(), "SELECT 1 FROM t_articlesreid_lib WHERE articlesreid_lib_id=?");
+    exists.bind(1, articles_reid_lib_id);
+    return exists.executeStep();
 }
 
 bool ArticlesReidDao::AddArticlesReid(const std::string& articles_reid_id,
@@ -279,7 +283,7 @@ bool ArticlesReidDao::AddArticlesReid(const std::string& articles_reid_id,
         "insert into t_articlesreid_feature ("
         "articlesreid_id, articlesreid_lib_id, picture_name, articlesreid_feature, modify_time, "
         "create_time"
-        ") values (?,?,?,?,?,?)");
+        ") SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM t_articlesreid_lib WHERE articlesreid_lib_id=?2)");
     stmt.bind(1, articles_reid_id);
     stmt.bind(2, articles_reid_lib_id);
     stmt.bind(3, articles_reid_name);
@@ -323,10 +327,28 @@ bool ArticlesReidDao::UpdateFeature(const std::string& articles_reid_id, const s
     return true;
 }
 
-bool ArticlesReidDao::RemoveArticlesReid(const std::string& articles_reid_id) {
-    SQLite::Statement stmt(Db(), "DELETE FROM t_articlesreid_feature WHERE articlesreid_id=?");
+bool ArticlesReidDao::RemoveArticlesReid(const std::string& articles_reid_id, const std::string& library_id) {
+    SQLite::Statement stmt(Db(),
+                           "DELETE FROM t_articlesreid_feature WHERE articlesreid_id=?1 "
+                           "AND (?2 = '' OR articlesreid_lib_id = ?2)");
     stmt.bind(1, articles_reid_id);
+    stmt.bind(2, library_id);
     return stmt.exec() > 0;
+}
+
+std::vector<std::string> ArticlesReidDao::OwnedPhotoNames(const std::string& entry_id,
+                                                          const std::string& library_id) const {
+    SQLite::Statement stmt(
+        Db(),
+        "SELECT articlesreid_id || '.jpg' FROM t_articlesreid_feature "
+        "WHERE (?1 = '' OR articlesreid_id = ?1) AND (?2 = '' OR articlesreid_lib_id = ?2)");
+    stmt.bind(1, entry_id);
+    stmt.bind(2, library_id);
+    std::vector<std::string> names;
+    while (stmt.executeStep()) {
+        names.push_back(stmt.getColumn(0).getString());
+    }
+    return names;
 }
 
 std::vector<std::string> ArticlesReidDao::GetAllArticlesReidLibs() {

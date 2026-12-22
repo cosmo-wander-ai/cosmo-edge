@@ -14,6 +14,8 @@ namespace cosmo::nn {
  * decoded rows when the last dimension is six. Output: [batch, top_k, 6]
  * with (cx, cy, w, h, score, class_id) in xywh-center format,
  *         compatible with the framework's PickDetectionObjects / AdjustSize.
+ * The person-attribute pipeline uses decoded pixel rows with six detection columns plus configured scores.
+ * The independent attribute scores following class_id pass through unchanged.
  */
 class YoloE2EDecodeNode : public Node {
 public:

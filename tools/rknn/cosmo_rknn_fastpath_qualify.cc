@@ -615,6 +615,14 @@ int main(int argc, char** argv) {
                       << metrics_after.rknn_uint8_contract_inputs - metrics_before.rknn_uint8_contract_inputs
                       << '\n';
         }
+        timings.close();
+        if (!timings)
+            throw std::runtime_error("Failed to finish timings.tsv");
+        if (direct_output_timings.is_open()) {
+            direct_output_timings.close();
+            if (!direct_output_timings)
+                throw std::runtime_error("Failed to finish direct output timings");
+        }
         std::cout << "fastpath_qualification_status=PASS samples=" << input_paths.size() << '\n';
         return 0;
     } catch (const std::exception& error) {

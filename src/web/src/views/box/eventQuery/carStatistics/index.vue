@@ -25,6 +25,7 @@
            class="ui-secondary-button">
             {{ t('action.bulkDelete') }}
           </el-button>
+          <EventMediaDownload :rows="tableData" :selected-ids="multipleSelections" :disabled="deleting" size="small" />
           <span v-if="multipleSelections.length">{{ t('event.selectedCount', { n: multipleSelections.length }) }}</span>
           <el-button 
             type="primary" 
@@ -170,12 +171,13 @@
 import { downloadAlarmExport } from '@/utils/alarmExport'
 import { todayEventTimeRange } from '@/utils/eventQueryDefaults'
 import { eventImageUrl, loadEventImageUrl } from '@/utils/eventImage'
+import EventMediaDownload from '../components/EventMediaDownload.vue'
 import { ref, reactive, onMounted, getCurrentInstance } from 'vue'
 import TopBar from '@/components/TopBar.vue'
 import moment from 'moment'
 import videoFrequency from '@/components/videoPlaying265.vue'
 import CarDetailDialog from '../components/carDetailDialog.vue'
-import { t, currentLocale } from '@/i18n'
+import { t } from '@/i18n'
 import { useEventRecordPage } from '../useEventRecordPage'
 
 const { proxy } = getCurrentInstance()

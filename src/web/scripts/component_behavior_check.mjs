@@ -256,6 +256,7 @@ await import('./realtime_preview_behavior_check.mjs')
 await import('./scene_task_display_check.mjs')
 await import('./linkage_strategy_behavior_check.mjs')
 await import('./picture_library_selection_check.mjs')
+await import('./library_deletion_check.mjs')
 await import('./picture_match_node_check.mjs')
 
 await import('./image_analysis_library_check.mjs')

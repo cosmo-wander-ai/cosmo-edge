@@ -7,9 +7,13 @@
 // Migrated from cwai::AIoT_MQTT to cosmo::network::mqtt.
 
 #include <condition_variable>
+#include <cstdint>
+#include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include "network/mqtt/MqttTypes.h"
 
@@ -56,7 +60,7 @@ public:
     // Check if connected to the MQTT server.
     bool MQTTClientIsConnected();
 
-    // --- Methods used by Paho C callbacks (public to avoid friend functions) ---
+    // Business callback dispatch.
 
     // Invoke the message arrived callback.
     void InvokeMessageCallback(MessageArrived& msg);
@@ -86,8 +90,26 @@ private:
     // Wait for a business ACK after successful publish.
     int WaitForAck(const std::string& request_id, int ack_timeout_ms, SyncPubResult* sync_result);
 
-    // Paho MQTT client handle
-    void* mqtt_handle_{nullptr};
+    struct Transport;
+    int InstallReceiveCallbacks(void* handle);
+    void ReceiveLoop();
+    void QueueReceived(MessageArrived&& message);
+    void ConnectionLost();
+    int CloseLocked(int timeout_ms);
+    void CancelPendingAcks();
+
+    // Only application threads take the handle lock. Paho callbacks copy data or complete a command.
+    std::mutex handle_mutex_;
+    std::unique_ptr<Transport> transport_;
+    std::mutex receive_mutex_;
+    std::condition_variable receive_cv_;
+    std::deque<MessageArrived> received_;
+    std::thread receiver_;
+    bool receive_enabled_{false};
+    bool loss_pending_{false};
+    bool terminating_{false};
+    std::uint64_t dispatch_started_{0};
+    std::uint64_t dispatch_finished_{0};
 
     // Sync requestId prefix
     std::string sync_prefix_;
@@ -100,11 +122,8 @@ private:
     ConnectionLostCallback on_connect_lost_;
     ReconnectSuccessCallback on_reconnect_;
 
-    // Protects mqtt_handle_, callbacks, user_context_
+    // Protects the business callbacks and their context.
     std::mutex mutex_;
-
-    // Own the strings referenced by Paho connection options.
-    MqttConnectOptions connect_opts_;
 
     // Async-to-sync publish: pending results keyed by requestId
     std::map<std::string, SyncPubResult> sync_results_;

@@ -56,8 +56,24 @@ size_t CpuResizeNode::GetTopCount() {
 
 void CpuResizeNode::BilinearResize(const uint8_t* src, int src_w, int src_h, int channels, uint8_t* dst,
                                    int dst_w, int dst_h) {
+    if (dst_w <= 0 || dst_h <= 0)
+        return;
     const float x_ratio = static_cast<float>(src_w) / dst_w;
     const float y_ratio = static_cast<float>(src_h) / dst_h;
+
+    struct Column {
+        int left;
+        int right;
+        float fraction;
+    };
+    std::vector<Column> columns;
+    columns.reserve(dst_w);
+    for (int dx = 0; dx < dst_w; dx++) {
+        const float fx = std::clamp((dx + 0.5f) * x_ratio - 0.5f, 0.0f, static_cast<float>(src_w - 1));
+        const int sx   = static_cast<int>(fx);
+        const int left = std::min(sx, src_w - 1);
+        columns.push_back({left, std::min(left + 1, src_w - 1), fx - sx});
+    }
 
     for (int dy = 0; dy < dst_h; dy++) {
         float fy     = std::clamp((dy + 0.5f) * y_ratio - 0.5f, 0.0f, static_cast<float>(src_h - 1));
@@ -67,11 +83,7 @@ void CpuResizeNode::BilinearResize(const uint8_t* src, int src_w, int src_h, int
         int sy1      = std::min(sy + 1, src_h - 1);
 
         for (int dx = 0; dx < dst_w; dx++) {
-            float fx     = std::clamp((dx + 0.5f) * x_ratio - 0.5f, 0.0f, static_cast<float>(src_w - 1));
-            int sx       = static_cast<int>(fx);
-            float frac_x = fx - sx;
-            sx           = std::max(0, std::min(sx, src_w - 1));
-            int sx1      = std::min(sx + 1, src_w - 1);
+            const auto& [sx, sx1, frac_x] = columns[dx];
 
             for (int c = 0; c < channels; c++) {
                 float v00 = src[(sy * src_w + sx) * channels + c];

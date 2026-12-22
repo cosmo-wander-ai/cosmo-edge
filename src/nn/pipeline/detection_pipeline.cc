@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include "nn/pipeline/pipeline_utils.h"
+#include "nn/utils/person_attribute_layout.h"
 
 namespace cosmo::nn {
 
@@ -74,10 +75,10 @@ static Status DetectionParseOutput(const std::vector<std::shared_ptr<Blob>>& out
                                    const std::vector<Size>& image_sizes, const Size& net_input_size,
                                    const std::vector<int>& indices, const std::vector<float>& thresholds,
                                    const std::vector<std::string>& classnames,
-                                   std::vector<std::vector<ObjectInfoV1>>& outputs) {
+                                   std::vector<std::vector<ObjectInfoV1>>& outputs, const Resize* resize) {
     outputs.clear();
     return NetUtils::ParseDetectionOutput(output_blobs, image_sizes, net_input_size, indices, thresholds,
-                                          classnames, outputs);
+                                          classnames, outputs, resize);
 }
 
 // ============================= YOLOv5 =====================================
@@ -169,7 +170,7 @@ Status YoloV5DetPipeline::Forward(std::initializer_list<std::vector<std::shared_
 
 Status YoloV5DetPipeline::ParseDetectionOutput(std::vector<std::vector<ObjectInfoV1>>& outputs) {
     return DetectionParseOutput(GetGraphOutput(), image_sizes_, net_input_size_, selected_indices_,
-                                selected_thresholds_, selected_classnames_, outputs);
+                                selected_thresholds_, selected_classnames_, outputs, GetRknnOutputResize());
 }
 
 // ============================= YOLOv8 =====================================
@@ -248,7 +249,7 @@ Status YoloV8DetPipeline::Forward(std::initializer_list<std::vector<std::shared_
 
 Status YoloV8DetPipeline::ParseDetectionOutput(std::vector<std::vector<ObjectInfoV1>>& outputs) {
     return DetectionParseOutput(GetGraphOutput(), image_sizes_, net_input_size_, selected_indices_,
-                                selected_thresholds_, selected_classnames_, outputs);
+                                selected_thresholds_, selected_classnames_, outputs, GetRknnOutputResize());
 }
 
 // ============================= YOLO26 (End-to-End) =======================
@@ -275,11 +276,12 @@ Status Yolo26DetPipeline::Init(const PipelineConfig& config, const std::string& 
         if (mc.outputs.size() != 1)
             return Status(COSMO_NN_ERR_INVALID_CFG, "YOLO26 detection expects one output");
         ModelInfo model;
-        model.name      = mc.name;
-        model.filename  = mc.file_name;
-        model.file_md5  = mc.file_md5;
-        model.max_batch = mc.max_batch;
-        max_batch_      = mc.max_batch;
+        model.name           = mc.name;
+        model.filename       = mc.file_name;
+        model.file_md5       = mc.file_md5;
+        model.input_contract = pipeline_utils::ReadString(p, "rknn_input_contract", std::string());
+        model.max_batch      = mc.max_batch;
+        max_batch_           = mc.max_batch;
         if (has_sizes) {
             model.input_sizes         = config.input_sizes.sizes;
             model.selected_input_size = selected;
@@ -348,11 +350,11 @@ Status Yolo26DetPipeline::Forward(std::initializer_list<std::vector<std::shared_
 
 Status Yolo26DetPipeline::ParseDetectionOutput(std::vector<std::vector<ObjectInfoV1>>& outputs) {
     return DetectionParseOutput(GetGraphOutput(), image_sizes_, net_input_size_, selected_indices_,
-                                selected_thresholds_, selected_classnames_, outputs);
+                                selected_thresholds_, selected_classnames_, outputs, GetRknnOutputResize());
 }
 
-// The single detection label is distinct from the four fixed attribute names.
-// The exported tensor contains decoded center-xywh rows and scores.
+// The single detection label is distinct from the attribute names.
+// The exported tensor contains decoded pixel xyxy rows.
 Status Yolo26PersonAttributesPipeline::Init(const PipelineConfig& config, const std::string& model_path,
                                             DeviceType device_type, int device_id, IProfiler* profiler,
                                             const std::string& tokenizer_path,
@@ -364,50 +366,72 @@ Status Yolo26PersonAttributesPipeline::Init(const PipelineConfig& config, const 
         return Status(COSMO_NN_ERR_INVALID_CFG, "Person-attribute model requires only class 0 named person");
     const auto& mc = config.models[0];
     if (mc.max_batch <= 0 || mc.inputs.size() != 1 || mc.outputs.size() != 1 ||
-        mc.outputs[0].shape.size() != 3 || mc.outputs[0].shape[2] != 10 ||
-        (mc.outputs[0].shape[0] != -1 && mc.outputs[0].shape[0] <= 0) ||
+        mc.outputs[0].shape.size() != 3 || (mc.outputs[0].shape[0] != -1 && mc.outputs[0].shape[0] <= 0) ||
         (mc.outputs[0].shape[1] != -1 && mc.outputs[0].shape[1] <= 0))
-        return Status(COSMO_NN_ERR_INVALID_CFG, "Person-attribute model requires one output [B,N,10]");
-    const auto p = pipeline_utils::ParseJsonObject(mc.params_json);
+        return Status(COSMO_NN_ERR_INVALID_CFG, "Person-attribute model requires one [B,N,6+K] output");
+    const int row_width = mc.outputs[0].shape[2];
+    const auto legacy_names =
+        config.person_attributes.empty() ? ResolvePersonAttributeNames(row_width) : std::nullopt;
+    const auto& names = legacy_names ? *legacy_names : config.person_attributes;
+    if (!IsValidPersonAttributeNames(row_width, names))
+        return Status(COSMO_NN_ERR_INVALID_CFG, "Invalid person attribute names for output shape");
+    InferenceInputSize selected;
+    std::string size_error;
+    if (!ResolveInferenceInputSize(config.input_sizes, config.requested_input_size, selected, size_error))
+        return Status(COSMO_NN_ERR_INVALID_CFG, size_error);
+    const bool has_sizes = !config.input_sizes.sizes.empty();
+    auto p               = pipeline_utils::ParseJsonObject(mc.params_json);
+    if (has_sizes)
+        p["input_size"] = {selected.height, selected.width};
     if (p.contains("raw_output") && (!p["raw_output"].is_boolean() || p["raw_output"].get<bool>()))
-        return Status(COSMO_NN_ERR_INVALID_CFG, "Person-attribute model requires decoded center-xywh rows");
+        return Status(COSMO_NN_ERR_INVALID_CFG, "Person-attribute model requires decoded pixel rows");
     if ((p.contains("confidence_threshold") && !p["confidence_threshold"].is_number()) ||
         (p.contains("top_k") && !p["top_k"].is_number_integer()))
         return Status(COSMO_NN_ERR_INVALID_CFG, "Invalid person-attribute thresholds");
     const float confidence = pipeline_utils::ReadFloat(p, "confidence_threshold", 0.25f);
     const int top_k        = pipeline_utils::ReadInt(p, "top_k", 300);
     if (!std::isfinite(confidence) || confidence < 0.f || confidence > 1.f || top_k <= 0 ||
-        static_cast<size_t>(top_k) > static_cast<size_t>(std::numeric_limits<int>::max()) / 10 / mc.max_batch)
+        static_cast<size_t>(top_k) >
+            static_cast<size_t>(std::numeric_limits<int>::max()) / row_width / mc.max_batch)
         return Status(COSMO_NN_ERR_INVALID_CFG, "Invalid person-attribute thresholds");
 
+    attribute_names_          = names;
     model_info_.algorithmcode = config.algorithm_code;
     model_info_.reduce        = config.reduce;
     model_info_.type          = "yolo26_person_attributes";
     ModelInfo model;
-    model.name      = mc.name;
-    model.filename  = mc.file_name;
-    model.file_md5  = mc.file_md5;
-    model.max_batch = mc.max_batch;
-    RETURN_ON_FAIL(pipeline_utils::ResolveInputContract(p, device_type, true, model.input_contract));
-    max_batch_ = mc.max_batch;
+    model.name           = mc.name;
+    model.filename       = mc.file_name;
+    model.file_md5       = mc.file_md5;
+    model.input_contract = pipeline_utils::ReadString(p, "rknn_input_contract", std::string());
+    model.max_batch      = mc.max_batch;
+    max_batch_           = mc.max_batch;
+    if (has_sizes) {
+        model.input_sizes         = config.input_sizes.sizes;
+        model.selected_input_size = selected;
+    }
     InputNodeInfo input;
-    input.name      = mc.inputs[0].name;
-    input.shape     = mc.inputs[0].shape;
+    input.name  = mc.inputs[0].name;
+    input.shape = mc.inputs[0].shape;
+    if (has_sizes)
+        input.shape = {1, 3, selected.height, selected.width};
     input.data_type = mc.inputs[0].data_type;
     input.ops       = MakeDetPreprocess(p);
     model.input_node_infos.push_back(std::move(input));
     OutputNodeInfo output;
-    output.name              = mc.outputs[0].name;
-    output.shape             = mc.outputs[0].shape;
-    output.data_type         = mc.outputs[0].data_type;
-    output.op                = std::make_unique<YoloPost>("yolo26_person_attributes_postprocess");
-    auto* post               = static_cast<YoloPost*>(output.op.get());
-    post->nms_detection_conf = confidence;
-    post->top_k              = top_k;
-    post->raw_output         = false;
+    output.name                    = mc.outputs[0].name;
+    output.shape                   = mc.outputs[0].shape;
+    output.data_type               = mc.outputs[0].data_type;
+    output.op                      = std::make_unique<YoloPost>("yolo26_person_attributes_postprocess");
+    auto* post                     = static_cast<YoloPost*>(output.op.get());
+    post->nms_detection_conf       = confidence;
+    post->top_k                    = top_k;
+    post->raw_output               = false;
+    post->nms_threshold            = pipeline_utils::ReadFloat(p, "nms_threshold", post->nms_threshold);
+    post->person_attribute_columns = row_width;
     model.output_node_infos.push_back(std::move(output));
     model_info_.models.push_back(std::move(model));
-    BuildLabels(config, mc.outputs[0].name, {-1, -1, 10}, model_info_);
+    BuildLabels(config, mc.outputs[0].name, {-1, -1, row_width}, model_info_);
     InitThresholdsAndLabels();
     InitNetInputSize();
     return InitGraph(model_path, device_type, device_id, profiler, tokenizer_path);
@@ -425,10 +449,9 @@ Status Yolo26PersonAttributesPipeline::ParseDetectionOutput(std::vector<std::vec
         selected_classnames_.size() != 1 || selected_classnames_[0] != "person")
         return Status(COSMO_NN_ERR_INVALID_CFG, "Invalid person detection label configuration");
     return NetUtils::ParsePersonAttributesOutput(GetGraphOutput(), image_sizes_, net_input_size_,
-                                                 selected_thresholds_[0], selected_classnames_[0], outputs);
+                                                 selected_thresholds_[0], selected_classnames_[0], outputs,
+                                                 attribute_names_, GetRknnOutputResize());
 }
-
-// ============================= YOLO26 OBB (End-to-End) ====================
 
 Status Yolo26ObbPipeline::Init(const PipelineConfig& config, const std::string& model_path,
                                DeviceType device_type, int device_id, IProfiler* profiler,
@@ -479,10 +502,11 @@ Status Yolo26ObbPipeline::Init(const PipelineConfig& config, const std::string& 
     net_input_size_           = Size(input_size[1], input_size[0]);
 
     ModelInfo model;
-    model.name      = mc.name;
-    model.filename  = mc.file_name;
-    model.file_md5  = mc.file_md5;
-    model.max_batch = mc.max_batch;
+    model.name           = mc.name;
+    model.filename       = mc.file_name;
+    model.file_md5       = mc.file_md5;
+    model.input_contract = pipeline_utils::ReadString(p, "rknn_input_contract", std::string());
+    model.max_batch      = mc.max_batch;
     InputNodeInfo input;
     input.name      = in_def.name;
     input.shape     = in_def.shape;
@@ -551,11 +575,12 @@ Status GenericDetectorPipeline::Init(const PipelineConfig& config, const std::st
     for (const auto& mc : config.models) {
         nlohmann::json p = pipeline_utils::ParseJsonObject(mc.params_json);
         ModelInfo model;
-        model.name      = mc.name;
-        model.filename  = mc.file_name;
-        model.file_md5  = mc.file_md5;
-        model.max_batch = mc.max_batch;
-        max_batch_      = mc.max_batch;
+        model.name           = mc.name;
+        model.filename       = mc.file_name;
+        model.file_md5       = mc.file_md5;
+        model.input_contract = pipeline_utils::ReadString(p, "rknn_input_contract", std::string());
+        model.max_batch      = mc.max_batch;
+        max_batch_           = mc.max_batch;
 
         for (const auto& in_def : mc.inputs) {
             InputNodeInfo input;
@@ -636,7 +661,7 @@ Status GenericDetectorPipeline::Forward(std::initializer_list<std::vector<std::s
 
 Status GenericDetectorPipeline::ParseDetectionOutput(std::vector<std::vector<ObjectInfoV1>>& outputs) {
     return DetectionParseOutput(GetGraphOutput(), image_sizes_, net_input_size_, selected_indices_,
-                                selected_thresholds_, selected_classnames_, outputs);
+                                selected_thresholds_, selected_classnames_, outputs, GetRknnOutputResize());
 }
 
 // ===================== Auto-Registration ==================================

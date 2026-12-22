@@ -35,7 +35,12 @@ namespace {
         if (fd < 0) {
             return false;
         }
-        image.resize(static_cast<std::size_t>(size));
+        try {
+            image.resize(static_cast<std::size_t>(size));
+        } catch (...) {
+            close(fd);
+            throw;
+        }
         std::size_t offset = 0;
         while (offset < image.size()) {
             const auto requested = std::min<std::size_t>(image.size() - offset, 64 * 1024);

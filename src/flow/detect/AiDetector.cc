@@ -1037,7 +1037,7 @@ void AiDetector::HandFrames(std::vector<AlgDataPtr> alg_datas) {
     if (util::ErrorEnum::Success != action_status) {
 #ifdef COSMO_NN_USE_AXERA_BACKEND
         if (has_native_face && action_status == util::ErrorEnum::AI_FACE_OUTPUT_OVERFLOW) {
-            const auto count = native_face_overflow_count_.Record(action_status);
+            const auto count = native_face_overflow_count_.Record(action_status.load());
             if (count == 1 || count % 100 == 0)
                 LOG_ERRO("{}[{} {}] Face output capacity exceeded; frame rejected. Total:{}", kTag, name_,
                          uuid, count);
@@ -1045,15 +1045,15 @@ void AiDetector::HandFrames(std::vector<AlgDataPtr> alg_datas) {
         }
         if (has_native_face && native_person_registered_ &&
             action_status == util::ErrorEnum::AI_PERSON_OUTPUT_OVERFLOW) {
-            const auto count = native_person_overflow_count_.Record(action_status);
+            const auto count = native_person_overflow_count_.Record(action_status.load());
             if (count == 1 || count % 100 == 0)
                 LOG_ERRO("{}[{} {}] Person output capacity exceeded; frame rejected. Total:{}", kTag, name_,
                          uuid, count);
             return;
         }
 #endif
-        LOG_ERRO("{}[{} {}] Detect Failed. Ret:{} images:{} confThres:{}", kTag, name_, uuid, action_status,
-                 images.size(), confThres.size());
+        LOG_ERRO("{}[{} {}] Detect Failed. Ret:{} images:{} confThres:{}", kTag, name_, uuid,
+                 action_status.load(), images.size(), confThres.size());
         return;
     }
     if (detRsts.size() > activeAlgDatas.size()) {

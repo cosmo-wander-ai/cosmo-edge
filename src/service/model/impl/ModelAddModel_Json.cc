@@ -14,6 +14,7 @@
 
 #include "nlohmann/json.hpp"
 #include "nn/utils/yolo26_output_layout.h"
+#include "service/model/impl/ModelConfigParser.h"
 #include "util/Log.h"
 #include "util/NnBackendConstants.h"
 
@@ -107,6 +108,8 @@ namespace {
     int InferClassCount(const nlohmann::json& doc, const std::string& modelType) {
         if (!IsDetectionModel(modelType) && !IsClassifyModel(modelType))
             return 0;
+        if (modelType == "yolo26_person_attributes")
+            return detail::ModelConfigParser::ParsePersonAttributes(doc) ? 1 : 0;
         if (!doc.contains("models") || !doc["models"].is_array() || doc["models"].empty())
             return 0;
 
@@ -206,14 +209,14 @@ namespace {
                         return false;
                     uint32_t code_point = 0;
                     for (size_t i = 0; i < digits; ++i) {
-                        const char digit = raw[position++];
-                        const int value  = digit >= '0' && digit <= '9'   ? digit - '0'
-                                           : digit >= 'a' && digit <= 'f' ? digit - 'a' + 10
-                                           : digit >= 'A' && digit <= 'F' ? digit - 'A' + 10
-                                                                          : -1;
-                        if (value < 0)
+                        const char digit    = raw[position++];
+                        const int hex_value = digit >= '0' && digit <= '9'   ? digit - '0'
+                                              : digit >= 'a' && digit <= 'f' ? digit - 'a' + 10
+                                              : digit >= 'A' && digit <= 'F' ? digit - 'A' + 10
+                                                                             : -1;
+                        if (hex_value < 0)
                             return false;
-                        code_point = (code_point << 4) | static_cast<uint32_t>(value);
+                        code_point = (code_point << 4) | static_cast<uint32_t>(hex_value);
                     }
                     if (code_point > 0x10ffff ||
                         (escape == 'U' && code_point >= 0xd800 && code_point <= 0xdfff))

@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "service/detail/JsonInteger.h"
 #include "util/JsonFieldOpt.h"
 #include "util/LimitedTypeJson.h"
 
@@ -34,7 +35,7 @@ void from_json(const nlohmann::json& j, MsgImportFileRecv& v) {
     if (j.contains("importType") && !j["importType"].is_null()) {
         auto& jt = j.at("importType");
         if (jt.is_number()) {
-            jt.get_to(v.importType);
+            v.importType = detail::ReadJsonInt(jt).value_or(-1);
         } else if (jt.is_string()) {
             // Multipart form fields arrive as strings — convert safely
             auto s = jt.get<std::string>();
@@ -64,7 +65,7 @@ void to_json(nlohmann::json& j, const MsgQueryImportStatusRecv& v) {
 
 void from_json(const nlohmann::json& j, MsgQueryImportStatusRecv& v) {
     from_json(j, static_cast<MsgRecvHead&>(v));
-    j.at("importType").get_to(v.importType);
+    v.importType = detail::ReadJsonInt(j.at("importType")).value_or(-1);
     JSON_OPT(j, v, importId);
 }
 

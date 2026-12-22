@@ -26,6 +26,8 @@ void YoloDecodeNode::LoadParam(Op* op) {
         return;
 
     auto yolo_decode = dynamic_cast<YoloPost*>(op);
+    if (!yolo_decode)
+        return;
 
     top_k         = yolo_decode->top_k;
     nms_threshold = yolo_decode->nms_threshold;
@@ -53,21 +55,33 @@ Status YoloDecodeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
                                std::vector<std::shared_ptr<Blob>>& top_blobs) {
     timer.Start();
 
+    if (bottom_blobs.empty() || top_blobs.empty())
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "missing input or output blob");
+
     auto bottom_blob = bottom_blobs.at(0);
     auto top_blob    = top_blobs.at(0);
-    ResetTopBlob(top_blob);
     RETURN_ON_FAIL(CheckNodeInputOutput(bottom_blob, top_blob, true));
 
     auto bottom_desc   = bottom_blob->GetBlobDesc();
     auto bottom_handle = bottom_blob->GetHandle();
     auto bottom_dim    = bottom_desc.dims;
+    if (bottom_dim.size() != 3)
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "bottom dims must be 3D");
 
     // check batch
     int batch      = bottom_dim.at(0);
     int bottom_row = bottom_dim.at(1);
     int bottom_col = bottom_dim.at(2);
-    if (batch > max_batch)
+    if (batch < 0 || batch > max_batch)
         return Status(COSMO_NN_ERR_INVALID_INPUT, "batch size too large");
+    if (bottom_row < 0 || bottom_col <= 5)
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "invalid bottom tensor shape");
+
+    const auto& initial_top_dim = top_blob->GetBlobDesc().dims;
+    if (initial_top_dim.size() != 3 || initial_top_dim.at(1) <= 0 || initial_top_dim.at(2) != top_col)
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "invalid top tensor shape");
+
+    ResetTopBlob(top_blob);
 
     int class_num = bottom_col - 5;
 
@@ -107,12 +121,12 @@ Status YoloDecodeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
 
         NMS(conf_list, bottom_ptr_i, bottom_col);
 
-        // Auto-detect normalized coordinates
+        // Auto-detect normalized coordinates from surviving boxes
         bool is_normalized = false;
         if (input_width_ > 0 && input_height_ > 0 && !conf_list.empty()) {
-            is_normalized   = true;
-            int check_count = std::min(20, (int)conf_list.size());
-            for (int j = 0; j < check_count && is_normalized; j++) {
+            int checked            = 0;
+            bool all_in_unit_range = true;
+            for (size_t j = 0; j < conf_list.size() && checked < 20 && all_in_unit_range; j++) {
                 if (!std::get<3>(conf_list.at(j)))
                     continue;
                 int idx  = std::get<0>(conf_list.at(j));
@@ -121,9 +135,11 @@ Status YoloDecodeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
                 float cw = bottom_ptr_i[idx * bottom_col + 2];
                 float ch = bottom_ptr_i[idx * bottom_col + 3];
                 if (cx > 1.0f || cy > 1.0f || cw > 1.0f || ch > 1.0f) {
-                    is_normalized = false;
+                    all_in_unit_range = false;
                 }
+                ++checked;
             }
+            is_normalized = checked > 0 && all_in_unit_range;
         }
 
         if (is_normalized) {
@@ -131,8 +147,9 @@ Status YoloDecodeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
                       i, input_width_, input_height_);
         }
 
-        int min = std::min(top_k, static_cast<int>(conf_list.size()));
-        for (int j = 0; j < min; j++) {
+        int max_output  = std::min(top_k, top_row);
+        int valid_count = 0;
+        for (size_t j = 0; j < conf_list.size() && valid_count < max_output; j++) {
             if (!std::get<3>(conf_list.at(j)))
                 continue;
 
@@ -150,12 +167,13 @@ Status YoloDecodeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
                 h *= input_height_;
             }
 
-            top_ptr_i[j * top_col + 0] = x;
-            top_ptr_i[j * top_col + 1] = y;
-            top_ptr_i[j * top_col + 2] = w;
-            top_ptr_i[j * top_col + 3] = h;
-            top_ptr_i[j * top_col + 4] = std::get<1>(conf_list.at(j));
-            top_ptr_i[j * top_col + 5] = std::get<2>(conf_list.at(j));
+            top_ptr_i[valid_count * top_col + 0] = x;
+            top_ptr_i[valid_count * top_col + 1] = y;
+            top_ptr_i[valid_count * top_col + 2] = w;
+            top_ptr_i[valid_count * top_col + 3] = h;
+            top_ptr_i[valid_count * top_col + 4] = std::get<1>(conf_list.at(j));
+            top_ptr_i[valid_count * top_col + 5] = static_cast<float>(std::get<2>(conf_list.at(j)));
+            ++valid_count;
         }
     }
 
@@ -174,12 +192,12 @@ void YoloDecodeNode::NMS(std::vector<std::tuple<int, float, int, bool>>& conf_li
                   return std::get<1>(a) > std::get<1>(b);
               });
 
-    for (int i = 0; i < conf_list.size(); i++) {
+    for (size_t i = 0; i < conf_list.size(); i++) {
         if (!std::get<3>(conf_list.at(i)))
             continue;
 
         int class_id = std::get<2>(conf_list.at(i));
-        for (int j = i + 1; j < conf_list.size(); j++) {
+        for (size_t j = i + 1; j < conf_list.size(); j++) {
             if (!std::get<3>(conf_list.at(j)))
                 continue;
 
@@ -201,28 +219,34 @@ float YoloDecodeNode::IOU(float* box1, float* box2) {
     float center_y_1 = box1[1];
     float width_1    = box1[2];
     float height_1   = box1[3];
-    float left_1     = center_x_1 - width_1 / 2;
-    float right_1    = center_x_1 + width_1 / 2;
-    float top_1      = center_y_1 - height_1 / 2;
-    float bottom_1   = center_y_1 + height_1 / 2;
-
     float center_x_2 = box2[0];
     float center_y_2 = box2[1];
     float width_2    = box2[2];
     float height_2   = box2[3];
-    float left_2     = center_x_2 - width_2 / 2;
-    float right_2    = center_x_2 + width_2 / 2;
-    float top_2      = center_y_2 - height_2 / 2;
-    float bottom_2   = center_y_2 + height_2 / 2;
+    if (width_1 <= 0.0f || height_1 <= 0.0f || width_2 <= 0.0f || height_2 <= 0.0f)
+        return 0.0f;
+
+    float left_1   = center_x_1 - width_1 / 2;
+    float right_1  = center_x_1 + width_1 / 2;
+    float top_1    = center_y_1 - height_1 / 2;
+    float bottom_1 = center_y_1 + height_1 / 2;
+
+    float left_2   = center_x_2 - width_2 / 2;
+    float right_2  = center_x_2 + width_2 / 2;
+    float top_2    = center_y_2 - height_2 / 2;
+    float bottom_2 = center_y_2 + height_2 / 2;
 
     float interBox[] = {(std::max)(left_1, left_2), (std::min)(right_1, right_2), (std::max)(top_1, top_2),
                         (std::min)(bottom_1, bottom_2)};
 
-    if (interBox[2] > interBox[3] || interBox[0] > interBox[1])
+    if (interBox[2] >= interBox[3] || interBox[0] >= interBox[1])
         return 0.0f;
 
     float interBoxS = (interBox[1] - interBox[0]) * (interBox[3] - interBox[2]);
-    return interBoxS / (width_1 * height_1 + width_2 * height_2 - interBoxS);
+    float unionS    = width_1 * height_1 + width_2 * height_2 - interBoxS;
+    if (unionS <= 0.0f)
+        return 0.0f;
+    return interBoxS / unionS;
 }
 
 void YoloDecodeNode::ResetTopBlob(std::shared_ptr<Blob> top_blob) {

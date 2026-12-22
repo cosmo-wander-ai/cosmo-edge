@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <linux/videodev2.h>
 #include <malloc.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -286,15 +287,9 @@ namespace {
             return connected();
         }
         if (res < 0 && errno == EINPROGRESS) {
-            struct timeval tv;
-            tv.tv_sec  = 2;  // 2 sec timeout
-            tv.tv_usec = 0;
-            fd_set fdset;
-            FD_ZERO(&fdset);
-            FD_SET(sock.fd, &fdset);
-
-            res = select(sock.fd + 1, nullptr, &fdset, nullptr, &tv);
-            if (res > 0 && FD_ISSET(sock.fd, &fdset)) {
+            pollfd pending{sock.fd, POLLOUT, 0};
+            res = poll(&pending, 1, 2000);
+            if (res > 0 && (pending.revents & (POLLOUT | POLLERR | POLLHUP))) {
                 int lon          = 0;
                 socklen_t lonLen = sizeof(int);
                 if (getsockopt(sock.fd, SOL_SOCKET, SO_ERROR, static_cast<void*>(&lon), &lonLen) != 0)
@@ -567,6 +562,24 @@ void CameraServiceImpl::PrepareCameraTaskOverview(const CameraEntityPtr& camera,
     RecordAlgTaskAction(task->task_id_, task->action_alg_);
 }
 
+bool CameraServiceImpl::PauseOutsideSchedule(const CameraEntityPtr& camera, const CameraTaskPtr& task) {
+    if (ServiceRegistry::Instance().Get<IScheduleService>().InRunTime(task->schedule_id_)) {
+        return false;
+    }
+
+    // A running task can be rebound to a closed window. Keep its persisted switch on.
+    auto& lifecycle = ServiceRegistry::Instance().Get<ITaskLifecycle>();
+    if (lifecycle.TaskIsStart(task->task_id_)) {
+        if (!lifecycle.TaskStop(task->task_id_)) {
+            task->status_ = CameraTaskStatus::kAbnormal;
+            return true;
+        }
+        UpdateChannelState(camera);
+    }
+    task->status_ = CameraTaskStatus::kPause;
+    return true;
+}
+
 void CameraServiceImpl::SwitchCameraTask(const CameraEntityPtr& camera, CameraTaskPtr task) {
     if (!task) {
         LOG_WARN("[{}] SwitchCameraTask skipped because task is null", camera->videoChannelId);
@@ -588,6 +601,10 @@ void CameraServiceImpl::SwitchCameraTask(const CameraEntityPtr& camera, CameraTa
         }
         PrepareCameraTaskOverview(camera, task);
 
+        // The window may have closed during asynchronous startup.
+        if (PauseOutsideSchedule(camera, task)) {
+            return;
+        }
         if (ServiceRegistry::Instance().Get<ITaskLifecycle>().TaskStart(camera->videoChannelId,
                                                                         task->task_id_)) {
             task->status_ = CameraTaskStatus::kInService;
@@ -630,7 +647,7 @@ void CameraServiceImpl::CameraTaskMonitor() {
     const bool is_service_authed = true;
     // Snapshot the camera list under the shared lock, then release mtx_ before iterating.
     // MonitorCameraEntity -> ProbeCameraOnlineStatus -> CheckUrlConnectivity performs a blocking
-    // 2s TCP select() per offline camera; holding mtx_ across the whole scan would block
+    // 2s TCP poll() per offline camera; holding mtx_ across the whole scan would block
     // Add/Update/Delete (which take mtx_ exclusively) for up to 2s * camera_count per cycle,
     // causing HTTP latency spikes and timeouts. The snapshot owns shared_ptr copies, so each
     // CameraEntity stays alive for the scan even if Delete removes it from cameras_ concurrently.
@@ -876,6 +893,11 @@ void CameraServiceImpl::LoadConfig() {
     LOG_INFO("LoadConfig success and max number :{}", channel_code_num_);
 
     detail::CameraConfigPersistence::RemoveDiscardedConfigs(conf_file_path_, cameras_);
+}
+
+bool CameraServiceImpl::FlushConfiguration() {
+    std::lock_guard<std::mutex> lock(camera_crud_mtx_);
+    return SaveConfig();
 }
 
 bool CameraServiceImpl::SaveConfig() {

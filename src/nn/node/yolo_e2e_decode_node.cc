@@ -7,6 +7,7 @@
 #include "nn/node/node_type_utils.h"
 #include "nn/utils/dims_vector_utils.h"
 #include "nn/utils/op.h"
+#include "nn/utils/person_attribute_layout.h"
 #include "nn/utils/yolo26_output_layout.h"
 #include "nn/utils/yolo26_raw_postprocess.h"
 #include "util/Log.h"
@@ -47,16 +48,16 @@ void YoloE2EDecodeNode::LoadParam(Op* op) {
         return;
 
     person_attributes_  = post->name == "yolo26_person_attributes_postprocess";
-    top_col             = person_attributes_ ? 10 : 6;
+    top_col             = person_attributes_ ? post->person_attribute_columns : 6;
     top_k               = post->top_k;
     base_conf           = post->nms_detection_conf;
     nms_threshold_      = post->nms_threshold;
     raw_output_         = post->raw_output;
-    auto_detect_output_ = post->auto_detect_output;
+    auto_detect_output_ = !person_attributes_ && post->auto_detect_output;
     input_width_        = post->input_width;
     input_height_       = post->input_height;
     valid_params_       = top_k > 0 && std::isfinite(base_conf) && base_conf >= 0.f && base_conf <= 1.f &&
-                    (!person_attributes_ || (!raw_output_ && !auto_detect_output_)) &&
+                    (!person_attributes_ || (!raw_output_ && top_col > kPersonAttributeDetectionColumns)) &&
                     (auto_detect_output_ || !raw_output_ ||
                      (std::isfinite(nms_threshold_) && nms_threshold_ >= 0.f && nms_threshold_ <= 1.f));
 }
@@ -89,11 +90,12 @@ Status YoloE2EDecodeNode::InferTopShapesWithBottoms(std::vector<DimsVector> dims
 
 Status YoloE2EDecodeNode::ValidateLayout(const DimsVector& dims, bool& raw_output) const {
     if (person_attributes_) {
-        raw_output = false;
         if (dims.size() != 3 || dims[0] <= 0 || dims[1] <= 0 || dims[2] != top_col)
-            return Status(COSMO_NN_ERR_INVALID_INPUT, "Expected YOLO26 person attributes [B,N,10]");
+            return Status(COSMO_NN_ERR_INVALID_INPUT, "Invalid YOLO26 person attribute output layout");
+        raw_output = false;
         return Status{COSMO_NN_OK};
     }
+
     const auto override = auto_detect_output_ ? std::nullopt : std::optional<bool>(raw_output_);
     const auto layout   = ResolveYolo26OutputLayout(dims, override);
     if (layout == Yolo26OutputLayout::kInvalid)
@@ -161,7 +163,7 @@ Status YoloE2EDecodeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blo
     }
 
     int box_num = bottom_dim.at(1);
-    int box_col = bottom_dim.at(2);  // should be 6 for decoded output
+    int box_col = bottom_dim.at(2);
 
     for (int b = 0; b < batch; b++) {
         const float* src = bottom_ptr + b * box_num * box_col;
@@ -193,6 +195,86 @@ Status YoloE2EDecodeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blo
         }
 
         int valid_count = 0;
+        if (person_attributes_ && std::isfinite(nms_threshold_) && nms_threshold_ > 0.f &&
+            nms_threshold_ < 1.f) {
+            std::vector<int> candidates;
+            candidates.reserve(static_cast<size_t>(box_num));
+            for (int i = 0; i < box_num; i++) {
+                float x1       = src[i * box_col + 0];
+                float y1       = src[i * box_col + 1];
+                float x2       = src[i * box_col + 2];
+                float y2       = src[i * box_col + 3];
+                float score    = src[i * box_col + 4];
+                float class_id = src[i * box_col + 5];
+                bool valid     = std::isfinite(x1) && std::isfinite(y1) && std::isfinite(x2) &&
+                             std::isfinite(y2) && x2 > x1 && y2 > y1 && std::isfinite(score) && score > 0.f &&
+                             score <= 1.f && score >= base_conf && class_id == 0.f;
+                for (int k = kPersonAttributeDetectionColumns; k < box_col && valid; ++k) {
+                    const float attribute = src[i * box_col + k];
+                    valid                 = std::isfinite(attribute) && attribute >= 0.f && attribute <= 1.f;
+                }
+                if (valid) {
+                    candidates.push_back(i);
+                }
+            }
+            std::stable_sort(candidates.begin(), candidates.end(), [src, box_col](int a, int b) {
+                return src[a * box_col + 4] > src[b * box_col + 4];
+            });
+            std::vector<int> kept;
+            kept.reserve(candidates.size());
+            for (int idx : candidates) {
+                if (valid_count >= top_k)
+                    break;
+                const float ax1  = src[idx * box_col + 0];
+                const float ay1  = src[idx * box_col + 1];
+                const float ax2  = src[idx * box_col + 2];
+                const float ay2  = src[idx * box_col + 3];
+                const float area = (ax2 - ax1) * (ay2 - ay1);
+                bool suppressed  = false;
+                for (int kidx : kept) {
+                    const float bx1   = src[kidx * box_col + 0];
+                    const float by1   = src[kidx * box_col + 1];
+                    const float bx2   = src[kidx * box_col + 2];
+                    const float by2   = src[kidx * box_col + 3];
+                    const float ix1   = std::max(ax1, bx1);
+                    const float iy1   = std::max(ay1, by1);
+                    const float ix2   = std::min(ax2, bx2);
+                    const float iy2   = std::min(ay2, by2);
+                    const float iw    = std::max(0.f, ix2 - ix1);
+                    const float ih    = std::max(0.f, iy2 - iy1);
+                    const float inter = iw * ih;
+                    if (inter <= 0.f)
+                        continue;
+                    const float barea = (bx2 - bx1) * (by2 - by1);
+                    const float denom = area + barea - inter;
+                    if (denom > 0.f && (inter / denom) > nms_threshold_) {
+                        suppressed = true;
+                        break;
+                    }
+                }
+                if (suppressed)
+                    continue;
+                kept.push_back(idx);
+                const float cx = (ax1 + ax2) * 0.5f;
+                const float cy = (ay1 + ay2) * 0.5f;
+                const float w  = ax2 - ax1;
+                const float h  = ay2 - ay1;
+                if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(w) || !std::isfinite(h))
+                    continue;
+                dst[valid_count * top_col + 0] = cx;
+                dst[valid_count * top_col + 1] = cy;
+                dst[valid_count * top_col + 2] = w;
+                dst[valid_count * top_col + 3] = h;
+                dst[valid_count * top_col + 4] = src[idx * box_col + 4];
+                dst[valid_count * top_col + 5] = src[idx * box_col + 5];
+                const auto* source_scores      = src + idx * box_col + kPersonAttributeDetectionColumns;
+                auto* target_scores = dst + valid_count * top_col + kPersonAttributeDetectionColumns;
+                std::copy_n(source_scores, box_col - kPersonAttributeDetectionColumns, target_scores);
+                valid_count++;
+            }
+            continue;
+        }
+
         for (int i = 0; i < box_num && valid_count < top_k; i++) {
             float x1       = src[i * box_col + 0];
             float y1       = src[i * box_col + 1];
@@ -205,7 +287,7 @@ Status YoloE2EDecodeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blo
                 bool valid = std::isfinite(x1) && std::isfinite(y1) && std::isfinite(x2) &&
                              std::isfinite(y2) && x2 > x1 && y2 > y1 && std::isfinite(score) && score > 0.f &&
                              score <= 1.f && score >= base_conf && class_id == 0.f;
-                for (int k = 6; k < 10 && valid; ++k) {
+                for (int k = kPersonAttributeDetectionColumns; k < box_col && valid; ++k) {
                     const float attribute = src[i * box_col + k];
                     valid                 = std::isfinite(attribute) && attribute >= 0.f && attribute <= 1.f;
                 }
@@ -240,8 +322,9 @@ Status YoloE2EDecodeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blo
             dst[valid_count * top_col + 4] = score;
             dst[valid_count * top_col + 5] = class_id;
             if (person_attributes_) {
-                for (int k = 6; k < 10; ++k)
-                    dst[valid_count * top_col + k] = src[i * box_col + k];
+                const auto* source_scores = src + i * box_col + kPersonAttributeDetectionColumns;
+                auto* target_scores       = dst + valid_count * top_col + kPersonAttributeDetectionColumns;
+                std::copy_n(source_scores, box_col - kPersonAttributeDetectionColumns, target_scores);
             }
             valid_count++;
         }

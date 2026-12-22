@@ -6,14 +6,16 @@
 
 namespace cosmo::util {
 
-constexpr std::size_t kUuidBufferSize = 37;  // 36 chars + null terminator
+void GenerateUUID(UuidText& out) noexcept {
+    uuid_t value;
+    uuid_generate(value);
+    uuid_unparse(value, out.data());
+}
 
 std::string GenerateUUID() {
-    uuid_t uu;
-    char buf[kUuidBufferSize] = {};
-    uuid_generate(uu);
-    uuid_unparse(uu, buf);
-    return buf;
+    UuidText out;
+    GenerateUUID(out);
+    return out.data();
 }
 
 }  // namespace cosmo::util

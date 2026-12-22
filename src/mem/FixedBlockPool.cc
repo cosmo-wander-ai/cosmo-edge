@@ -4,12 +4,39 @@
 
 #include <syscall.h>
 
+#include <cstdlib>
+#include <cstring>
+
 #include "util/Log.h"
 #include "util/TimeUtil.h"
 #include "util/UuidUtil.h"
 #include "util/VideoInfo.h"
 
 namespace cosmo::mem {
+
+I420PoolLimit ResolveI420PoolLimit(const char* chip, const char* setting) {
+    constexpr size_t kDefault = 200;
+    constexpr size_t kMaximum = 400;
+    if (!chip || std::strcmp(chip, "rk3588") != 0 || !setting) {
+        return {kDefault, false};
+    }
+    size_t value = 0;
+    if (!*setting) {
+        return {kDefault, true};
+    }
+    for (const char* p = setting; *p; ++p) {
+        if (*p < '0' || *p > '9') {
+            return {kDefault, true};
+        }
+        const size_t digit = static_cast<size_t>(*p - '0');
+        if (value > (kMaximum - digit) / 10) {
+            return {kDefault, true};
+        }
+        value = value * 10 + digit;
+    }
+    return value >= kDefault && value <= kMaximum ? I420PoolLimit{value, false}
+                                                  : I420PoolLimit{kDefault, true};
+}
 
 FixedBlockPool::~FixedBlockPool() {
     if ((used_blocks_.size() > 0) || (idle_blocks_.size() > 0))
@@ -30,8 +57,20 @@ FixedBlockPool::FixedBlockPool(size_t size) {
         free_step_    = 8;
         malloc_thres_ = 10;
         free_thres_   = 20;
-        max_limit_    = 200;
-        min_limit_    = 30;
+        // The environment override is honored only by a build explicitly
+        // identified as RK3588. It is frozen when this pool is constructed.
+#ifdef COSMO_RKNN_TARGET_CHIP
+        const auto limit =
+            ResolveI420PoolLimit(COSMO_RKNN_TARGET_CHIP, std::getenv("COSMO_RK3588_I420_POOL_BLOCKS"));
+#else
+        const auto limit = ResolveI420PoolLimit(nullptr, nullptr);
+#endif
+        max_limit_ = limit.blocks;
+        min_limit_ = 30;
+        if (limit.invalid) {
+            LOG_WARN("Invalid COSMO_RK3588_I420_POOL_BLOCKS; using {} blocks", max_limit_);
+        }
+        LOG_INFO("I420 pool block limit: {} ({} bytes per block)", max_limit_, size);
     } else if (size == media::kVideoDefaultWidth * media::kVideoDefaultHeightAlign * 3) {
         malloc_step_  = 10;
         free_step_    = 8;
@@ -102,14 +141,13 @@ Block* FixedBlockPool::AcquireIdleBlock() {
         return nullptr;
     }
 
-    auto block = std::move(idle_blocks_.front());
-    idle_blocks_.pop_front();
+    auto* block = idle_blocks_.front();
 
     block->status.malloc_timepoint = util::GetMilliseconds();
     block->status.thread_id        = static_cast<pid_t>(syscall(__NR_gettid));
     block->status.duration         = 0;
 
-    used_blocks_.push_back(block);
+    used_blocks_.splice(used_blocks_.end(), idle_blocks_, idle_blocks_.begin());
     return block;
 }
 
@@ -121,9 +159,7 @@ void FixedBlockPool::RecycleBlock(Block* b) {
     auto iter = std::find_if(used_blocks_.begin(), used_blocks_.end(),
                              [&](const Block* node) { return node->data == b->data; });
     if (iter != used_blocks_.end()) {
-        auto node = (*iter);
-        used_blocks_.erase(iter);
-        idle_blocks_.push_back(node);
+        idle_blocks_.splice(idle_blocks_.end(), used_blocks_, iter);
     } else {
         LOG_WARN("[POOL:{}] Recycle Failed. Using/Free:{}/{}", block_size_, used_blocks_.size(),
                  idle_blocks_.size());
@@ -168,9 +204,11 @@ std::vector<BlockStatus> FixedBlockPool::Status() const {
     auto timepoint = util::GetMilliseconds();
     std::shared_lock<std::shared_mutex> lock(mtx_);
     LOG_INFO("=== Size {} Pool  Using:{} Idle:{}===", block_size_, used_blocks_.size(), idle_blocks_.size());
-    for (auto& b : used_blocks_) {
-        b->status.duration = timepoint - b->status.malloc_timepoint;
-        nodes.push_back(b->status);
+    nodes.reserve(used_blocks_.size());
+    for (const auto* block : used_blocks_) {
+        auto status     = block->status;
+        status.duration = timepoint - status.malloc_timepoint;
+        nodes.push_back(status);
     }
 
     return nodes;

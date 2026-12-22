@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <nlohmann/json_fwd.hpp>
+#include <nlohmann/json.hpp>
 
 namespace cosmo::json_detail {
 

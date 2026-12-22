@@ -206,8 +206,12 @@ std::string ExportAlarmRecordsToCsv(const std::vector<MsgEventUnit>& records, Ex
     }
 
     out_file.close();
-    if (!out_file)
+    if (!out_file) {
+        std::error_code error;
+        std::filesystem::remove(full_path, error);
+        LOG_ERRO("Failed to write alarm export {}", full_path);
         return {};
+    }
     return managed_download ? full_path : web_access_path;
 }
 

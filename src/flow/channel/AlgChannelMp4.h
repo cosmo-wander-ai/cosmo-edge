@@ -1,10 +1,11 @@
 // AlgChannelMp4 — pre-record buffer and MP4 recording task manager.
 
 #pragma once
+#include <atomic>
+#include <chrono>
 #include <list>
 #include <mutex>
 #include <queue>
-#include <thread>
 
 #include "flow/common/AlgDataUnit.h"
 #include "media/VideoPacket.h"
@@ -17,7 +18,8 @@ using AlgMp4RecordPtr = std::shared_ptr<AlgMp4Record>;
 
 class AlgChannelMp4 {
 public:
-    explicit AlgChannelMp4(const std::string& channel);
+    explicit AlgChannelMp4(const std::string& channel,
+                           std::chrono::milliseconds drain_timeout = std::chrono::seconds(5));
     ~AlgChannelMp4();
 
     // Insert a new frame into the pre-record buffer.
@@ -40,19 +42,14 @@ private:
     void HandleFrame(VideoPacketPtr frame);
 
     // Frame insertion handlers.
-    bool TaskFrameHandleNewStream(VideoPacketPtr& frame);     // New stream detected during frame insert.
     bool TaskFrameHandleDiscardFrame(VideoPacketPtr& frame);  // Frame discontinuity detected.
     bool TaskFrameHandleNormal(VideoPacketPtr& frame);        // Normal frame insertion.
     void TaskFrameRemoveOld(int64_t& timeStamp);  // Remove expired frames based on pre-record duration.
-    void TaskFrameRemoveForNewStream();           // Clear all frames on stream switch or replay.
     void TaskRemoveOld();                         // Auto-age frames.
 
     // Get the start frame index for a recording task at alarm time.
     [[nodiscard]] std::pair<int64_t, int64_t> GetStartFrameIndex(int64_t& stream_index,
                                                                  int64_t& frame_timestamp);
-
-    // Recording task management.
-    void Record();
 
     void RecodeFrame(VideoPacketPtr& frame);
     // Validate recording parameters.
@@ -61,7 +58,9 @@ private:
 private:
     std::string channel_id_;
     std::mutex mtx_frame_que_;
-    std::thread thr_;
+    bool closing_{false};
+    std::atomic<bool> callback_failed_{false};
+    const std::chrono::milliseconds drain_timeout_;
     bool is_wait_i_frame_{false};  // Log throttle flag.
 
     int64_t last_i_frame_timestamp_{0};  // Last I-frame timestamp for auto-aging.

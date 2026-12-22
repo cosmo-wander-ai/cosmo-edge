@@ -37,7 +37,8 @@ Status ClassifyPipeline::Init(const PipelineConfig& config, const std::string& m
         bool is_bgr             = pipeline_utils::ReadBool(p, "is_bgr", false);
 
         std::vector<std::unique_ptr<Op>> preprocess;
-        bool has_crop = pipeline_utils::ReadBool(p, "crop", false);
+        // A detector's verifier always consumes the proposed ROI, even with a full-frame model config.
+        const bool has_crop = config.force_classification_crop || pipeline_utils::ReadBool(p, "crop", false);
         branch_batches_.push_back(mc.max_batch);
         all_single_crop_ = all_single_crop_ && has_crop && mc.inputs.size() == 1;
         if (has_crop) {
@@ -98,8 +99,10 @@ Status ClassifyPipeline::Init(const PipelineConfig& config, const std::string& m
 }
 
 Status ClassifyPipeline::Forward(std::initializer_list<std::vector<std::shared_ptr<Blob>>> inputs) {
-    return RunClassifyInputGroups(inputs, model_info_.reduce, branch_batches_, all_single_crop_,
-                                  [this](auto& groups) { return RunGraph(groups); });
+    if (branch_batches_.size() > 1 && all_single_crop_)
+        return RunClassifyInputGroups(inputs, model_info_.reduce, branch_batches_, all_single_crop_,
+                                      [this](auto& groups) { return RunGraph(groups); });
+    return RunImageGraph(inputs);
 }
 
 Status ClassifyPipeline::ParseClassifyOutput(std::vector<std::vector<ObjectInfoV1>>& outputs) {

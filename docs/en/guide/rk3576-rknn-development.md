@@ -73,39 +73,23 @@ Production inference uses the native C API and does not depend on `rknn_server`.
 
 ### Startup Defaults
 
-The product launcher, `scripts/run_start.sh`, identifies RK3576 by an exact
-match in the actual device tree. Other chips do not receive these defaults.
-When `COSMO_RKNN_CORE_MODE` is unset, it defaults to `dual` for ordinary RKNN
-contexts; this is not a model JSON setting. Explicit values such as `auto`,
-`core0`, and `split` are preserved. Startup also sets NPU, DMC (DDR), and CPU
-governors to `performance` by default. Set `COSMO_RK3576_PERFORMANCE=0` to skip
-these frequency-policy writes.
+The engine selects the performance profile in C++ for both direct `cosmo-engine` launches
+and service startup. A profile requires an exact match between the build target and a
+complete chip identifier in `/proc/device-tree/compatible`.
 
-For example, add a drop-in with `sudo systemctl edit cosmo.service`:
+| Chip | CPU, NPU and DDR governors | RKNN cores |
+| --- | --- | --- |
+| RK3576 | `performance` | 0, 1 |
+| RK3588 | `performance` | 0, 1, 2 |
 
-```ini
-[Service]
-Environment="COSMO_RKNN_CORE_MODE=auto"
-Environment="COSMO_RK3576_PERFORMANCE=0"
-```
+At startup, the engine writes and checks the governor for each CPU frequency policy,
+the NPU and the DMC (DDR). Missing nodes, insufficient permissions and readback failures
+produce warnings. The engine continues with the remaining nodes and startup.
+Isolated mode skips system governor changes.
 
-Then reload the configuration and restart the service:
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl restart cosmo.service
-```
-
-Disabling the policy only prevents subsequent writes; it does not restore
-governors already applied. Restore the board's original policy explicitly, or
-reboot after disabling it. These defaults ship with the product launcher and
-require no manual script changes after each upgrade. Switching policies does
-not require replacing models or the engine. Running `cosmo-engine` directly,
-bypassing the launcher, does not apply these startup defaults.
-
-If you previously enabled the standalone `cosmo-performance.service`, also disable
-that service when opting out: it does not inherit the environment of `cosmo.service`.
-Standard installations use the shared startup entry described above.
+Ordinary RKNN models and the RKLLM vision encoder apply the same core selection when
+initializing their contexts. Other chips retain the runtime's default scheduling.
+The former governor and core selection environment variables have been removed.
 
 ## Model and Preprocessing Contract
 

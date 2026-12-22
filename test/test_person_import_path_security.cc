@@ -12,6 +12,7 @@
 #include "mock/MockFaceLibService.h"
 #include "mock/MockPersonDaoService.h"
 #include "mock/MockVideoFrameCodec.h"
+#include "support/BoundedTestProcess.h"
 #include "support/ScopedPathOverride.h"
 #include "support/ScopedServiceOverride.h"
 #include "util/Exception.h"
@@ -147,6 +148,8 @@ TEST_CASE("PersonImport rejects and preserves unmanaged input paths", "[face][se
 }
 
 TEST_CASE("PersonImport Stop waits for an active import and rejects restart", "[face][lifecycle]") {
+    if (cosmo::test::RunInBoundedChild(std::chrono::seconds(16)))
+        return;
     namespace fs = std::filesystem;
     using namespace std::chrono_literals;
 

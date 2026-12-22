@@ -340,42 +340,61 @@ const switchTypeTab = (val) => {
   pageData.pageNum = 1
 }
 
-// Repository classification uses the model's registered type. Flow node
-// admission remains a separate backend decision.
-const modelTypeMap = ref({})
-let typeRequest = 0
-const subTypeToMain = {
-  detector: 'detect', axera_native_person: 'detect', axera_native_headshoulder: 'detect',
-  yolo26_person_attributes: 'detect',
-  axera_native_vehicle: 'detect', axera_native_fire_smoke: 'detect', axera_native_rubbish: 'detect',
-  axera_native_mouse: 'detect', axera_native_face_test_only: 'detect',
-  axera_native_pedestrian_quality: 'classify', axera_native_face_quality: 'classify',
-  axera_native_pedestrian_attribute: 'classify', axera_native_vehicle_attribute: 'classify',
-  axera_native_hs_helmet: 'classify', axera_native_electric_vehicle: 'classify',
-  axera_native_face_mask: 'classify', axera_native_phone_smoking: 'classify',
-  axera_native_pedsleep: 'classify', axera_native_falldown: 'classify', axera_native_helmet: 'classify',
-  axera_native_pedestrian_reid: 'feature', axera_native_face_feature: 'feature',
-  classify: 'classify', keypoints: 'keypoints', feature: 'feature', ocr: 'ocr',
-  dino: 'foundation', sam2: 'foundation', qwen3vl: 'foundation', qwen3_5: 'foundation', laya_v: 'foundation'
-}
+const axeraCategories = new Map([
+  ['axera_native_person', 'detect'],
+  ['axera_native_headshoulder', 'detect'],
+  ['axera_native_vehicle', 'detect'],
+  ['axera_native_fire_smoke', 'detect'],
+  ['axera_native_rubbish', 'detect'],
+  ['axera_native_mouse', 'detect'],
+  ['axera_native_face_test_only', 'detect'],
+  ['axera_native_pedestrian_quality', 'classify'],
+  ['axera_native_face_quality', 'classify'],
+  ['axera_native_pedestrian_attribute', 'classify'],
+  ['axera_native_vehicle_attribute', 'classify'],
+  ['axera_native_hs_helmet', 'classify'],
+  ['axera_native_electric_vehicle', 'classify'],
+  ['axera_native_face_mask', 'classify'],
+  ['axera_native_phone_smoking', 'classify'],
+  ['axera_native_pedsleep', 'classify'],
+  ['axera_native_falldown', 'classify'],
+  ['axera_native_helmet', 'classify'],
+  ['axera_native_pedestrian_reid', 'feature'],
+  ['axera_native_face_feature', 'feature']
+])
 
-const loadModelTypes = () => {
-  const request = ++typeRequest
-  proxy.$API.atomicModelList({ modelName: '', modelType: '', filePath: '' }).then(res => {
-    if (request !== typeRequest) return
-    const rows = res?.resData?.list || []
-    modelTypeMap.value = Object.fromEntries(rows
-      .filter(row => row.atomicCode && row.modelType)
-      .map(row => [row.atomicCode, row.modelType]))
-  }).catch(() => {})
+const foundationModelIcons = new Map([
+  ['dino', 'text-detection'],
+  ['sam2', 'segmentation'],
+  ['qwen3vl', 'multimodal'],
+  ['qwen3_5', 'multimodal'],
+  ['laya_v', 'multimodal']
+])
+
+const getModelType = (model) => model.modelType?.trim().toLowerCase() || ''
+
+const getModelTypeCategory = (type) => {
+  if (axeraCategories.has(type)) return axeraCategories.get(type)
+  if (type.includes('classify')) return 'classify'
+  if (type.includes('_det') || type === 'detector' || type === 'yolo26_person_attributes') return 'detect'
+  if (type === 'keypoints' || type === 'feature' || type === 'ocr') return type
+  if (foundationModelIcons.has(type)) return 'foundation'
+  return ''
 }
 
 const getModelMainType = (model) => {
-  const subtype = String(modelTypeMap.value[model?.modelCode] || '').toLowerCase()
-  return subTypeToMain[subtype] || (subtype.includes('_det') ? 'detect' : 'other')
+  const category = getModelTypeCategory(getModelType(model))
+  if (category) return category
+
+  const name = model.modelName || ''
+  if (/dino|sam2|qwen/i.test(name)) return 'foundation'
+  if (/yolo|det/i.test(name)) return 'detect'
+  if (/classif/i.test(name)) return 'classify'
+  if (/keypoint|pose/i.test(name)) return 'keypoints'
+  if (/feature|embed/i.test(name)) return 'feature'
+  return 'other'
 }
 
-// All views use complete model records; the type endpoint only supplies membership.
 const matchingModels = computed(() => {
   const keyword = searchKeyword.value.trim().toLowerCase()
   return allModels.value.filter(model => {
@@ -409,18 +428,10 @@ const modelTypeTabs = computed(() => {
   ]
 })
 
-// ── 模型类型视觉映射 ──
-const getModelTypeLabel = (model) => {
-  return modelTypeMap.value[model?.modelCode] || model?._subType || getModelMainType(model) || 'unknown'
-}
-// Use the subtype returned by the existing typed queries, never the model name.
-// A neutral package symbol covers the initial load before metadata is available.
+const getModelTypeLabel = (model) => getModelType(model) || getModelMainType(model)
 const getModelIconType = (model) => {
-  const subtype = modelTypeMap.value[model?.modelCode] || model?._subType
-  if (subtype === 'dino') return 'text-detection'
-  if (subtype === 'sam2') return 'segmentation'
-  if (['qwen3vl', 'qwen3_5', 'laya_v'].includes(subtype)) return 'multimodal'
-  return model?._mainType || getModelMainType(model)
+  const type = getModelType(model)
+  return foundationModelIcons.get(type) || getModelTypeCategory(type) || 'other'
 }
 
 // ── 模型使用状态（通过 algorithmInquire 获取算法列表中的 models 字段关联） ──
@@ -793,12 +804,10 @@ const init = async () => {
 }
 onUnmounted(() => {
   repositoryRequest += 1
-  typeRequest += 1
 })
 
 const refreshModelRepository = () => {
   init()
-  loadModelTypes()
   loadAlgUsage()
 }
 
@@ -1129,12 +1138,7 @@ const handleVisionFileRemove = (file, fileList) => {
 }
 
 const uploadSingleFile = async (file, purpose = UploadPurpose.MODEL_COMPONENT) => {
-  const result = await uploadFileInChunks(file, {
-    purpose,
-    uploadChunk: formData => proxy.$API.uploadAtomicModelTemp(formData),
-    cancelUpload: data => proxy.$API.cancelAtomicModelUpload(data),
-    getCapabilities: () => proxy.$API.getUploadCapabilities()
-  })
+  const result = await uploadFileInChunks(file, { api: proxy.$API, purpose })
   if (!result.uploadId) {
     throw new Error(t('validate.missingUploadId'))
   }
@@ -1404,9 +1408,7 @@ onMounted(() => {
       isRkllm.value = rkllmAvailableItem?.value?.toLowerCase() === 'true'
     }).catch(() => {})
   }
-  loadModelTypes()
-  loadAlgUsage()
-  init()
+  refreshModelRepository()
 })
 
 

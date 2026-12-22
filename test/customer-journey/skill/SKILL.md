@@ -7,7 +7,7 @@ description: 按稳定编号的客户旅程用例逐条实测 CosmoEdge（也识
 
 目标：用户一句“对 CosmoEdge <IP> 用户名 <账号> 密码 <密码> 做全量测试”，即可由 Codex 调度用例库，逐条执行、保存进度并给出清楚的通过/未通过原因。这里的执行者是 Codex 及可用浏览器/API工具；`customer_journey.py` 管理队列、校验记录、生成报告，不会自己点击网页。
 
-在 CosmoEdge 仓库工作，先读其 AGENTS.md。全量用例源是 `test/customer-journey/CosmoEdge-客户旅程测试用例.xlsx`，主要功能快测用例源是 `test/customer-journey/CosmoEdge-主要功能客户旅程测试用例.xlsx`；`suite.json` 和 `quick-suite.json` 仅为自动生成的 Git 审阅副本。按用户措辞选择相应 XLSX，不能用快测结果回填全量用例。优先读取 `COSMO_JOURNEY_RESOURCE_ROOT` 或 ignored 的 `output/agent-runs/cosmoedge-test-kit/resource-root.local.json` 所指向的私有资源包；未配置根目录时才使用 `output/agent-runs/cosmoedge-test-kit/resources.private.json`。启动前检查资源缺口，换机首次检查包含文件哈希。流程详见 [references/execution.md](references/execution.md)，添加用例详见 [references/maintenance.md](references/maintenance.md)。
+在 CosmoEdge 仓库工作，先读其 AGENTS.md。全量用例源是 `test/customer-journey/CosmoEdge-客户旅程测试用例.xlsx`，主要功能快测用例源是 `test/customer-journey/CosmoEdge-主要功能客户旅程测试用例.xlsx`；`suite.json` 和 `quick-suite.json` 仅为自动生成的 Git 审阅副本。按用户措辞选择相应 XLSX，不能用快测结果回填全量用例。私有运行根由 `COSMO_AGENT_RUNS_ROOT` 指定，未设置时使用 Git 已忽略的 `output/agent-runs/`。资源包优先由 `COSMO_JOURNEY_RESOURCE_ROOT` 指定，其次由运行根下的 `cosmoedge-test-kit/resource-root.local.json` 定位。两者都未配置时，使用运行根下的 `cosmoedge-test-kit/resources.private.json`。启动前检查资源缺口，换机首次检查包含文件哈希。流程详见 [references/execution.md](references/execution.md)，添加用例详见 [references/maintenance.md](references/maintenance.md)。
 
 ## 入口和准备
 

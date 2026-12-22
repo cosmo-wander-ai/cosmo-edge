@@ -15,6 +15,7 @@
 #include "util/Exception.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
+#include "util/RuntimeIsolation.h"
 #include "util/ThreadRegistry.h"
 #include "util/TimeUtil.h"
 #include "util/UuidUtil.h"
@@ -28,10 +29,18 @@ namespace {
 }
 
 void SystemOperationServiceImpl::RebootDevice(const std::string& reason) {
+    if (cosmo::runtime::IsIsolatedRuntime()) {
+        LOG_WARN("{}", "Device reboot is disabled in isolated runtime");
+        return;
+    }
     reboot_mgr_.Reboot(reason);
 }
 
 void SystemOperationServiceImpl::ResetDevice(const std::string& reason) {
+    if (cosmo::runtime::IsIsolatedRuntime()) {
+        LOG_WARN("{}", "Device reset is disabled in isolated runtime");
+        return;
+    }
     auto& registry = ServiceRegistry::Instance();
     if (registry.Has<IWifiConfig>() && !registry.Get<IWifiConfig>().Reset()) {
         throw util::ErrorMessage(util::ErrorEnum::Failed, "Failed to clear managed Wi-Fi configuration");
@@ -112,6 +121,10 @@ cosmo::util::ErrorEnum SystemOperationServiceImpl::ExportLogsForDownload(std::st
 }
 
 cosmo::util::ErrorEnum SystemOperationServiceImpl::Upgrade(const std::string& filePath) {
+    if (cosmo::runtime::IsIsolatedRuntime()) {
+        LOG_WARN("{}", "Device upgrade is disabled in isolated runtime");
+        return cosmo::util::ErrorEnum::OperationNotSupport;
+    }
     auto result = cosmo::PacketUpgrade(filePath);
     if (result == cosmo::util::ErrorEnum::Success) {
         reboot_mgr_.Reboot("upgrade Reboot");

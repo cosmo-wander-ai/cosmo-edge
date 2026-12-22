@@ -17,6 +17,7 @@
 #include "util/CipherUtil.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
+#include "util/RuntimeIsolation.h"
 
 namespace cosmo {
 namespace {
@@ -165,7 +166,7 @@ void ApiRouter::RegisterModelRoutes() {
         {},
         [this](const RequestDispatchContext& context, const std::string& jsonStr,
                std::error_condition& errc) {
-            return detail::DispatchJsonWithContext<Model::MsgUploadTempSend, Model::MsgUploadTempRecv>(
+            return detail::DispatchJsonWithContext<Model::MsgUploadTempRecv>(
                 GetMessageFrom(), *model_handler_, context, jsonStr, errc);
         }};
     url_map_[util::ToLower("/gtw/cwai/atomic/Model/CancelUpload")] = {
@@ -173,7 +174,7 @@ void ApiRouter::RegisterModelRoutes() {
         {},
         [this](const RequestDispatchContext& context, const std::string& jsonStr,
                std::error_condition& errc) {
-            return detail::DispatchJsonWithContext<Model::MsgCancelUploadSend, Model::MsgCancelUploadRecv>(
+            return detail::DispatchJsonWithContext<Model::MsgCancelUploadRecv>(
                 GetMessageFrom(), *model_handler_, context, jsonStr, errc);
         }};
     ROUTE("/gtw/cwai/atomic/Model/", kAuth, model_handler_, Model, UploadCapabilities);
@@ -187,8 +188,8 @@ void ApiRouter::RegisterModelRoutes() {
     // Export model config (special handling: return zip file content for download)
     url_map_[util::ToLower("/gtw/cwai/atomic/model/exportConfig")] = {
         kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<Model::MsgExportConfigSend, Model::MsgExportConfigRecv>(
-                GetMessageFrom(), *model_handler_, jsonStr, errc);
+            return detail::DispatchJson<Model::MsgExportConfigRecv>(GetMessageFrom(), *model_handler_,
+                                                                    jsonStr, errc);
         }};
     file_download_routes_.insert(util::ToLower("/gtw/cwai/atomic/model/exportConfig"));
 }
@@ -393,6 +394,8 @@ void ApiRouter::RegisterFileRoutes() {
 
 void ApiRouter::RegisterAudioRoutes() {
     // ── Audio ──────────────────────────────────────────────────────────
+    ROUTE("/gtw/cwai/Audio/", kAuth, audio_handler_, Audio, QueryLocalAudioOut);
+    ROUTE("/gtw/cwai/Audio/", kAuth, audio_handler_, Audio, SetLocalAudioOut);
     ROUTE("/gtw/cwai/Audio/", kAuth, audio_handler_, Audio, QueryAudioFile);
     ROUTE_CONTEXT("/gtw/cwai/Audio/", kAuth, audio_handler_, Audio, DownloadAudioFile);
     file_download_routes_.insert(util::ToLower("/gtw/cwai/Audio/DownloadAudioFile"));
@@ -427,8 +430,7 @@ void ApiRouter::RegisterOnboardingRoutes() {
     ROUTE("/gtw/cwai/Onboarding/", kAuth, onboarding_handler_, Onboarding, Reset);
 }
 
-bool ApiRouter::ResolveFileDownload(const std::string& json_response, RequestDispatchResponse& response) {
-    auto doc = nlohmann::json::parse(json_response, nullptr, false);
+bool ApiRouter::ResolveFileDownload(const nlohmann::json& doc, RequestDispatchResponse& response) {
     if (doc.is_object() && doc.contains("filePath") && doc["filePath"].is_string()) {
         const auto file_path = doc["filePath"].get<std::string>();
         std::string resolved_path;
@@ -509,7 +511,13 @@ bool ApiRouter::DispatchRequest(const RequestDispatchContext& context, const std
         return false;
     }
 
-    auto it = url_map_.find(util::ToLower(context.uri));
+    const auto route = util::ToLower(context.uri);
+    if (runtime::IsIsolatedRuntime() && runtime::IsHostManagementRoute(route)) {
+        errc     = util::ErrorEnum::OperationNotSupport;
+        response = detail::ErroResult("Host management is disabled in isolated runtime", errc);
+        return false;
+    }
+    auto it = url_map_.find(route);
     if (it->second.context_func) {
         response = it->second.context_func(authorized_context, message, errc);
     } else {
@@ -533,7 +541,7 @@ bool ApiRouter::DispatchRequestResponse(const RequestDispatchContext& context, c
         // successful export is required to resolve to a managed attachment.
         return true;
     }
-    if (!ResolveFileDownload(response.body, response)) {
+    if (!ResolveFileDownload(result, response)) {
         // A successful handler response may contain an internal temporary path.
         // Never return that path to the client when it cannot be converted into
         // a managed download.

@@ -36,7 +36,10 @@ bool AiRecognizerMng::DeleteInst(AiRecognizerPtr inst, const std::string& task_i
     }
 
     std::lock_guard<std::shared_mutex> lock(mtx_);
-    insts_.erase(task_id + alg_code);
+    const auto it = insts_.find(task_id + alg_code);
+    if (it == insts_.end() || it->second != inst)
+        return false;
+    insts_.erase(it);
 
     LOG_INFO("Delete Task:{} algCode:{}", task_id, alg_code);
     return true;

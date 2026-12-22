@@ -2,6 +2,7 @@
 
 #ifdef COSMO_NN_USE_RKNN_BACKEND
 
+#include <array>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -15,6 +16,8 @@ namespace cosmo::nn {
 
 inline constexpr char kRknnRgbUint8InputContract[] = "cosmo.rknn.input.rgb_u8_nhwc_0_255_to_0_1.v1";
 
+bool IsRknnInt32InputCompatible(const rknn_tensor_attr& attr, const BlobDesc& desc);
+bool MatchesRknnPaddedTensorShape(const DimsVector& logical, const DimsVector& compiled);
 bool IsRknnRgbUint8InputContract(const std::string& contract);
 bool IsRknnNativeInt8InputCompatible(const rknn_tensor_attr& attr, const BlobDesc& desc);
 bool IsRknnNativeYolov8OutputCompatible(const std::vector<rknn_tensor_attr>& attrs,
@@ -39,19 +42,6 @@ bool RknnDirectCandidatesEnabled();
 bool RknnBoundInputEnabled();
 bool RknnRgaBoundInputEnabled();
 
-enum class RknnCoreMode : uint8_t {
-    Auto = 0,
-    Core0,
-    Core1,
-    Core01,
-    Split,
-};
-
-RknnCoreMode ParseRknnCoreMode(const std::string& value, bool* valid = nullptr);
-rknn_core_mask ResolveRknnCoreMask(RknnCoreMode mode, uint64_t context_sequence);
-bool ShouldConfigureRknnCoreMask(RknnCoreMode mode);
-const char* RknnCoreModeName(RknnCoreMode mode);
-
 class RknnNetNode final : public NetNode, public RknnBoundInputProvider {
 public:
     RknnNetNode();
@@ -67,17 +57,23 @@ public:
     Status Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
                    std::vector<std::shared_ptr<Blob>>& top_blobs) override;
     bool EnsureRgaBoundInput(int height, int width, std::string& reason) override;
+    bool FillRgaBoundInput(uint64_t generation, const std::array<uint8_t, 3>& color,
+                           std::string& reason) override;
 
 private:
     enum class BoundInputMode : uint8_t {
         None = 0,
         NativeInt8,
         RgaNativeInt8,
+        RgaNativeUint8,
     };
 
     Status QueryTensorAttributes();
     Status PrepareInputSize();
-    Status PrepareInput(const Blob& blob, std::vector<float>& nhwc, int& height, int& width) const;
+    Status SetImageInput(Blob& blob, int& height, int& width);
+    Status SetTensorInputs(const std::vector<std::shared_ptr<Blob>>& blobs);
+    Status PrepareInput(Blob& blob, const rknn_tensor_attr& attr, std::vector<float>& nhwc, int& height,
+                        int& width) const;
     Status PrepareNativeCompatibilityInput(const Blob& blob, std::vector<float>& nhwc, int& height,
                                            int& width) const;
     std::vector<int> TensorShape(const rknn_tensor_attr& attr) const;
@@ -85,6 +81,7 @@ private:
     bool TryBindNativeInputMemory(const BlobDesc& desc, std::string& reason);
     bool TryBindRgaInputMemory(int height, int width, std::string& reason);
     bool AllocateAndBindInputMemory(rknn_tensor_attr attr, BoundInputMode mode, std::string& reason);
+    bool HasRgaBoundInput() const;
     void PublishRgaBoundInputTarget();
     void ClearRgaBoundInputTarget();
     void DestroyContext();
@@ -93,6 +90,9 @@ private:
     rknn_context context_{0};
     rknn_input_output_num io_count_{};
     std::vector<rknn_tensor_attr> input_attrs_;
+    std::vector<size_t> tensor_input_indices_;
+    std::vector<rknn_input> tensor_inputs_;
+    std::vector<std::vector<float>> tensor_input_nhwc_;
     std::vector<rknn_tensor_attr> output_attrs_;
     std::vector<rknn_output> runtime_outputs_;
     std::vector<RknnYolov8Head> float_yolov8_heads_;

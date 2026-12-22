@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <set>
+
 #include "util/InferenceInputSize.h"
 #include "util/LogicCalc.h"
 #include "util/MsgBaseTypes.h"
@@ -39,6 +41,7 @@ struct ActionNode : public ActionBase {
     std::string atomicCode;   // Atomic algorithm code, extracted from configObject.params
     std::optional<InferenceInputSize> input_size;
     MvActionConfigObject configObject;
+    std::optional<std::set<std::string>> pictureLabels;  // Absent in layouts without a class selection.
 };
 
 void to_json(nlohmann::json& j, const ActionNode& n);

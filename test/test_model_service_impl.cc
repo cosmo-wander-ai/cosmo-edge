@@ -6,10 +6,12 @@
 #include "mock/MockAlgorithmService.h"
 #include "mock/MockAppInfoService.h"
 #include "mock/MockCameraService.h"
+#include "nlohmann/json.hpp"
 #include "service/model/impl/ModelServiceImpl.h"
 #include "support/MockDefaults.h"
 #include "support/ScopedPathOverride.h"
 #include "support/ScopedServiceOverride.h"
+#include "util/Exception.h"
 #include "util/FileUtil.h"
 #include "util/NnBackendConstants.h"
 #include "util/PathUtil.h"
@@ -152,6 +154,14 @@ TEST_CASE("ModelServiceImpl: 模型服务核心逻辑", "[model-service]") {
         REQUIRE(sut.DeleteModel("preset_cfg_001") == cosmo::util::ErrorEnum::DefaultCantBeDelete);
     }
 
+    SECTION("An absent short model code cannot resolve or delete its longer sibling") {
+        const auto longer = CreateTestModelOnDisk(testModelsDir, "cam_face", "Recognition");
+        CHECK_FALSE(sut.ModelValid("cam"));
+        CHECK(sut.DeleteModel("cam") == cosmo::util::ErrorEnum::FileNotExist);
+        CHECK(std::filesystem::is_regular_file(std::filesystem::path(longer) / "config.json"));
+        CHECK(sut.ModelValid("cam_face"));
+    }
+
     SECTION("磁盘模型查询测试") {
         // 在磁盘上创建测试模型目录
         const std::string userModelDir = CreateTestModelOnDisk(testModelsDir, "test_model_001", "TestModel");
@@ -243,6 +253,25 @@ TEST_CASE("ModelServiceImpl: 模型服务核心逻辑", "[model-service]") {
             REQUIRE(updatedJson.find("SavedModel") != std::string::npos);
             REQUIRE(isExportable);
             REQUIRE(defaultCfgJson.empty());
+
+            SECTION("output dimensions must fit int before the configuration is saved") {
+                auto doc               = nlohmann::json::parse(updatedJson);
+                auto& shape            = doc["models"][0]["outputs"][0]["shape"];
+                shape                  = {1, 84, 8400};
+                const auto validConfig = doc.dump();
+                REQUIRE(sut.SaveModelConfig("test_model_001", validConfig) ==
+                        cosmo::util::ErrorEnum::Success);
+
+                for (const auto& dimension : {nlohmann::json((1ULL << 32) + 8400),
+                                              nlohmann::json(8400 - (1LL << 32)), nlohmann::json(8400.5)}) {
+                    shape[2] = dimension;
+                    REQUIRE_THROWS_AS(sut.SaveModelConfig("test_model_001", doc.dump()),
+                                      cosmo::util::ErrorMessage);
+                }
+                REQUIRE(sut.GetModelConfig("test_model_001", cfgJson, isExportable, defaultCfgJson) ==
+                        cosmo::util::ErrorEnum::Success);
+                CHECK(cfgJson == validConfig);
+            }
         }
 
         SECTION("QueryModels 流程") {
@@ -254,6 +283,19 @@ TEST_CASE("ModelServiceImpl: 模型服务核心逻辑", "[model-service]") {
             REQUIRE(rows[0].modelCode == "test_model_001");
             REQUIRE(rows[0].modelName == "TestModel");
             REQUIRE(rows[0].isExportable);
+            CHECK(nlohmann::json(rows[0]).at("modelType") == "yolov8_det");
+        }
+
+        SECTION("QueryModels supports configs without a model type") {
+            std::ofstream(userModelDir + "/config.json")
+                << R"({"algorithm_code":"test_model_001","models":[{"name":"TestModel"}]})";
+
+            int total = 0;
+            std::vector<cosmo::Model::MsgModel> rows;
+            sut.QueryModels("", "", 1, 10, total, rows);
+            REQUIRE(total == 1);
+            REQUIRE(rows.size() == 1);
+            CHECK(nlohmann::json(rows[0]).at("modelType") == "");
         }
 
         SECTION("QueryAtomicModels 流程") {
@@ -262,6 +304,121 @@ TEST_CASE("ModelServiceImpl: 模型服务核心逻辑", "[model-service]") {
             REQUIRE(atomicRows[0].atomicCode == "test_model_001");
             REQUIRE(atomicRows[0].atomicName == "TestModel");
             REQUIRE(atomicRows[0].labelList.size() == 2);
+            CHECK_FALSE(nlohmann::json(atomicRows[0]).contains("behaviorScores"));
+        }
+
+        SECTION("Person attributes models are selectable as detectors") {
+            const auto modelDir = std::filesystem::path(testModelsDir) / "person_attributes";
+            std::filesystem::create_directories(modelDir);
+            std::ofstream(modelDir / "config.json")
+                << R"({"algorithm_code":"person_attributes","model_type":"yolo26_person_attributes",
+                       "models":[{"name":"Person Attributes","outputs":[{"shape":[1,300,10]}]}],
+                       "labels":[{"id":"0","name":"person","threshold":[0.25]}]})";
+
+            const auto detectors = sut.QueryAtomicModels("Person Attributes", "detector", "");
+            REQUIRE(detectors.size() == 1);
+            CHECK(detectors.front().atomicCode == "person_attributes");
+            REQUIRE(detectors.front().labelList.size() == 1);
+            CHECK(detectors.front().labelList.front().class_name == "person");
+            const nlohmann::json response = detectors.front();
+            const auto scores             = nlohmann::json::parse(R"([
+                {"class_name":"smoking","nameCN":"抽烟"},
+                {"class_name":"sleep","nameCN":"睡岗"},
+                {"class_name":"fall","nameCN":"跌倒"},
+                {"class_name":"normal","nameCN":"正常"}
+            ])");
+            CHECK(response.at("behaviorScores") == scores);
+            CHECK(nlohmann::json(response.get<cosmo::Model::MsgAtomicModel>()).at("behaviorScores") ==
+                  scores);
+            const auto labels = nlohmann::json::parse(response.at("label").get<std::string>());
+            REQUIRE(labels.size() == 1);
+            CHECK(labels.front().at("class_name") == "person");
+            CHECK(sut.QueryAtomicModels("", "detector", "").size() == 2);
+            CHECK(sut.QueryAtomicModels("", "classify", "").empty());
+            CHECK(sut.QueryAtomicModels("", "yolo26_person_attributes", "").size() == 1);
+        }
+
+        SECTION("Seven person attributes require the matching output layout") {
+            const auto modelDir = std::filesystem::path(testModelsDir) / "person_attributes";
+            std::filesystem::create_directories(modelDir);
+            nlohmann::json configuration = nlohmann::json::parse(
+                R"({"algorithm_code":"person_seven","model_type":"yolo26_person_attributes",
+                    "models":[{"name":"Seven Attributes","outputs":[{"shape":[1,300,13]}]}],
+                    "labels":[{"id":"0","name":"person","threshold":[0.25]}]})");
+            std::ofstream(modelDir / "config.json") << configuration;
+
+            const auto rows = sut.QueryAtomicModels("Seven Attributes", "detector", "");
+            REQUIRE(rows.size() == 1);
+            REQUIRE(rows[0].labelList.size() == 1);
+            CHECK(rows[0].labelList.front().class_name == "person");
+            std::vector<std::string> names;
+            for (const auto& score : rows[0].behaviorScores)
+                names.push_back(score.class_name);
+            const std::vector<std::string> expected{"smoking",   "sleep",    "fall",  "phone_call",
+                                                    "phone_use", "climbing", "normal"};
+            CHECK(names == expected);
+
+            configuration["models"][0]["outputs"][0]["shape"][2] = 12;
+            std::ofstream(modelDir / "config.json") << configuration;
+            const auto unsupported = sut.QueryAtomicModels("Seven Attributes", "detector", "");
+            REQUIRE(unsupported.size() == 1);
+            CHECK(unsupported[0].behaviorScores.empty());
+        }
+
+        SECTION("The saved declaration determines the ordered person attributes") {
+            const auto modelDir =
+                std::filesystem::path(testModelsDir) /
+                (std::string(cosmo::util::kPlatformDirPrefix) + "person_custom_CustomAttributes_V1.0.0");
+            std::filesystem::create_directories(modelDir);
+            nlohmann::json config = nlohmann::json::parse(
+                R"({"algorithm_code":"person_custom","model_type":"yolo26_person_attributes",
+                    "attributes":["smoking","sleep","fall","climbing"],
+                    "models":[{"name":"Custom Attributes","outputs":[{"shape":[1,300,10]}]}],
+                    "labels":[{"id":"0","name":"person","threshold":[0.25]}]})");
+            std::ofstream(modelDir / "config.json") << config;
+            sut.SetModelPathMapping("person_custom", modelDir.string());
+
+            const auto four = sut.QueryAtomicModels("Custom Attributes", "detector", "");
+            REQUIRE(four.size() == 1);
+            CHECK(four[0].atomicCode == "person_custom");
+            REQUIRE(four[0].labelList.size() == 1);
+            CHECK(four[0].labelList[0].class_name == "person");
+            REQUIRE(four[0].behaviorScores.size() == 4);
+            CHECK(four[0].behaviorScores[3].class_name == "climbing");
+            CHECK(four[0].behaviorScores[3].nameCN == "攀爬");
+
+            config["models"][0]["outputs"][0]["shape"] = {-1, -1, 8};
+            config["attributes"]                       = {"custom_activity", "smoking"};
+            ALLOW_CALL(mocks.algSvc, GetAlgorithmsByModelId("person_custom"))
+                .RETURN(std::vector<std::string>{});
+            REQUIRE(sut.SaveModelConfig("person_custom", config.dump()) == cosmo::util::ErrorEnum::Success);
+            const auto custom = sut.QueryAtomicModels("Custom Attributes", "detector", "");
+            REQUIRE(custom.size() == 1);
+            CHECK(custom[0].atomicCode == four[0].atomicCode);
+            REQUIRE(custom[0].behaviorScores.size() == 2);
+            CHECK(custom[0].behaviorScores[0].class_name == "custom_activity");
+            CHECK(custom[0].behaviorScores[0].nameCN == "custom_activity");
+            CHECK(custom[0].behaviorScores[1].class_name == "smoking");
+
+            auto invalid = config;
+            for (const auto& names : {nlohmann::json(), nlohmann::json::array({"smoking"}),
+                                      nlohmann::json::array({"smoking", "smoking"}),
+                                      nlohmann::json::array({"person", "smoking"})}) {
+                invalid["attributes"] = names;
+                CHECK_THROWS_AS(sut.SaveModelConfig("person_custom", invalid.dump()),
+                                cosmo::util::ErrorMessage);
+            }
+            invalid                                        = config;
+            invalid["models"][0]["outputs"][0]["shape"][2] = 8.0;
+            CHECK_THROWS_AS(sut.SaveModelConfig("person_custom", invalid.dump()), cosmo::util::ErrorMessage);
+            invalid["models"][0].erase("outputs");
+            CHECK_THROWS_AS(sut.SaveModelConfig("person_custom", invalid.dump()), cosmo::util::ErrorMessage);
+
+            std::string saved, defaults;
+            bool canExport = false;
+            REQUIRE(sut.GetModelConfig("person_custom", saved, canExport, defaults) ==
+                    cosmo::util::ErrorEnum::Success);
+            CHECK(nlohmann::json::parse(saved) == config);
         }
 
         SECTION("GetModelPathMapping 可以正确返回映射路径") {

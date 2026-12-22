@@ -7,9 +7,8 @@ const text = node => [node.text, ...node.children.map(text)].join(' ')
 const hasClass = (node, name) => String(node.props.class || '').split(/\s+/).includes(name)
 const channel = { videoChannelId: 'existing-channel', channelName: 'Existing test channel', channelStatus: 1, channelType: 0 }
 
-// Only Element Plus rendering, ROI drawing and transport are controlled. Both
-// Capture parents and the shared flvjs SFC execute their production handlers.
-// No real streams, library creation, capture or save requests are permitted.
+// The real gallery pages, capture dialog, rectangle and player run against
+// controlled Element Plus rendering, canvas drawing context, APIs and transport.
 const Tree = {
   inheritAttrs: false,
   props: ['data'],
@@ -22,15 +21,20 @@ const Tree = {
     return Vue.h('fixture-tree', this.$attrs, rows(this.data || []))
   }
 }
-const Transition = { setup: (_, { slots }) => () => slots.default?.() }
+const Transition = { inheritAttrs: false, setup: (_, { slots }) => () => slots.default?.() }
 
 for (const library of ['workClothes', 'item']) {
   for (const protocol of ['httpflv', 'webrtc']) {
-    const visible = Vue.ref(false)
+    const isItem = library === 'item'
+    const libraryId = isItem ? 42 : 'existing-library'
+    const fields = isItem ? 'things' : 'person'
+    const apiKind = isItem ? 'Things' : 'Person'
     const appearance = Vue.shallowRef({ preference: 'light', resolved: 'light' })
     const timers = new Map()
     const transports = []
-    const calls = { cameraList: [], request: [], stop: [], heartbeat: [] }
+    const calls = { cameraList: [], request: [], stop: [], heartbeat: [], capture: [], save: [], refresh: [] }
+    const captureResponses = []
+    const errors = []
     const warnings = []
     let timerId = 0
     const schedule = (callback, delay, repeat) => {
@@ -43,7 +47,16 @@ for (const library of ['workClothes', 'item']) {
       assert.ok(pending.length, `expected a scheduled ${delay}ms callback`)
       for (const [id, timer] of pending) { timers.delete(id); timer.callback() }
     }
-    const document = { hidden: false, onvisibilitychange: null, documentElement: { dataset: { theme: 'light' } } }
+    const document = {
+      hidden: false, onvisibilitychange: null, onmouseup: null,
+      documentElement: { dataset: { theme: 'light' } },
+      getElementById(id) {
+        const canvas = view.all(node => node.type === 'canvas' && node.props.id === id)[0]
+        assert.ok(canvas)
+        Object.assign(canvas, { width: canvas.props.width, height: canvas.props.height })
+        return canvas
+      }
+    }
     const window = { location: { hostname: 'fixture.invalid', protocol: 'http:' }, RTCPeerConnection: class {} }
     const flv = {
       isSupported: () => true,
@@ -79,9 +92,9 @@ for (const library of ['workClothes', 'item']) {
     }
     const mocks = {
       vue: { ...Vue, Transition },
-      moment: { default: () => { throw new Error('unexpected date conversion') } },
-      '@element-plus/icons-vue': Object.fromEntries(['DArrowRight', 'Search', 'Close', 'CopyDocument', 'FullScreen'].map(name => [name, name])),
-      './mVCanvas.vue': { default: { render: () => Vue.h('fixture-roi-canvas') } },
+      '@element-plus/icons-vue': Object.fromEntries(['DArrowRight', 'Search', 'Close', 'CopyDocument', 'FullScreen', 'Plus', 'EditPen', 'Delete', 'QuestionFilled'].map(name => [name, name])),
+      './components/infoCreate.vue': { default: { render: () => null } },
+      '@/components/TopBar.vue': { default: { render: () => null } },
       'flv.js': { default: flv },
       '@/utils/whepPlayer': {
         createWhepPlayer(options) {
@@ -101,7 +114,7 @@ for (const library of ['workClothes', 'item']) {
     for (const name of ['close-circle.png', 'check-circle.png', 'zanwu1.png', 'auth_fail.png', 'video_preview.png']) {
       mocks[`@/assets/${name}`] = { default: `fixture-asset:${name}` }
     }
-    const view = await mountComponent(`views/box/basePicManagement/${library}/components/Capture.vue`, {
+    const view = await mountComponent(`views/box/basePicManagement/${library}/index.vue`, {
       mocks,
       globals: {
         window, document,
@@ -113,6 +126,21 @@ for (const library of ['workClothes', 'item']) {
         fetch() { assert.fail('network access is forbidden in this component check') }
       },
       api: new Proxy({
+        async [`query${apiKind}LibInfo`]() {
+          return { resData: { [`${fields}LibList`]: [{ id: libraryId, name: 'Fixture library' }] } }
+        },
+        async [`query${apiKind}Pictures`](params) {
+          calls.refresh.push(plain(params))
+          const pictures = calls.save.at(-1)?.[`${fields}List`] || []
+          return { resData: { [`${fields}List`]: pictures.map((picture, id) => ({ ...picture, id })), totalCount: pictures.length } }
+        },
+        [`get${apiKind}Picture`](params) {
+          calls.capture.push(plain(params))
+          return new Promise(resolve => captureResponses.push(resolve))
+        },
+        async [`addLib${apiKind}`](params) {
+          calls.save.push(plain(params))
+        },
         async getChannelList(params) { calls.cameraList.push(plain(params)); return { resData: { rows: [channel] } } },
         async boxRequestLiveStream(params) {
           calls.request.push(plain(params))
@@ -122,21 +150,31 @@ for (const library of ['workClothes', 'item']) {
         async boxStreamStop(params) { calls.stop.push(plain(params)); return { resCode: 1 } },
         async boxStreamKeepAlive(params) { calls.heartbeat.push(plain(params)); return { resCode: 1 } }
       }, { get(target, key) { assert.ok(key in target, `unexpected business API: ${String(key)}`); return target[key] } }),
-      message: { error: message => assert.fail(message), warning: message => assert.fail(message) },
-      wrap: Capture => ({
+      message: { error: message => errors.push(message), warning: message => assert.fail(message) },
+      wrap: Gallery => ({
         setup() {
           // Test-local Element registration; shared mounting helpers stay intact.
           Vue.getCurrentInstance().appContext.components['el-tree'] = Tree
           return () => Vue.h('fixture-theme-host', { 'data-theme': appearance.value.resolved }, [
-            Vue.h(Capture, {
-              visible: visible.value, personLibId: 'existing-library', thingsLibId: 'existing-library',
-              'onUpdate:visible': value => { visible.value = value }
-            })
+            Vue.h(Gallery)
           ])
         }
       })
     })
     const flush = async () => { for (let i = 0; i < 4; i++) await view.settle() }
+    const button = (label, within = view.root) => {
+      const match = view.all(node => node.type === 'el-button' && text(node).trim() === label, within)[0]
+      assert.ok(match, `expected button ${label}`)
+      return match
+    }
+    const dialog = () => view.all(node => node.type === 'el-dialog' && node.props.title === 'basePic.captureAddTitle')[0]
+    const openCapture = async () => {
+      const open = button('basePic.captureAdd')
+      assert.equal(open.props.disabled, false)
+      open.props.onClick()
+      await flush()
+      assert.ok(dialog())
+    }
     const status = () => view.all(node => node.props.role === 'status')
     const media = () => view.all(node => node.type === 'video')
     const selectChannel = async () => {
@@ -164,8 +202,9 @@ for (const library of ['workClothes', 'item']) {
     }
     let unmounted = false
     try {
-      visible.value = true
       await flush()
+      assert.equal(calls.refresh.length, 1, 'the page initially loads the selected gallery')
+      await openCapture()
       assert.equal(calls.cameraList.length, 1)
       assert.equal(calls.request.length, 0, 'opening Capture does not start an unselected stream')
       await selectChannel()
@@ -196,6 +235,7 @@ for (const library of ['workClothes', 'item']) {
       assert.deepEqual(calls.heartbeat, [{ channelId: channel.videoChannelId, algorithmId: '' }])
 
       const container = view.all(node => hasClass(node, 'video-container'))[0]
+      assert.equal(view.all(node => node.type === 'canvas', container).length, isItem ? 1 : 0)
       container.props.onMouseover()
       await flush()
       const stopButton = view.all(node => node.type === 'el-icon' && hasClass(node.parent, 'video-top-control'))[0]
@@ -206,6 +246,7 @@ for (const library of ['workClothes', 'item']) {
       assert.match(text(status()[0]), /common.stopPreview/)
       assert.equal(status()[0].parent, container, 'stopped status belongs to the same preview viewport')
       assertReleased(first)
+      assert.equal(document.onmouseup, null, 'stopping also releases the rectangle mouse listener')
       assert.equal(timers.size, 0, 'stop clears viewer heartbeat and playback timers')
       assert.deepEqual(calls.stop, [{ channelId: channel.videoChannelId, algorithmId: '' }])
 
@@ -217,11 +258,9 @@ for (const library of ['workClothes', 'item']) {
       assert.notEqual(media()[0], originalVideo, 'same-channel replay mounts a fresh media instance')
       assert.equal(status().length, 0, 'replay removes the stopped status')
       assert.equal(calls.stop.length, 1, 'unmounting the already stopped player does not double-release')
-      const dialog = view.all(node => node.type === 'el-dialog')[0]
-      dialog.props.onClose()
+      dialog().props.onClose()
       await flush()
-      assert.equal(visible.value, false, 'real Capture close emits its parent visibility update')
-      assert.equal(view.all(node => node.type === 'el-dialog').length, 0)
+      assert.equal(dialog(), undefined)
       assert.equal(media().length, 0)
       assert.equal(status().length, 0)
       assertReleased(transports[1])
@@ -231,15 +270,64 @@ for (const library of ['workClothes', 'item']) {
       ])
       assert.equal(timers.size, 0)
       assert.equal(document.onvisibilitychange, null, 'viewer visibility listener is removed on unmount')
-      assert.equal(warnings.length, 0, 'no hidden stream or playback failures')
+      assert.equal(document.onmouseup, null, 'rectangle mouse listener is removed on close')
+
+      await openCapture()
+      await selectChannel()
+      const capture = button('basePic.capture', dialog()).props.onClick
+      const canvases = view.all(node => node.type === 'canvas', dialog())
+      assert.equal(canvases.length, isItem ? 1 : 0)
+      const defaultRect = { xRatio: 0.353801, yRatio: 0.242931, wRatio: 0.292398, hRatio: 0.514138 }
+      const movedRect = { xRatio: 0.403509, yRatio: 0.305913, wRatio: 0.24269, hRatio: 0.451156 }
+      const firstCapture = capture()
+      if (isItem) {
+        const [canvas] = canvases
+        canvas.onmousedown({ offsetX: 242, offsetY: 95 })
+        canvas.onmousemove({ offsetX: 276, offsetY: 119 })
+        document.onmouseup()
+      }
+      const pending = [firstCapture, ...Array.from({ length: 5 }, () => capture())]
+      const cameraId = channel.videoChannelId
+      assert.deepEqual(calls.capture, isItem
+        ? [{ cameraId, rect: defaultRect }, ...Array.from({ length: 4 }, () => ({ cameraId, rect: movedRect }))]
+        : Array.from({ length: 5 }, () => ({ cameraId })))
+      assert.deepEqual(errors, ['basePic.maxPhotosWarning'], 'in-flight captures reserve photo slots')
+      const photos = captureResponses.map((resolve, index) => {
+        const pictureUrl = `/fixture/photo-${index}.jpg`
+        resolve({ resData: { pictureUrl } })
+        return { pictureUrl, pictureName: '' }
+      })
+      await Promise.all(pending)
+      await flush()
+      assert.equal(view.all(node => hasClass(node, 'picture'), dialog()).length, 5)
+
+      await button('action.save', dialog()).props.onClick()
+      await flush()
+      assert.deepEqual(calls.save, [{
+        [`${fields}Operation`]: 1, [`${fields}LibId`]: libraryId, [`${fields}List`]: photos
+      }])
+      assert.equal(calls.refresh.length, 2, 'successful save refreshes the real gallery page')
+      assert.deepEqual(calls.refresh[1], {
+        [`${fields}LibIdList`]: [libraryId], pageNum: 1, pageSize: 10,
+        ...(isItem ? {} : { personLibType: 1 })
+      })
+      assert.equal(view.all(node => node.type === 'el-image' && hasClass(node, 'grid-image')).length, 5)
+      assert.equal(dialog(), undefined)
+      assert.equal(media().length, 0)
+      assertReleased(transports[2])
+      assert.deepEqual(calls.stop[2], { channelId: cameraId, algorithmId: '' })
+      assert.equal(timers.size, 0)
+      assert.equal(document.onvisibilitychange, null)
+      assert.equal(document.onmouseup, null)
+      assert.equal(warnings.length, 0, 'no hidden stream, canvas or playback failures')
       view.unmount()
       unmounted = true
       await flush()
-      assert.equal(calls.stop.length, 2)
-      console.log(`Capture preview passed: ${library} / ${protocol}`)
+      assert.equal(calls.stop.length, 3)
+      console.log(`Gallery capture passed: ${library} / ${protocol}`)
     } finally {
       if (!unmounted) view.unmount()
     }
   }
 }
-console.log('Controlled component checks passed: two real Capture parents and shared player; existing-channel select, theme-preserved video/transport/timers, stop status, same-channel replay, close cleanup. Transport/Element/ROI are stubs; this is not physical-device acceptance.')
+console.log('Both gallery pages passed capture, save and refresh checks, plus stop, replay and close cleanup for HTTP-FLV and WebRTC.')

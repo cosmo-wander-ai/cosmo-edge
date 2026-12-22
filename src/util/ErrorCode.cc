@@ -115,6 +115,7 @@ std::string ErrorCategory::message(int code) const {
         CaseStr(EncodeFailed, "编码路数超过上线");
         CaseStr(AlarmOutputUnavailable, "告警输出不可用，请检查板卡映射和 GPIO 初始化");
         CaseStr(UnknownOperation, "操作类型错误");
+        CaseStr(LibraryInUse, "该库已被任务引用，请先解除绑定后再删除");
 
         CaseStr(AuthFailed, "鉴权失败");
         CaseStr(LoginFailed, "登录失败");
@@ -328,6 +329,7 @@ std::string ErrorEnumName(ErrorEnum code) {
         CaseName(EncodeFailed);
         CaseName(AlarmOutputUnavailable);
         CaseName(UnknownOperation);
+        CaseName(LibraryInUse);
         CaseName(AuthFailed);
         CaseName(LoginFailed);
         CaseName(NotLogin);

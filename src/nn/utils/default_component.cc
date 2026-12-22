@@ -6,6 +6,7 @@
 
 #include "nn/pipeline/model_pipeline.h"
 #include "nn/pipeline/pipeline_utils.h"
+#include "util/InferenceInputSize.h"
 
 namespace cosmo::nn {
 
@@ -13,10 +14,7 @@ std::mutex DefaultComponent::mutex;
 
 // ─── Constructor: parse JSON → create Pipeline → Init ────
 
-DefaultComponent::DefaultComponent(const Options& options, std::string json_path, std::string model_path,
-                                   DeviceType device_type) {
-    std::unique_lock<std::mutex> lock(mutex);
-
+static PipelineConfig LoadPipelineConfig(const std::string& json_path) {
     std::string json_content;
     auto status = ModelInfoUtils::LoadJson(json_path, json_content);
     if (!bool(status))
@@ -26,9 +24,23 @@ DefaultComponent::DefaultComponent(const Options& options, std::string json_path
     status = pipeline_utils::ParsePipelineConfig(json_content, config);
     if (!bool(status))
         throw std::invalid_argument("Failed to parse pipeline config: " + std::string(status.description()));
-    config.requested_input_size = options.input_size;
-    if (options.input_size && config.model_type != "yolo26_det")
-        throw std::invalid_argument("Input size selection is supported only for YOLO26 detection");
+    return config;
+}
+
+DefaultComponent::DefaultComponent(const Options& options, std::string json_path, std::string model_path,
+                                   DeviceType device_type)
+    : DefaultComponent(options, LoadPipelineConfig(json_path), std::move(model_path), device_type) {}
+
+DefaultComponent::DefaultComponent(const Options& options, PipelineConfig config, std::string model_path,
+                                   DeviceType device_type) {
+    std::unique_lock<std::mutex> lock(mutex);
+    config.requested_input_size      = options.input_size;
+    config.force_classification_crop = options.force_classification_crop;
+    if (config.force_classification_crop && config.model_type != "classify")
+        throw std::invalid_argument("Secondary classifier requires a classification model");
+    if (options.input_size && !SupportsInferenceInputSizes(config.model_type))
+        throw std::invalid_argument(
+            "Input size selection is supported only for YOLO26 detection and person attributes");
 
     auto& registry = ModelPipelineRegistry::Instance();
     if (!registry.Has(config.model_type)) {
@@ -46,8 +58,8 @@ DefaultComponent::DefaultComponent(const Options& options, std::string json_path
     if (!pipeline_)
         throw std::runtime_error("Failed to create pipeline for: " + config.model_type);
 
-    status = pipeline_->Init(config, model_path, device_type, options.device_id, options.profiler,
-                             options.tokenizer_path, options.word_table_path);
+    auto status = pipeline_->Init(config, model_path, device_type, options.device_id, options.profiler,
+                                  options.tokenizer_path, options.word_table_path);
     if (!bool(status))
         throw std::runtime_error("Pipeline init failed: " + std::string(status.description()));
 }
@@ -101,6 +113,10 @@ Status DefaultComponent::GetCategoryInfo(const std::string& label, CategoryInfo&
 
 std::string DefaultComponent::GetModelType() const {
     return pipeline_->GetModelType();
+}
+
+bool DefaultComponent::NeedsImageAuxiliary() const {
+    return pipeline_->NeedsImageAuxiliary();
 }
 
 std::vector<float> DefaultComponent::GetScoreLevels() const {

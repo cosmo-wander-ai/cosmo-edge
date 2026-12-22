@@ -85,7 +85,11 @@ struct AlgFrameDistributionPlan {
     std::shared_ptr<const void> distributor_identity;
     std::uint64_t registration_generation{0};
     std::shared_ptr<const RegistrationAuthority> registration_authority;
+#ifdef COSMO_NN_USE_AXERA_BACKEND
     bool native_inference_eligible{true};
+#else
+    bool native_inference_eligible{false};
+#endif
     bool native_discardable{true};
 #ifdef COSMO_NN_USE_AXERA_BACKEND
     std::shared_ptr<const NativeFaceRegistration> native_face_registration;
