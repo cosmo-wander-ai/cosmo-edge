@@ -21,6 +21,7 @@
 #include "ax_buffer_tool.h"
 #include "ax_sys_api.h"
 #include "ax_vdec_api.h"
+#include "media/AxeraStreamBufferPolicy.h"
 #include "media/AxeraVideoFrameCopy.h"
 #include "media/H264AnnexBColorParser.h"
 #include "media/NativeFrameLeasePool.h"
@@ -564,12 +565,12 @@ bool VideoDecoderAxera::SendPacketImpl(const uint8_t* packet, size_t size, int64
         state_->fault = true;
         return false;
     }
-    const char* stream_pool_opt = std::getenv("COSMO_AXERA_BENCH_VDEC_STREAM_POOL");
-    state_->stream_pool_enabled =
-        stream_pool_opt && std::strcmp(stream_pool_opt, "1") == 0 && state_->native_only;
-    const char* cached_stream_opt = std::getenv("COSMO_AXERA_BENCH_VDEC_CACHED_STREAM");
-    const bool cached_stream      = state_->stream_pool_enabled && color_packet && cached_stream_opt &&
-                               std::strcmp(cached_stream_opt, "1") == 0;
+    const auto policy =
+        SelectAxeraStreamBuffers(state_->native_only, color_packet && color_packet->color_witness,
+                                 std::getenv("COSMO_AXERA_BENCH_VDEC_STREAM_POOL"),
+                                 std::getenv("COSMO_AXERA_BENCH_VDEC_CACHED_STREAM"));
+    state_->stream_pool_enabled = policy.reuse;
+    const bool cached_stream    = policy.cached;
     std::unique_ptr<StreamStorage> input;
     if (state_->stream_pool_enabled) {
         size_t best = state_->free_stream_count;
