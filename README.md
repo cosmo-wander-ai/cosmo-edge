@@ -52,7 +52,7 @@ boundaries and validation results.
 **Changes since v1.1.0** include:
 
 - **Video access:** [ONVIF discovery and authenticated access](docs/en/guide/onvif-access.md), plus [GB28181 device management with TCP/UDP signaling and video access](docs/en/guide/gb28181-access.md).
-- **Models and visual workflows:** YOLO26 and oriented bounding-box (OBB) handling; native BM1688 Laya-V model integration, alarm review, and multi-ROI question configuration for images and video. Implementation and completed validation are described in [PR #219](https://github.com/cosmo-wander-ai/cosmo-edge/pull/219).
+- **Models and visual workflows:** YOLO26 and oriented bounding-box (OBB) handling; [native BM1688 Laya-V model integration](docs/en/tutorials/03-vlm-guide/laya-v-bm1688.md), alarm review, and multi-ROI question configuration for images and video. Implementation and completed validation are described in [PR #219](https://github.com/cosmo-wander-ai/cosmo-edge/pull/219).
 - **Platform integration:** [Management APIs](docs/en/reference/management.md) for versioned resource delivery, resumable uploads, task start/stop, and state readback.
 - **Alarms and console:** Alarm-record deletion, target labels and measured confidence,
   live overlay diagnostics, and refreshed console layouts and themes.
@@ -334,6 +334,7 @@ One build selects one inference backend. Model artifacts are generated for the t
 | [Quick Start Guide](https://www.cosmowander.ai/docs/tutorials/01-quickstart/quickstart) | First setup and scenario run |
 | [Scenario Configuration](https://www.cosmowander.ai/docs/tutorials/02-scenario-config/scenario-config) | Building scene-level workflows |
 | [VLM Guide](https://www.cosmowander.ai/docs/tutorials/03-vlm-guide/vlm-guide) | Prompt-based visual judgment and events |
+| [Laya-V deployment](docs/en/tutorials/03-vlm-guide/laya-v-bm1688.md) | BM1688 model download, scene import, regional questions and alert review |
 | [Model Porting Guide](https://www.cosmowander.ai/docs/tutorials/05-model-porting/model-porting) | Importing your own model |
 | [Agent-Assisted Development](docs/en/development/agent-assisted-development.md) | Delegating an extension task with verifiable results |
 | [Companion Projects](docs/en/guide/companion-projects.md) | Training Skill and Connect / MCP prerequisites and independent versions |

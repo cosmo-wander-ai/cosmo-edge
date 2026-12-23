@@ -31,6 +31,8 @@ next:
 | Rockchip RK3588 | `build_output/rk3588/` | `/userdata/cwaiuserdata` | [从源码取包](./build.md#rk3588)后按本页 [SSH 安装](#ssh-安装路径) |
 | Rockchip RV1126B | `build_output/rv1126b/` | `/userdata/cwaiuserdata` | 本页 SSH 安装 |
 
+在 BM1688 上安装运行环境后，可按 [Laya-V 部署指南](../tutorials/03-vlm-guide/laya-v-bm1688.md) 单独导入模型和示例场景。
+
 BM1688、CV186X、RK3576 和 RK3588 支持 Protected，取包目录均为
 `build_output/production-release/<chip>/`；SDK、模型和授权前提见
 [高级构建选项](./build.md#高级构建选项)。应用安装目录默认为

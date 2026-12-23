@@ -2,8 +2,8 @@
 title: "Pipeline Orchestration: Modify and Create Pipelines"
 description: Understand Pipeline inputs, models, rules, and outputs, safely change an existing task, and build a Region Intrusion task from scratch.
 prev:
-  text: VLM and DINO
-  link: /en/tutorials/03-vlm-guide/vlm-guide
+  text: Deploy Laya-V on BM1688
+  link: /en/tutorials/03-vlm-guide/laya-v-bm1688
 next:
   text: Third-Party Model Integration
   link: /en/tutorials/05-model-porting/model-porting
