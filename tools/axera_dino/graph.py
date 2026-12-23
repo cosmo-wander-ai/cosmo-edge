@@ -6,6 +6,7 @@ import onnx
 from onnx import helper, numpy_helper
 
 from .attention import lower_fusion_max, vectorize
+from .proposals import select_seeds, use_proposal_centers
 
 
 def stage(model, name, inputs, outputs):
@@ -134,12 +135,13 @@ def encoder_layout(model):
     return model
 
 
-def decoder_stages(model):
+def decoder_stages(model, proposals):
     model = onnx.shape_inference.infer_shapes(model)
     nodes = {n.name: n for n in model.graph.node}
     inputs = {x.name: x.name for x in model.graph.input}
     outputs = {nodes["/transformer/decoder/Sigmoid"].output[0]: "seed_boxes"}
-    yield "seed", stage(model, "seed", inputs, outputs)
+    seed = stage(model, "seed", inputs, outputs)
+    yield "seed", seed_stage(seed, proposals)
     inputs.update(outputs)
     for i in range(6):
         if i < 5:
@@ -153,11 +155,18 @@ def decoder_stages(model):
         inputs.update(outputs)
 
 
+def seed_stage(model, proposals):
+    # Re-cut the live edges after replacing the masked logit expression.
+    graph = select_seeds(model, proposals).graph
+    return stage(model, graph.name, {x.name: x.name for x in graph.input},
+                 {x.name: x.name for x in graph.output})
+
+
 def cross_stages(model, proposals, split_decoder=True):
     model = onnx.shape_inference.infer_shapes(model)
     graph = model.graph
     nodes = {n.name: n for n in graph.node}
-    # Constant for this export and input size. Avoid a host-to-NPU copy per frame.
+    # Fold the static validity test but keep the coordinates as a shared AX input.
     graph.input.remove(next(x for x in graph.input if x.name == "proposals"))
     graph.initializer.append(numpy_helper.from_array(proposals, "proposals"))
     for w in graph.initializer:
@@ -176,7 +185,7 @@ def cross_stages(model, proposals, split_decoder=True):
         if i == 0:
             encoder_layout(part)
         lower_fusion_max(part.graph)
-        yield name, vectorize(part)
+        yield name, use_proposal_centers(vectorize(part), proposals)
         prev = out
     decoder = stage(model, "decoder", {**common, **prev}, {"logits": "logits", "boxes": "boxes"})
     # Some exports append an empty tensor to fill a dynamic sequence to 256
@@ -191,6 +200,6 @@ def cross_stages(model, proposals, split_decoder=True):
                                            name=node.name))
     vectorize(decoder)
     if split_decoder:
-        yield from decoder_stages(decoder)
+        yield from decoder_stages(decoder, proposals)
     else:
-        yield "decoder", decoder
+        yield "decoder", seed_stage(decoder, proposals)
