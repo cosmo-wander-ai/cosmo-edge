@@ -334,7 +334,7 @@ One build selects one inference backend. Model artifacts are generated for the t
 | [Quick Start Guide](https://www.cosmowander.ai/docs/tutorials/01-quickstart/quickstart) | First setup and scenario run |
 | [Scenario Configuration](https://www.cosmowander.ai/docs/tutorials/02-scenario-config/scenario-config) | Building scene-level workflows |
 | [VLM Guide](https://www.cosmowander.ai/docs/tutorials/03-vlm-guide/vlm-guide) | Prompt-based visual judgment and events |
-| [Laya-V deployment](docs/en/tutorials/03-vlm-guide/laya-v-bm1688.md) | BM1688 model download, scene import, regional questions and alert review |
+| [Laya-V deployment](docs/en/tutorials/03-vlm-guide/laya-v-bm1688.md) | BM1688 model download, scene import, regional questions and alert review · [Hugging Face](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/tree/3f9dfc72d74ece2afb8452e6abd39608e3384f35) · [ModelScope](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge) |
 | [Model Porting Guide](https://www.cosmowander.ai/docs/tutorials/05-model-porting/model-porting) | Importing your own model |
 | [Agent-Assisted Development](docs/en/development/agent-assisted-development.md) | Delegating an extension task with verifiable results |
 | [Companion Projects](docs/en/guide/companion-projects.md) | Training Skill and Connect / MCP prerequisites and independent versions |
