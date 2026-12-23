@@ -135,6 +135,31 @@ def encoder_layout(model):
     return model
 
 
+def preserve_query_position(model):
+    """Keep the seed position in the first deformable attention projection.
+
+    The direct add loses most of the positional contribution when lowered
+    for AX650N. Both inputs are [900, 1, 256]. Stack on the singleton axis
+    and reduce only that axis to preserve the sum on the device.
+    """
+    graph = model.graph
+    prefix = "/transformer/decoder/"
+    name = prefix + "layers.0/Add_4"
+    inputs = [prefix + "layers.0/catext_norm/Add_1_output_0",
+              prefix + "ref_point_head/layers.1/Add_output_0"]
+    idx = next((i for i, node in enumerate(graph.node) if node.name == name), None)
+    if idx is None or graph.node[idx].op_type != "Add" or list(graph.node[idx].input) != inputs:
+        raise ValueError("Unexpected first decoder position addition")
+    add = graph.node[idx]
+    graph.initializer.append(numpy_helper.from_array(np.array([1], np.int64), "pos_axis"))
+    pair = helper.make_node("Concat", inputs, ["pos_and_text"], name="pos_and_text", axis=1)
+    add.CopyFrom(helper.make_node("ReduceSum", ["pos_and_text", "pos_axis"], list(add.output),
+                                  name=name + "_reduce", keepdims=1))
+    graph.node.insert(idx, pair)
+    onnx.checker.check_model(model, full_check=True)
+    return model
+
+
 def decoder_stages(model, proposals):
     model = onnx.shape_inference.infer_shapes(model)
     nodes = {n.name: n for n in model.graph.node}
@@ -199,6 +224,7 @@ def cross_stages(model, proposals, split_decoder=True):
             node.CopyFrom(helper.make_node("Identity", [node.input[0]], list(node.output),
                                            name=node.name))
     vectorize(decoder)
+    preserve_query_position(decoder)
     if split_decoder:
         yield from decoder_stages(decoder, proposals)
     else:

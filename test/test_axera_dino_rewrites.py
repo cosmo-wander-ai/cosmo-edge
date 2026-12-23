@@ -15,7 +15,7 @@ except ModuleNotFoundError:
 
 if onnx:
     from axera_dino.attention import lower_fusion_max
-    from axera_dino.graph import seed_stage
+    from axera_dino.graph import preserve_query_position, seed_stage
     from axera_dino.proposals import use_proposal_centers
 
 
@@ -54,6 +54,28 @@ class FusionMax(unittest.TestCase):
         model.graph.initializer[0].CopyFrom(dims)
         with self.assertRaisesRegex(ValueError, "broadcast scalar"):
             lower_fusion_max(model.graph)
+
+
+@unittest.skipUnless(onnx, "requires the ONNX conversion environment")
+class QueryPosition(unittest.TestCase):
+    def test_first_attention_retains_every_query_position(self):
+        prefix = "/transformer/decoder/"
+        inputs = [prefix + "layers.0/catext_norm/Add_1_output_0",
+                  prefix + "ref_point_head/layers.1/Add_output_0"]
+        shape = [900, 1, 256]
+        src = [helper.make_tensor_value_info(x, onnx.TensorProto.FLOAT, shape) for x in inputs]
+        out = helper.make_tensor_value_info("sum", onnx.TensorProto.FLOAT, shape)
+        add = helper.make_node("Add", inputs, ["sum"], name=prefix + "layers.0/Add_4")
+        graph = helper.make_graph([add], "decoder0", src, [out])
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 16)])
+        first = np.ones(shape, np.float32)
+        second = np.linspace(-0.5, 0.5, num=first.size, dtype=np.float32).reshape(shape)
+        preserve_query_position(model)
+        self.assertEqual([n.op_type for n in model.graph.node], ["Concat", "ReduceSum"])
+        output, = ReferenceEvaluator(model).run(None, dict(zip(inputs, [first, second])))
+        np.testing.assert_array_equal(output, first + second)
+        with self.assertRaisesRegex(ValueError, "position addition"):
+            preserve_query_position(model)
 
 
 @unittest.skipUnless(onnx, "requires the ONNX conversion environment")
