@@ -5,7 +5,7 @@ import numpy as np
 import onnx
 from onnx import helper, numpy_helper
 
-from .attention import vectorize
+from .attention import lower_fusion_max, vectorize
 
 
 def stage(model, name, inputs, outputs):
@@ -175,6 +175,7 @@ def cross_stages(model, proposals, split_decoder=True):
         part = stage(model, name, {**common, **prev}, out)
         if i == 0:
             encoder_layout(part)
+        lower_fusion_max(part.graph)
         yield name, vectorize(part)
         prev = out
     decoder = stage(model, "decoder", {**common, **prev}, {"logits": "logits", "boxes": "boxes"})

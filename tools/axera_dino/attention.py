@@ -20,6 +20,41 @@ def require(condition, detail):
         raise ValueError(f"Unexpected deformable attention graph: {detail}")
 
 
+def lower_fusion_max(graph):
+    """Keep a scalar maximum over all heads, words and image positions.
+
+    AX650 treats an omitted ReduceMax axis as a last-axis reduction. Preserve
+    the global maximum by reducing the image axis and then the flattened rows.
+    """
+    constants = {w.name: w for w in graph.initializer}
+    uses = Counter(k for node in graph.node for k in node.input)
+    for index, node in enumerate(graph.node):
+        if (node.op_type != "ReduceMax" or "/fusion_layers." not in node.name
+                or not node.name.endswith("/attn/ReduceMax")
+                or any(a.name == "axes" for a in node.attribute)):
+            continue
+        reshape = graph.node[index + 1]
+        require(reshape.op_type == "Reshape" and reshape.input[0] == node.output[0]
+                and uses[node.output[0]] == 1
+                and numpy_helper.to_array(constants[reshape.input[1]]).tolist() == [1] * 4,
+                "expected a broadcast scalar after fusion maximum")
+        key = node.name
+        dims = np.array([1, 1, 1, -1], dtype=np.int64)
+        graph.initializer.append(numpy_helper.from_array(dims, key + "_dimensions"))
+        rows, flat = key + "_by_row", key + "_flat"
+        replacements = [
+            helper.make_node("ReduceMax", [node.input[0]], [rows], axes=[3], keepdims=1, name=rows),
+            helper.make_node("Reshape", [rows, key + "_dimensions"], [flat], name=flat),
+            helper.make_node("ReduceMax", [flat], list(reshape.output), axes=[3], keepdims=1,
+                             name=key + "_all"),
+        ]
+        del graph.node[index:index + 2]
+        for offset, replacement in enumerate(replacements):
+            graph.node.insert(index + offset, replacement)
+        return
+    raise ValueError("Missing fusion maximum in the visual encoder")
+
+
 def reduce_levels(graph):
     """Sum the four samples within each scale before adding scales.
 
@@ -158,7 +193,10 @@ def vectorize(model):
             ref = op("Transpose", [ref], "ref_chn", perm=[1, 0])
             ref = reshape(ref, [1, 4, 1, length], "reference_boxes")
             xy, wh = key + "xy", key + "wh"
-            nodes.append(helper.make_node("Split", [ref], [xy, wh], name=prefix + "references", axis=1))
+            # Pulsar2's opset-16 parser needs explicit sizes even for equal parts.
+            lengths = constant([2, 2], "reference_sizes")
+            nodes.append(helper.make_node("Split", [ref, lengths], [xy, wh],
+                                          name=prefix + "references", axis=1))
             delta = op("Mul", [delta, constant(0.125, "factor", np.float32)], "scaled")
             delta = op("Mul", [delta, wh], "expanded")
         else:
@@ -178,7 +216,9 @@ def vectorize(model):
         # long query dimension and restore it before the weighted reduction.
         grid = reshape(grid, [32, 4 * (length // 64), 64, 2], "tile")
         levels = [key + f"level{i}" for i in range(4)]
-        nodes.append(helper.make_node("Split", [grid], levels, name=prefix + "levels", axis=0))
+        lengths = constant([8] * len(levels), "level_sizes")
+        nodes.append(helper.make_node("Split", [grid, lengths], levels,
+                                      name=prefix + "levels", axis=0))
         targets = [n for n in graph.node if n.op_type == "GridSample" and n.name.startswith(prefix)]
         require(len(targets) == 4, "expected four GridSample nodes")
         for node in targets:
