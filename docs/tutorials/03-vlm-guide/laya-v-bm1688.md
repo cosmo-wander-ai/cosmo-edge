@@ -11,7 +11,7 @@ next:
 
 # 在 BM1688 上部署 Laya-V
 
-[模型和场景文件](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/tree/3f9dfc72d74ece2afb8452e6abd39608e3384f35)
+[魔搭 ModelScope（国内下载）](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge) · [Hugging Face](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/tree/3f9dfc72d74ece2afb8452e6abd39608e3384f35)
 
 如果设备尚未安装 CosmoEdge，请先按[设备部署指南](../../guide/deployment.md)完成安装。已能登录设备的用户可以直接导入下方文件。
 
@@ -19,18 +19,23 @@ next:
 
 ## 先核对设备版本
 
-本包面向 BM1688，模型编号为 `7200001`，版本为 `V1`。三个子模型都已移除内嵌固件，推理使用设备上已有的 BMRT。实测设备安装 libsophon 0.4.11，CosmoEdge 引擎实际加载的 `libbmrt.so.1.0` 来自 `f53a51db`，内置固件版本为 `f82bc96e`。请按[性能报告](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/blob/3f9dfc72d74ece2afb8452e6abd39608e3384f35/BENCHMARK_zh.md)中的文件摘要核对引擎实际加载的库。相同芯片或相同产品版本不能单独证明运行库一致。
+本包面向 BM1688，模型编号为 `7200001`，版本为 `V1`。三个子模型都已移除内嵌固件，推理使用设备上已有的 BMRT。实测设备安装 libsophon 0.4.11，CosmoEdge 引擎实际加载的 `libbmrt.so.1.0` 来自 `f53a51db`，内置固件版本为 `f82bc96e`。请按性能报告（[魔搭](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/file/view/master/BENCHMARK_zh.md) · [Hugging Face](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/blob/3f9dfc72d74ece2afb8452e6abd39608e3384f35/BENCHMARK_zh.md)）中的文件摘要核对引擎实际加载的库。相同芯片或相同产品版本不能单独证明运行库一致。
 
-如果运行库或固件不同，请使用[本地转换指南](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/blob/3f9dfc72d74ece2afb8452e6abd39608e3384f35/REBUILD_zh.md)和与目标设备匹配的工具链重新转换，先验证答案和时延，再启用现场任务。该模型包不提供 SDK、驱动、运行库或固件。
+如果运行库或固件不同，请使用本地转换指南（[魔搭](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/file/view/master/REBUILD_zh.md) · [Hugging Face](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/blob/3f9dfc72d74ece2afb8452e6abd39608e3384f35/REBUILD_zh.md)）和与目标设备匹配的工具链重新转换，先验证答案和时延，再启用现场任务。该模型包不提供 SDK、驱动、运行库或固件。
 
 ## 导入模型和场景
 
 准备 BM1688 设备，确认引擎和前端均支持 [Laya-V 原生接入](https://github.com/cosmo-wander-ai/cosmo-edge/pull/219)，模型提供方可以选择 Laya-V。可参考 [CosmoEdge v1.2.0](https://github.com/cosmo-wander-ai/cosmo-edge/releases/tag/v1.2.0)。建议预留至少 4 GB 可用空间，用于暂存上传包和解压。已有同编号同版本模型请先备份。检查场景编号 97200011 至 97200014 是否已被占用，避免覆盖。
 
-下载[模型包](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/laya-v-bm1688-7200001-v1.tar.gz?download=true)、[场景包](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/laya-scenes-bm1688-v1.tar.gz?download=true)和 [SHA256SUMS](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/SHA256SUMS?download=true)。请同时下载并保留 [LICENSE](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/LICENSE?download=true) 和 [NOTICE](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/NOTICE?download=true)。将五个文件放在同一目录，保留压缩包原样，运行以下命令。
+从同一行下载五个文件并放在同一目录。保留压缩包原样，校验通过后再导入。
+
+| 下载来源 | 模型包（1.25 GB） | 四个场景 | 校验清单 | 许可与声明 |
+|---|---|---|---|---|
+| ModelScope | [下载模型](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/laya-v-bm1688-7200001-v1.tar.gz) | [下载场景](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/laya-scenes-bm1688-v1.tar.gz) | [SHA256SUMS](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/SHA256SUMS) | [LICENSE](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/LICENSE) · [NOTICE](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/NOTICE) |
+| Hugging Face | [下载模型](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/laya-v-bm1688-7200001-v1.tar.gz?download=true) | [下载场景](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/laya-scenes-bm1688-v1.tar.gz?download=true) | [SHA256SUMS](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/SHA256SUMS?download=true) | [LICENSE](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/LICENSE?download=true) · [NOTICE](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/NOTICE?download=true) |
 
 ```sh
-grep -E '(\.tar\.gz|  LICENSE|  NOTICE)$' SHA256SUMS | shasum -a 256 -c -
+awk '$2=="laya-v-bm1688-7200001-v1.tar.gz" || $2=="laya-scenes-bm1688-v1.tar.gz" || $2=="LICENSE" || $2=="NOTICE"' SHA256SUMS | shasum -a 256 -c -
 ```
 
 两个压缩包和两份许可文件都应显示 `OK`。若校验失败，请重新下载对应文件后再导入。
@@ -46,10 +51,10 @@ grep -E '(\.tar\.gz|  LICENSE|  NOTICE)$' SHA256SUMS | shasum -a 256 -c -
 
 | 编号与名称 | 配置和用途 | 接口参数示例 |
 |---|---|---|
-| 97200014 · `Laya Image ROI` | 左区提问 `helmet` 和 `person`，右区只问 `person` | [图片双区](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/image-analysis.json) |
-| 97200012 · `Laya Video ROI` | 区域与图片相同，每路每 10 秒采样一帧 | [视频双区](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/multi-roi.json) |
-| 97200013 · `Laya River Debris` | 每 10 秒判断一次「河面是否有漂浮物」，默认整帧 | [河道漂浮物](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/floating-object.json) |
-| 97200011 · `Laya Helmet Review` | 检测器触发告警后复核，设备还需安装行人检测 1001003 和安全帽检测 2001036 | [安全帽复核](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/helmet-review.json) |
+| 97200014 · `Laya Image ROI` | 左区提问 `helmet` 和 `person`，右区只问 `person` | 图片双区 · [魔搭](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/image-analysis.json) · [HF](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/image-analysis.json) |
+| 97200012 · `Laya Video ROI` | 区域与图片相同，每路每 10 秒采样一帧 | 视频双区 · [魔搭](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/multi-roi.json) · [HF](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/multi-roi.json) |
+| 97200013 · `Laya River Debris` | 每 10 秒判断一次「河面是否有漂浮物」，默认整帧 | 河道漂浮物 · [魔搭](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/floating-object.json) · [HF](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/floating-object.json) |
+| 97200011 · `Laya Helmet Review` | 检测器触发告警后复核，设备还需安装行人检测 1001003 和安全帽检测 2001036 | 安全帽复核 · [魔搭](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/helmet-review.json) · [HF](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/helmet-review.json) |
 
 在网页上导入场景只需场景包。四份 JSON 用于调用接口时填写 `taskConfig` 字段。视频任务逐通道保存。图片接口创建任务时省略区域，在检测请求中传入完整配置。实测在创建和检测两个请求里重复传入相同区域会产生零尺寸裁剪。区域坐标为相对画面宽高的比值。问题由 ID 引用，修改问题含义时记得更新版本。
 

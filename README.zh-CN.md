@@ -326,7 +326,7 @@ v1.1 报告覆盖 BM1688、CV186X、RK3576 与 RV1126B。报告包含人员检�
 | [快速开始](https://www.cosmowander.ai/zh/docs/tutorials/01-quickstart/quickstart) | 首次启动和场景体验 |
 | [场景配置](https://www.cosmowander.ai/zh/docs/tutorials/02-scenario-config/scenario-config) | 构建场景级工作流 |
 | [VLM 指南](https://www.cosmowander.ai/zh/docs/tutorials/03-vlm-guide/vlm-guide) | 提示词视觉判断与事件 |
-| [Laya-V 部署指南](docs/tutorials/03-vlm-guide/laya-v-bm1688.md) | BM1688 模型下载、场景导入、区域提问和告警复核 |
+| [Laya-V 部署指南](docs/tutorials/03-vlm-guide/laya-v-bm1688.md) | BM1688 模型下载、场景导入、区域提问和告警复核 · [魔搭下载](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge) · [Hugging Face](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/tree/3f9dfc72d74ece2afb8452e6abd39608e3384f35) |
 | [模型适配指南](https://www.cosmowander.ai/zh/docs/tutorials/05-model-porting/model-porting) | 导入自有模型 |
 | [智能体辅助二次开发](docs/development/agent-assisted-development.md) | 委托二开任务并获得可核验结果 |
 | [配套工程](docs/guide/companion-projects.md) | Training Skill、Connect / MCP 的使用条件与独立版本 |

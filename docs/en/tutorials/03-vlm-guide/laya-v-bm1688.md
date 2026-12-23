@@ -11,7 +11,7 @@ next:
 
 # Deploy Laya-V on BM1688
 
-[Model and scene files](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/tree/3f9dfc72d74ece2afb8452e6abd39608e3384f35)
+[ModelScope](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge) · [Hugging Face](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/tree/3f9dfc72d74ece2afb8452e6abd39608e3384f35)
 
 If your device needs CosmoEdge, follow the [device deployment guide](../../guide/deployment.md) first. If you can already sign in, start with the files below.
 
@@ -19,21 +19,26 @@ This community build runs [Laya-V](https://huggingface.co/henilchopada/laya-v) i
 
 ## Check your device first
 
-This build targets BM1688, model `7200001`, version `V1`. All three graphs use the firmware supplied by the installed BMRT. The test device had libsophon 0.4.11. Its CosmoEdge engine loaded `libbmrt.so.1.0` from revision `f53a51db` with built-in firmware `f82bc96e`. Check the loaded library against the digest in the [performance report](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/blob/3f9dfc72d74ece2afb8452e6abd39608e3384f35/BENCHMARK.md). Devices with the same chip or application version may load different libraries.
+This build targets BM1688, model `7200001`, version `V1`. All three graphs use the firmware supplied by the installed BMRT. The test device had libsophon 0.4.11. Its CosmoEdge engine loaded `libbmrt.so.1.0` from revision `f53a51db` with built-in firmware `f82bc96e`. Check the loaded library against the digest in the benchmark report ([Hugging Face](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/blob/3f9dfc72d74ece2afb8452e6abd39608e3384f35/BENCHMARK.md) · [ModelScope](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/file/view/master/BENCHMARK.md)). Devices with the same chip or application version may load different libraries.
 
-For a different runtime or firmware, follow the [local build guide](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/blob/3f9dfc72d74ece2afb8452e6abd39608e3384f35/REBUILD.md) with a matching toolchain. Check answers and latency before enabling live tasks. The download contains no SDK, drivers, runtime libraries or firmware.
+For a different runtime or firmware, follow the local build guide ([Hugging Face](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/blob/3f9dfc72d74ece2afb8452e6abd39608e3384f35/REBUILD.md) · [ModelScope](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/file/view/master/REBUILD.md)) with a matching toolchain. Check answers and latency before enabling live tasks. The download contains no SDK, drivers, runtime libraries or firmware.
 
 ## Install the model and scenes
 
 Use a BM1688 with the [CosmoEdge native Laya integration](https://github.com/cosmo-wander-ai/cosmo-edge/pull/219) and matching web UI. The [v1.2.0 release](https://github.com/cosmo-wander-ai/cosmo-edge/releases/tag/v1.2.0) is a reference. Check that the provider list includes Laya-V. Keep at least 4 GB free on the device for staging and extraction. Back up any existing model with the same code and version. Check for existing scene IDs 97200011–97200014 before importing.
 
-Download the [model archive](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/laya-v-bm1688-7200001-v1.tar.gz?download=true) and [scene archive](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/laya-scenes-bm1688-v1.tar.gz?download=true) intact. Compare both hashes with [SHA256SUMS](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/SHA256SUMS?download=true). Download and keep [LICENSE](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/LICENSE?download=true) and [NOTICE](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/NOTICE?download=true) alongside the archives. Run this command in the directory containing all five files.
+Choose one source and save all five files in one directory. Keep both archives intact and verify the files before importing.
+
+| Source | Model (1.25 GB) | Four scenes | Checksums | License and notices |
+|---|---|---|---|---|
+| Hugging Face | [Download model](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/laya-v-bm1688-7200001-v1.tar.gz?download=true) | [Download scenes](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/laya-scenes-bm1688-v1.tar.gz?download=true) | [SHA256SUMS](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/SHA256SUMS?download=true) | [LICENSE](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/LICENSE?download=true) · [NOTICE](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/NOTICE?download=true) |
+| ModelScope | [Download model](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/laya-v-bm1688-7200001-v1.tar.gz) | [Download scenes](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/laya-scenes-bm1688-v1.tar.gz) | [SHA256SUMS](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/SHA256SUMS) | [LICENSE](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/LICENSE) · [NOTICE](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/NOTICE) |
 
 ```sh
-grep -E '(\.tar\.gz|  LICENSE|  NOTICE)$' SHA256SUMS | shasum -a 256 -c -
+awk '$2=="laya-v-bm1688-7200001-v1.tar.gz" || $2=="laya-scenes-bm1688-v1.tar.gz" || $2=="LICENSE" || $2=="NOTICE"' SHA256SUMS | shasum -a 256 -c -
 ```
 
-Both archives and both license files should return `OK`. If either check fails, download that file again before importing.
+Both archives and both license files should return `OK`. If a check fails, download that file again before importing.
 
 In **Model Repository → Import Model**, select only the model archive. Check for **LayaVNative · 7200001 · V1**. In **Scene Tasks → Import Task**, select only the scene archive. This installs four definitions. Supply your own input and regions.
 
@@ -46,10 +51,10 @@ In **Model Repository → Import Model**, select only the model archive. Check f
 
 | ID and scene | Input and question selection | API example |
 |---|---|---|
-| 97200014 · `Laya Image ROI` | Left asks `helmet` and `person`. Right asks `person`. | [image-analysis.json](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/image-analysis.json) |
-| 97200012 · `Laya Video ROI` | Same two regions, sampled at 0.1 FPS. | [multi-roi.json](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/multi-roi.json) |
-| 97200013 · `Laya River Debris` | Full frame every 10 s. The prompt asks in Chinese whether there is floating debris on a river. | [floating-object.json](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/floating-object.json) |
-| 97200011 · `Laya Helmet Review` | Review detector alerts. Requires separate pedestrian and helmet models 1001003 and 2001036. | [helmet-review.json](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/helmet-review.json) |
+| 97200014 · `Laya Image ROI` | Left asks `helmet` and `person`. Right asks `person`. | image-analysis.json · [HF](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/image-analysis.json) · [ModelScope](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/image-analysis.json) |
+| 97200012 · `Laya Video ROI` | Same two regions, sampled at 0.1 FPS. | multi-roi.json · [HF](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/multi-roi.json) · [ModelScope](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/multi-roi.json) |
+| 97200013 · `Laya River Debris` | Full frame every 10 s. The prompt asks in Chinese whether there is floating debris on a river. | floating-object.json · [HF](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/floating-object.json) · [ModelScope](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/floating-object.json) |
+| 97200011 · `Laya Helmet Review` | Review detector alerts. Requires separate pedestrian and helmet models 1001003 and 2001036. | helmet-review.json · [HF](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/resolve/3f9dfc72d74ece2afb8452e6abd39608e3384f35/helmet-review.json) · [ModelScope](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge/resolve/28058dcf6a1955de496b09cca3830ca071f24000/helmet-review.json) |
 
 The JSON files are examples for the `taskConfig` field. Import the scene archive in the web interface. Use the JSON files when calling the API. For video, configure and save one channel at a time. In the picture API, create the task without areas and send the full configuration at detection time. Sending identical areas at creation and detection produced zero-size crops on the tested build. Coordinates are normalized to the frame. Keep each question ID stable and increment its version when the meaning changes.
 
