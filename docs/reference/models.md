@@ -54,6 +54,7 @@ data/resource/*/model_template
 - 分割：`sam2`
 - 目标定位：`dino`
 - 视觉语言模型：`qwen3vl`、`qwen3_5`
+- [Laya-V 模型包与场景示例](../tutorials/03-vlm-guide/laya-v-bm1688.md)（BM1688，模板 `laya_v`，编号 `7200001`）
 - 文字识别：`ocr`
 
 > 完整清单以各 `data/resource/aiboxresource_*/model_template/` 目录下的实际文件为准。

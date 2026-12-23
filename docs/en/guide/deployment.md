@@ -31,6 +31,8 @@ First obtain the matching artifact through the [Build Guide](./build.md), then s
 | Rockchip RK3588 | `build_output/rk3588/` | `/userdata/cwaiuserdata` | [Build from source](./build.md#rk3588), then [install over SSH](#ssh-installation-path) |
 | Rockchip RV1126B | `build_output/rv1126b/` | `/userdata/cwaiuserdata` | SSH installation below |
 
+After installing the BM1688 runtime, follow the [Laya-V deployment guide](../tutorials/03-vlm-guide/laya-v-bm1688.md) to import the model and scenes separately.
+
 BM1688, CV186X, RK3576, and RK3588 support Protected builds, with output under
 `build_output/production-release/<chip>/`. See [advanced build options](./build.md#advanced-build-options)
 for SDK, model, and authorization prerequisites. The default application directory is

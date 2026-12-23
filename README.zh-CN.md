@@ -51,7 +51,7 @@ CosmoEdge 不只是模型推理服务：它提供从模型导入、可视化编�
 **相对 v1.1.0 的主要变化**包括：
 
 - **视频接入**：[ONVIF 发现与认证接入](docs/guide/onvif-access.md)、[GB28181 设备管理及 TCP/UDP 信令与视频接入](docs/guide/gb28181-access.md)。
-- **模型与视觉流程**：YOLO26 与旋转框 OBB 处理；BM1688 原生 Laya-V 模型接入、告警复核及图片/视频的多 ROI 问题配置。实现与已完成验证见 [PR #219](https://github.com/cosmo-wander-ai/cosmo-edge/pull/219)。
+- **模型与视觉流程**：YOLO26 与旋转框 OBB 处理；[BM1688 原生 Laya-V 模型接入](docs/tutorials/03-vlm-guide/laya-v-bm1688.md)、告警复核及图片/视频的多 ROI 问题配置。实现与已完成验证见 [PR #219](https://github.com/cosmo-wander-ai/cosmo-edge/pull/219)。
 - **平台集成**：[平台管理接口](docs/reference/management.md)支持版本化资源下发、断点续传、任务启停与状态回读。
 - **告警与控制台**：告警记录删除、目标类别和实测置信度、实时叠加诊断，以及控制台布局与主题更新。
 - **部署与工程质量**：RK3576 受保护模型路径、模型包装校验、视频样本级事件测量与 VLM 评估工具，以及任务恢复、媒体处理、日志管理和 x86 Docker 启动修复。详见 [1.2.0 更新记录](CHANGELOG.md)。
@@ -326,6 +326,7 @@ v1.1 报告覆盖 BM1688、CV186X、RK3576 与 RV1126B。报告包含人员检�
 | [快速开始](https://www.cosmowander.ai/zh/docs/tutorials/01-quickstart/quickstart) | 首次启动和场景体验 |
 | [场景配置](https://www.cosmowander.ai/zh/docs/tutorials/02-scenario-config/scenario-config) | 构建场景级工作流 |
 | [VLM 指南](https://www.cosmowander.ai/zh/docs/tutorials/03-vlm-guide/vlm-guide) | 提示词视觉判断与事件 |
+| [Laya-V 部署指南](docs/tutorials/03-vlm-guide/laya-v-bm1688.md) | BM1688 模型下载、场景导入、区域提问和告警复核 |
 | [模型适配指南](https://www.cosmowander.ai/zh/docs/tutorials/05-model-porting/model-porting) | 导入自有模型 |
 | [智能体辅助二次开发](docs/development/agent-assisted-development.md) | 委托二开任务并获得可核验结果 |
 | [配套工程](docs/guide/companion-projects.md) | Training Skill、Connect / MCP 的使用条件与独立版本 |
