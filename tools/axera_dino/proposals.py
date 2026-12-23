@@ -60,8 +60,10 @@ def select_seeds(model, proposals):
 
     Invalid proposals used to have a +1000 logit mixed with the real priors.
     That made the quantizer collapse most valid positions into a few bins.
-    The original sigmoid saturates to one for invalid entries. Write those
-    ones directly and gather the normalized coordinates with the same indices.
+    Subtract the two log probabilities to avoid quantizing the large odds
+    near the image border. The sigmoid saturates to one for invalid entries.
+    Mask the distance from one so there is no per-box constant bias that
+    would force the coordinates back to eight bits in the compiled graph.
     """
     graph = model.graph
     nodes = {n.name: n for n in graph.node}
@@ -82,18 +84,19 @@ def select_seeds(model, proposals):
     valid = np.all((proposals > low) & (proposals < high), axis=-1, keepdims=True)
     graph.initializer.extend([
         numpy_helper.from_array(valid.astype(np.float32), "valid_"),
-        numpy_helper.from_array((~valid).astype(np.float32), "skip_"),
         numpy_helper.from_array(np.array(1, np.float32), "prior_one"),
     ])
     masked.CopyFrom(_op("Mul", [mask.input[0], "valid_"], masked.output[0]))
     replacement = [
         _op("Sub", ["prior_one", "proposals"], "remaining"),
-        _op("Div", ["proposals", "remaining"], "odds"),
-        _op("Log", ["odds"], "prior_"),
+        _op("Log", ["proposals"], "prob_pos"),
+        _op("Log", ["remaining"], "prob_neg"),
+        _op("Sub", ["prob_pos", "prob_neg"], "prior_"),
         _op("Add", [delta.input[0], "prior_"], "shifted_boxes"),
         _op("Sigmoid", ["shifted_boxes"], "normalized_boxes"),
-        _op("Mul", ["normalized_boxes", "valid_"], "accepted_boxes"),
-        _op("Add", ["accepted_boxes", "skip_"], "all_boxes"),
+        _op("Sub", ["prior_one", "normalized_boxes"], "to_limit"),
+        _op("Mul", ["to_limit", "valid_"], "accepted_boxes"),
+        _op("Sub", ["prior_one", "accepted_boxes"], "all_boxes"),
         _op("GatherElements", ["all_boxes", gather.input[1]], sigmoid.output[0], axis=1),
     ]
     index = next(i for i, n in enumerate(graph.node) if n.name == sigmoid.name)
