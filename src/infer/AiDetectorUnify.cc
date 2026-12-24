@@ -41,6 +41,15 @@ util::ErrorEnum AiDetectorUnify::Init() {
     return Init(std::nullopt);
 }
 
+util::ErrorEnum AiDetectorUnify::InitForVideo(std::optional<InferenceInputSize> input_size) {
+    auto result = Init(input_size);
+#ifdef COSMO_NN_USE_RKNN_BACKEND
+    if (result == util::ErrorEnum::Success)
+        video_slot_ = platform::RknnDetectorSlot::Acquire(platform::GetRockchipPerformance());
+#endif
+    return result;
+}
+
 util::ErrorEnum AiDetectorUnify::Init(std::optional<InferenceInputSize> input_size) {
     if (detector_) {
         LOG_WARN("{}", "Init SDK Detector Failed. Already Init");
@@ -124,6 +133,10 @@ util::ErrorEnum AiDetectorUnify::Detect(const std::vector<VideoFramePtr>& images
         LOG_WARN("{}", "SDK Detector Not Init");
         return util::ErrorEnum::NotInit;
     }
+
+#ifdef COSMO_NN_USE_RKNN_BACKEND
+    const platform::ScopedRknnDetectorCore frame_core(video_slot_.get());
+#endif
 
     std::for_each(conf_thres.begin(), conf_thres.end(),
                   [this](const auto& conf) { detector_->SetThreshold(conf.label, conf.confidence); });

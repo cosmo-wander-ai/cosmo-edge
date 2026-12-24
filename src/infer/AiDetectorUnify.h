@@ -11,6 +11,9 @@
 #include "infer/SecondaryClassifier.h"
 #include "media/VideoFrame.h"
 #include "nn/utils/default_component.h"
+#ifdef COSMO_NN_USE_RKNN_BACKEND
+#include "platform/RknnDetectorCores.h"
+#endif
 
 namespace cosmo {
 class AiDetectorUnify {
@@ -21,6 +24,7 @@ public:
 
     util::ErrorEnum Init();
     util::ErrorEnum Init(std::optional<InferenceInputSize> input_size);
+    util::ErrorEnum InitForVideo(std::optional<InferenceInputSize> input_size);
 
     util::ErrorEnum Detect(const std::vector<VideoFramePtr>& images, std::vector<AiConfidence> conf_thres,
                            std::vector<std::vector<AiDetectRstEl>>& results);
@@ -49,6 +53,9 @@ private:
     std::unique_ptr<cosmo::nn::DefaultComponent> detector_;
     std::optional<SecondaryClassifierConfig> secondary_cfg_;
     std::unique_ptr<AiClassifierUnify> secondary_classifier_;
+#ifdef COSMO_NN_USE_RKNN_BACKEND
+    std::unique_ptr<platform::RknnDetectorSlot> video_slot_;
+#endif
 };
 
 using AiDetectorUnifyPtr = std::shared_ptr<AiDetectorUnify>;

@@ -13,12 +13,14 @@ namespace cosmo::nn {
 // inference on the admitted DMA-BUF path.
 TypeDeviceRegister<NaiveDevice> g_rknn_device_register(DEVICE_RKNN);
 
-int ConfigureRknnCores(rknn_context context, uint64_t context_sequence) {
+int ConfigureRknnCores(rknn_context context, uint64_t context_sequence, rknn_core_mask* applied_mask) {
     const auto* profile = platform::GetRockchipPerformance();
     const auto mode     = profile ? profile->core_mode : RknnCoreMode::Auto;
     const auto mask     = ResolveRknnCoreMask(mode, context_sequence);
     const bool apply    = ShouldConfigureRknnCoreMask(mode);
     const int result    = apply ? rknn_set_core_mask(context, mask) : RKNN_SUCC;
+    if (applied_mask && result == RKNN_SUCC)
+        *applied_mask = mask;
     LOG_INFO("RKNN core_mode={} core_mask={} core_mask_applied={} context_sequence={}",
              RknnCoreModeName(mode), static_cast<int>(mask), apply && result == RKNN_SUCC, context_sequence);
     return result;
@@ -30,6 +32,8 @@ rknn_core_mask ResolveRknnCoreMask(RknnCoreMode mode, uint64_t context_sequence)
             return RKNN_NPU_CORE_0;
         case RknnCoreMode::Core1:
             return RKNN_NPU_CORE_1;
+        case RknnCoreMode::Core2:
+            return RKNN_NPU_CORE_2;
         case RknnCoreMode::Core01:
             return RKNN_NPU_CORE_0_1;
         case RknnCoreMode::Core012:
@@ -55,6 +59,8 @@ const char* RknnCoreModeName(RknnCoreMode mode) {
             return "core0";
         case RknnCoreMode::Core1:
             return "core1";
+        case RknnCoreMode::Core2:
+            return "core2";
         case RknnCoreMode::Core01:
             return "core0_1";
         case RknnCoreMode::Core012:

@@ -24,6 +24,7 @@
 #include "nn/device/rknn/rknn_yolov8_adapter.h"
 #include "nn/node/node_type_utils.h"
 #include "nn/utils/rknn_bound_input_padding.h"
+#include "platform/RknnDetectorCores.h"
 #include "util/Log.h"
 
 namespace cosmo::nn {
@@ -826,7 +827,7 @@ Status RknnNetNode::InitializeLoadedContext(uint64_t context_sequence) {
             return registered;
         }
     }
-    int result = ConfigureRknnCores(context_, context_sequence);
+    int result = ConfigureRknnCores(context_, context_sequence, &core_mask_);
     if (result != RKNN_SUCC) {
         DestroyContext();
         return RknnError("rknn_set_core_mask", result);
@@ -1253,6 +1254,18 @@ Status RknnNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
     GetInferencePipelineMetrics().RecordRknnMutexWait(ElapsedNanoseconds(mutex_wait_started), scope);
     if (context_ == 0)
         return Status(COSMO_NN_ERR_GRAPH_NOT_INIT, "RKNN context is not initialized");
+    const auto mode = platform::ScopedRknnDetectorCore::Current();
+    if (mode != RknnCoreMode::Auto) {
+        const auto mask = ResolveRknnCoreMask(mode, 0);
+        if (mask != core_mask_) {
+            const int rc = rknn_set_core_mask(context_, mask);
+            if (rc != RKNN_SUCC)
+                return RknnError("rknn_set_core_mask", rc);
+            LOG_INFO("RKNN video core_mask changed {} -> {}", static_cast<int>(core_mask_),
+                     static_cast<int>(mask));
+            core_mask_ = mask;
+        }
+    }
     if (bottom_blobs.size() != input_attrs_.size() ||
         std::any_of(bottom_blobs.begin(), bottom_blobs.end(), [](const auto& blob) { return !blob; }))
         return Status(COSMO_NN_ERR_INVALID_INPUT, "RKNN input blobs do not match the model");

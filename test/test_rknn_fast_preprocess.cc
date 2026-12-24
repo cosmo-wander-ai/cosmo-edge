@@ -318,6 +318,7 @@ TEST_CASE("RKNN core scheduling maps explicit and split modes deterministically"
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Auto, 7) == RKNN_NPU_CORE_AUTO);
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Core0, 7) == RKNN_NPU_CORE_0);
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Core1, 7) == RKNN_NPU_CORE_1);
+    CHECK(ResolveRknnCoreMask(RknnCoreMode::Core2, 7) == RKNN_NPU_CORE_2);
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Core01, 7) == RKNN_NPU_CORE_0_1);
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Core012, 7) == RKNN_NPU_CORE_0_1_2);
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Split, 0) == RKNN_NPU_CORE_0);
@@ -326,10 +327,12 @@ TEST_CASE("RKNN core scheduling maps explicit and split modes deterministically"
     CHECK_FALSE(ShouldConfigureRknnCoreMask(RknnCoreMode::Auto));
     CHECK(ShouldConfigureRknnCoreMask(RknnCoreMode::Core0));
     CHECK(ShouldConfigureRknnCoreMask(RknnCoreMode::Core1));
+    CHECK(ShouldConfigureRknnCoreMask(RknnCoreMode::Core2));
     CHECK(ShouldConfigureRknnCoreMask(RknnCoreMode::Core01));
     CHECK(ShouldConfigureRknnCoreMask(RknnCoreMode::Core012));
     CHECK(ShouldConfigureRknnCoreMask(RknnCoreMode::Split));
     CHECK(std::string(RknnCoreModeName(RknnCoreMode::Core01)) == "core0_1");
+    CHECK(std::string(RknnCoreModeName(RknnCoreMode::Core2)) == "core2");
 }
 
 TEST_CASE("RKNN MPP DMA-BUF switch defaults on and supports explicit rollback", "[nn][rknn][mpp-dmabuf]") {

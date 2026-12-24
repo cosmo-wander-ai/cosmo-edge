@@ -6,7 +6,7 @@
 
 namespace cosmo::platform {
 
-enum class RknnCoreMode : uint8_t { Auto, Core0, Core1, Core01, Core012, Split };
+enum class RknnCoreMode : uint8_t { Auto, Core0, Core1, Core01, Core012, Split, Core2 };
 
 struct RockchipPerformance {
     std::string_view chip;
