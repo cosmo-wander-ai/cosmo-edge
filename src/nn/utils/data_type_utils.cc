@@ -15,22 +15,4 @@ int DataTypeUtils::GetBytesSize(DataType type) {
     }
 }
 
-std::string DataTypeUtils::GetDataTypeString(DataType type) {
-    if (type == DATA_TYPE_FLOAT) {
-        return "float";
-    } else if (type == DATA_TYPE_INT32) {
-        return "int32";
-    } else if (type == DATA_TYPE_HALF) {
-        return "half";
-    } else if (type == DATA_TYPE_BFP16) {
-        return "bfp16";
-    } else if (type == DATA_TYPE_INT8) {
-        return "int8";
-    } else if (type == DATA_TYPE_UINT8) {
-        return "uint8";
-    } else {
-        return "";
-    }
-}
-
 }  // namespace cosmo::nn

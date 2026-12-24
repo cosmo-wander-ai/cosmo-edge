@@ -1,7 +1,5 @@
 #pragma once
 
-#include <string>
-
 #include "nn/core/common.h"
 #include "nn/core/macros.h"
 
@@ -10,8 +8,6 @@ namespace cosmo::nn {
 class PUBLIC DataTypeUtils {
 public:
     static int GetBytesSize(DataType);
-
-    static std::string GetDataTypeString(DataType);
 };
 
 /**
