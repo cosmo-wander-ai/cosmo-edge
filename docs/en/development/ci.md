@@ -49,8 +49,9 @@ npm run docs:verify
 `docs:verify` runs:
 
 1. `gitee:readme:check`: checks that the Gitee README matches its sources.
-2. `docs:build`: builds the complete VitePress site, checks internal links, and generates benchmark reports.
-3. `benchmarks:v1.1:validate -- --output-root docs/.vitepress/dist/benchmarks/scenario-bench/v1.1`:
+2. `check-model-porting.mjs` checks chip names and artifact formats in both model porting guides. This check only affects documentation verification.
+3. `docs:build`: builds the complete VitePress site, checks internal links, and generates benchmark reports.
+4. `benchmarks:v1.1:validate -- --output-root docs/.vitepress/dist/benchmarks/scenario-bench/v1.1`:
    directly validates benchmark sources and the reports from this build, including evidence,
    checksums, public-data boundaries, and links within the benchmark pack.
 

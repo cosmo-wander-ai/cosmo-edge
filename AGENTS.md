@@ -45,79 +45,52 @@ the ignored private resource/run directory. Missing resources affect only their
 dependent cases. Never substitute a precision-sample summary for the full case
 ledger or label unexecuted cases as passed.
 
-## Mandatory agent-assistance trigger
+## When to use the model workflow
 
-For a task that combines customer/task model material with model conversion,
-remote execution, model transfer, or test-device work, activate this repository's
-workflow before the first external or environment-changing command:
+For ordinary local development, reviews, questions, and documentation, use the
+relevant native checks below. No conversion contract, assessment, or doctor
+report is required for that work.
 
-1. Restate the business outcome and intended deliverables, then run
-   `python3 tools/agent_workflow.py start` with the objective and named
-   materials. This creates the private task contract and route assessment; the
-   customer does not write JSON or select an implementation recipe.
-2. Resolve `needsInput`. A user message that supplies a development host and
-   credentials and asks the agent to connect/check/develop is already explicit
-   task-scoped `remote-execution` authority; when model material is named for
-   that host it also grants `model-transfer`. Pass
-   `--user-requested-remote-access` to `start` and do not ask the same question
-   again. If intent is unclear, ask one natural-language question, then use
-   `python3 tools/agent_workflow.py authorize --confirmed-by-user` and reassess.
-3. A `READY` assessment is required before task `doctor`; that admitted doctor
-   report is required before conversion; both are rechecked by verification.
-   Changing the contract or assessment invalidates downstream admission.
+When customer or task-specific model material is combined with conversion,
+remote execution, model transfer, or test-device work, start this workflow
+before any external or environment-changing command. Run the Python CLIs from
+the repository root. On Windows, use `python` or `py -3` with the same arguments.
 
-After the private record and explicit remote grant exist, use
-`python3 tools/remote_access.py` to open interactive SSH; OpenSSH receives the password through
-its terminal prompt and the repository stores only a sanitized event. Invoke it
-in an interactive terminal/PTY and answer the prompt without repeating the
-password in commentary or a command. Raw `ssh`,
-`scp`, installation, `sudo`, conversion, or deployment before the record/grant is
-outside the assisted workflow. This trigger does not alter ordinary local
-repository development that needs none of these task-specific capabilities.
-
-Run the Python CLI examples from the repository root. On Windows, use
-`python` or `py -3` in place of `python3`; the arguments are identical.
-
-## Working order
-
-1. Start from the user's business outcome, available materials, target context,
-   and acceptance. Restate the intended deliverables in ordinary language.
-   Do not ask the user to choose a chip flag, precision, compiler version,
-   container, script, or repository example when those facts can be inspected
-   or recommended from the material, target device, repository, and current
-   official documentation.
-2. Use `python3 tools/agent_workflow.py start --objective ...` to create the private
-   task
-   contract under `output/agent-runs/<run-id>/` and perform the first assessment.
-   The contract is an agent-owned execution record, not a customer form. Use
-   `python3 tools/agent_workflow.py assess --contract ...` again after task or
-   authority changes. Translate
-   `needsInput` into one concise user question; do not expose internal JSON for
-   confirmation.
-3. Run `python3 tools/agent_workflow.py doctor --baseline` for a local read-only inventory.
-   If the user supplied a remote development machine and explicitly requested
-   connection, open it through `python3 tools/remote_access.py` even when other
-   business input is still unresolved, inspect it read-only, and run task admission on the machine
-   that will actually execute the work.
-4. Select relevant tutorials, examples, templates, tests, and code facts. When
-   reusing an example or template, record why it applies and how the task
-   differs. A direct code or documentation task may record these sources in its
-   evidence instead of creating a separate selection file.
-5. Treat an upstream-supported route as eligible to try, not as proof that the
-   current machine is ready. Admit by required capabilities and callable tools;
-   after admission, freeze the actual Python/package/image/tool identities and
-   commands used by this run. Do not require one globally fixed recipe.
-6. Execute only inside the granted scope. Infer no authority from credentials
-   alone, but treat credentials plus an explicit connect/check/develop request
-   as confirmation and record it without another round trip. Otherwise use
-   `python3 tools/agent_workflow.py authorize`, then reassess. Use four coarse gates
-   when applicable:
-   `environment-change`, `remote-execution`, `model-transfer`, and
-   `device-deployment`. Keep the exact target, read/write scope, impact, and
-   recovery plan in the task context without turning every implementation
-   detail into a blocking standard.
-7. Validate the deliverables requested by this task. Repository examples are
-   reusable evidence, not universal target shapes, hashes, chips, or outputs.
+1. Restate the business outcome and deliverables. Run
+   `python3 tools/agent_workflow.py start --objective ... --material ...` with
+   the named materials to create the private contract and first assessment
+   under `output/agent-runs/<run-id>/`. The agent owns this record. Infer
+   technical choices from the material, target, code and official documentation.
+   Ask one concise question only for unresolved `needsInput` items.
+2. Record only granted actions. A development host and credentials plus an
+   explicit connect/check/develop request grant task-scoped `remote-execution`
+   and, for material named for that host, `model-transfer`. Pass
+   `--remote-linux --user-requested-remote-access` to `start` without asking again.
+   Credentials alone grant nothing. For additional grants, use
+   `python3 tools/agent_workflow.py authorize --confirmed-by-user` only after
+   confirmation. Keep the target, scope, impact and recovery plan for each
+   applicable grant, including `environment-change` and `device-deployment`.
+3. With the task record and remote grant, use `python3 tools/remote_access.py`
+   in an interactive PTY for the requested read-only inspection, even when
+   other business inputs are pending. Enter passwords only at the OpenSSH
+   prompt. Never use raw `ssh`, `scp`, installation, `sudo`, conversion or
+   deployment before the applicable record and grants exist.
+4. For conversion, resolve one source model and target chip. Reuse this
+   selection through doctor, conversion and verification. Once assessment is
+   `READY`, run task `doctor` on the actual execution host. The first assessment
+   already inventories the local host, so `doctor --baseline` is optional.
+   Require a `READY` environment report and freeze the actual Python, package,
+   image, callable tool identities and commands for the selected route.
+5. Rerun `python3 tools/agent_workflow.py assess --contract ...` and doctor
+   after contract, authority or source changes. Rerun doctor after changes
+   to the assessment, selected toolchain, conversion scripts, configuration
+   or calibration inputs. Unrelated checkout edits do not invalidate an
+   ordinary input-scoped report.
+6. Direct conversion needs no selection file. When reusing tutorials, examples
+   or templates, list `selectedAssets` and explain applicability and differences
+   in `differences` in the private `asset-selection.json` before conversion.
+   Validate the requested deliverables against the task's own inputs and
+   acceptance criteria. Examples do not dictate shapes, hashes, chips or outputs.
 
 ## Minimum checks by change type
 
@@ -127,7 +100,7 @@ Run the Python CLI examples from the repository root. On Windows, use
 | Documentation | `npm run docs:verify` |
 | Frontend | `cd src/web && npm ci && npm run build` |
 | Sophon model conversion selected by assessment | `python3 tools/agent_workflow.py start --objective ... --material ...`, resolve and reassess any `needsInput`, then on admitted Linux run `python3 tools/agent_workflow.py doctor --task model-conversion --contract ...`, `python3 tools/conversion_workflow_dispatch.py convert --contract ...`, and `python3 tools/conversion_workflow_dispatch.py verify --contract ...` |
-| Other task | Use its task contract and the closest native test commands; list anything not verified |
+| Other task | Run the closest native checks and list anything unverified. Use a task contract only when the model workflow applies. |
 
 ## Engineering boundaries
 
@@ -152,6 +125,10 @@ Run the Python CLI examples from the repository root. On Windows, use
   Revocation changes lifecycle eligibility without deleting historical
   recordings or seals. An empty index is not a success claim and does not make
   unrelated development unsupported.
+  Ordinary verification writes evidence without issuing a seal. For official
+  Sophon evidence, freeze the full checkout and request seal issuance with
+  `verify --record-example` or `acceptance.promoteExample: true`.
+  `verify --example` checks an existing example without reissuing its seal.
 - `.pt` and `.pth` training artifacts are accepted as task materials, but this
   release does not claim an automatic training-framework-to-ONNX executor.
   Assess that export as a separate stage or request a suitable ONNX; do not

@@ -50,16 +50,14 @@ def conversion_parameters(contract: dict[str, Any], run_dir: Path) -> dict[str, 
     if contract["task"] != "model-conversion":
         raise core.WorkflowError("model conversion only supports task=model-conversion")
     params = core.route_parameters(contract, run_dir)
-    source_model = core.resolve_run_input(
-        run_dir, _require_string(params.get("sourceModel"), "parameters.sourceModel")
-    )
+    source_model = core.resolve_run_input(run_dir, params["sourceModel"])
     if source_model.suffix.lower() != ".onnx":
         raise core.WorkflowError("the first conversion profile requires an ONNX source model")
     model_name = _require_string(params.get("modelName"), "parameters.modelName")
     if not MODEL_NAME_PATTERN.fullmatch(model_name):
         raise core.WorkflowError("parameters.modelName contains unsupported characters")
     target_backend = _require_string(params.get("targetBackend"), "parameters.targetBackend")
-    target_chip = _require_string(params.get("targetChip"), "parameters.targetChip").lower()
+    target_chip = params["targetChip"]
     toolchain_chip = str(params.get("toolchainChip", target_chip)).strip().lower()
     quantization = _require_string(params.get("quantization"), "parameters.quantization").upper()
     input_layout = _require_string(params.get("inputLayout"), "parameters.inputLayout").upper()
@@ -176,7 +174,7 @@ def _read_environment_report(
     # Older admissions cannot prove which subset of the repository was used.
     if (
         require_frozen_repository
-        or contract["acceptance"].get("promoteExample")
+        or contract["acceptance"].get("promoteExample") is True
         or "conversionInputHashes" not in report
     ):
         current_repository = core._git_snapshot()

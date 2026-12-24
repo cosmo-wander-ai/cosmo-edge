@@ -73,9 +73,10 @@ minimum question when business/material input changes the deliverable, no execut
 exists, or the next step needs new environment-change, remote-execution, model-transfer, or device-deployment
 authority.
 
-You do not need to run repository scripts first. For model conversion, remote development environments,
-model transfer, or test-device operations, the repository-root `AGENTS.md` tells the agent to activate this
-entry. Normal local code, frontend, and documentation commands remain unchanged.
+Local development, code review, questions, frontend work, and documentation use the repository's native
+commands without a conversion task. The workflow below applies when a task combines customer or task-specific
+model material with conversion, remote execution, model transfer, or test-device operations, as described
+in the repository-root `AGENTS.md`.
 
 ## Optional Full Work Request
 
@@ -96,8 +97,7 @@ Do not treat development-machine authority as device or production authority, an
 production credentials.
 ```
 
-The agent turns this request into a private, run-local task record. Before execution, it restates the task
-and deliverables in one or two sentences; you confirm that language, not JSON. It then runs the unified
+For these model tasks, the agent briefly restates the objective and deliverables. It then runs the unified
 `python3 tools/agent_workflow.py start` entry, safely copies the materials you named, creates the
 record, and performs the first read-only route assessment. Only unresolved `needsInput` entries are
 translated into an ordinary-language question.
@@ -134,11 +134,16 @@ machine is ready. After selecting a route, `doctor` checks only the architecture
 callable tools required by this task. This read-only phase does not install software, pull images, start
 services, change groups, or elevate privileges.
 
-Model-conversion stage evidence is chained. The current task's `route-assessment.json` must be `READY`
-before `doctor` can create environment admission; conversion and final verification then check the task,
-assessment, and environment-report hashes. Changing the task or adding authority invalidates downstream
-reports and requires the earlier stages to run again. Advanced manual commands remain useful for
-troubleshooting, but they cannot impersonate this agent evidence chain.
+Assessment records the unambiguous source model and target chip in `resolvedParameters` in
+`route-assessment.json`. Resolve ambiguous models or chips before proceeding. Once the route is `READY`,
+`doctor`, conversion, and verification use that selection. Route readiness allows environment checks.
+The agent still needs the actual input shapes, preprocessing, precision, and other model settings before conversion.
+
+Rerun `assess` and `doctor` after changing the task, authority, or source model. Rerun `doctor` when
+the selected backend's scripts, platform configuration, calibration inputs, or toolchain change.
+Ordinary conversions can reuse admission across unrelated documentation or other backend edits.
+Older reports without input digests still require the original checkout state.
+`npm run docs:verify` checks tutorial terminology separately from chip compatibility.
 
 Remote connection is an environment-discovery action and does not wait for every business input to become
 `READY`. Once the task record is current, the user explicitly requested connection, and assessment has not
@@ -265,8 +270,9 @@ and return an importable artifact and verification conclusion,” the agent shou
 2. Run `python3 tools/agent_workflow.py start` to copy named materials into the Git-ignored private run, create the task
    record, compare credible local-Linux and remote-Linux routes, and identify any coarse-grained authority
    gap. A Windows host is not mislabeled as product unsupported.
-3. Select the closest tutorial, template, and example and record applicability and differences. Example
-   parameters do not silently become user requirements.
+3. Direct conversions need no `asset-selection.json`. When reusing tutorials, examples, or templates,
+   list them in `selectedAssets` and record applicability and differences in `differences` in this private
+   file. Verification uses the snapshot captured in the execution manifest.
 4. Consolidate unresolved business, environment, and authority questions. After user confirmation, record
    coarse authority and rerun `assess`; the user writes no Schema, authority JSON, or toolchain release.
 5. Run `python3 tools/agent_workflow.py doctor` in the Linux environment that will execute the conversion. It discovers
@@ -278,10 +284,13 @@ and return an importable artifact and verification conclusion,” the agent shou
    Docker participates only when the task selects a complete-toolchain image. Generated files do not
    overwrite existing model resources.
 7. Run `python3 tools/conversion_workflow_dispatch.py verify` to recheck source and artifact hashes and produce machine-readable
-   `evidence.json` plus readable `evidence.md`. A complete evidence chain also produces `seal.json` and a
-   short code. The summary always distinguishes conversion and tensor coverage from device runtime and
-   business-accuracy acceptance. Reruns preserve earlier failures; only a new measured pass or an explicit
-   user waiver explains the later state.
+   `evidence.json` plus readable `evidence.md`. Ordinary verification ends here without issuing a seal.
+   Reruns preserve earlier failures. Only a new measured pass or an explicit user waiver explains the later state.
+
+Official Sophon examples require a frozen checkout. Verification attempts to issue `seal.json` only for
+`verify --record-example <path>` or when the contract sets `acceptance.promoteExample` to `true`.
+A seal alone does not promote an example. `verify --example <path>` only checks an existing example
+and its seal without reissuing it. These commands still require `--contract`.
 
 Candidate parameters come from this task, not a YOLOv8n example's fixed shape, class count, or hash. An
 explicit request for another chip must not be rewritten as BM1688. Without independent evidence mapping

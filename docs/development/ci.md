@@ -49,8 +49,9 @@ npm run docs:verify
 `docs:verify` 依次执行：
 
 1. `gitee:readme:check`：检查 Gitee README 与源文件是否同步。
-2. `docs:build`：构建完整 VitePress 文档站、检查站内链接，并生成基准报告页面。
-3. `benchmarks:v1.1:validate -- --output-root docs/.vitepress/dist/benchmarks/scenario-bench/v1.1`：直接验证基准源码和本次构建报告的证据、校验和、公开数据边界及包内链接。
+2. `check-model-porting.mjs` 核对中英文模型适配教程是否覆盖芯片名称和产物格式。该检查只影响文档验证。
+3. `docs:build`：构建完整 VitePress 文档站、检查站内链接，并生成基准报告页面。
+4. `benchmarks:v1.1:validate -- --output-root docs/.vitepress/dist/benchmarks/scenario-bench/v1.1`：直接验证基准源码和本次构建报告的证据、校验和、公开数据边界及包内链接。
 
 本地预览：
 
