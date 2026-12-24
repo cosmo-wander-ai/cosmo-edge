@@ -1,10 +1,12 @@
 import inspect
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,7 +24,7 @@ def make_remote_run(root: Path, *, authorized: bool = True) -> tuple[Path, Path,
         "task": "model-conversion",
         "userObjective": "Inspect the supplied isolated development environment.",
         "expectedDeliverables": ["environment findings"],
-        "allowedChanges": [f"output/agent-runs/{run_id}/"],
+        "allowedChanges": [str(root / run_id) + "/"],
         "requiredCapabilities": [],
         "acceptance": {},
         "authority": {
@@ -38,7 +40,7 @@ def make_remote_run(root: Path, *, authorized: bool = True) -> tuple[Path, Path,
             },
         },
     }
-    run_dir = root / "output" / "agent-runs" / run_id
+    run_dir = root / run_id
     run_dir.mkdir(parents=True)
     contract_path = run_dir / "task-contract.json"
     core.atomic_write_json(contract_path, contract)
@@ -65,7 +67,9 @@ def make_remote_run(root: Path, *, authorized: bool = True) -> tuple[Path, Path,
 
 class RemoteAccessTest(unittest.TestCase):
     def test_explicit_remote_grant_allows_interactive_connection_before_full_route_ready(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
+            os.environ, COSMO_AGENT_RUNS_ROOT=directory
+        ):
             root = Path(directory)
             run_dir, contract_path, _ = make_remote_run(root)
             commands = []
@@ -102,7 +106,9 @@ class RemoteAccessTest(unittest.TestCase):
             self.assertNotIn("example-user", serialized)
 
     def test_remote_connection_still_requires_explicit_user_intent(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
+            os.environ, COSMO_AGENT_RUNS_ROOT=directory
+        ):
             root = Path(directory)
             _, contract_path, _ = make_remote_run(root, authorized=False)
             with self.assertRaisesRegex(core.WorkflowError, "not authorized"):

@@ -519,6 +519,42 @@ class AgentWorkflowTest(unittest.TestCase):
             self.assertIn("remote-execution", authority_questions[0]["question"])
             self.assertIn("model-transfer", authority_questions[0]["question"])
 
+    def test_declared_remote_requirements_apply_on_linux_too(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            agent_workflow, "host_inventory", return_value=self._model_inventory()
+        ):
+            root = Path(directory)
+            model = root / "model.onnx"
+            model.write_bytes(b"fixture")
+            run, path, contract, report = agent_workflow.create_task_run(
+                task="model-conversion", objective="Convert for RK3576", materials=[model],
+                remote_linux=True, project_root=root,
+            )
+            self.assertEqual(report["routeVerdict"], "NEEDS_INPUT")
+            self.assertEqual([item["id"] for item in report["needsInput"]], ["route-authority"])
+            for grant in ("remote-execution", "model-transfer"):
+                self.assertIn(grant, report["needsInput"][0]["question"])
+            with self.assertRaisesRegex(agent_workflow.WorkflowError, "not READY"):
+                agent_workflow.read_route_assessment(path, run, contract)
+
+    def test_explicit_route_fields_use_the_same_normalization_as_assessment(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            agent_workflow, "host_inventory", return_value=self._model_inventory()
+        ):
+            run = Path(directory)
+            (run / "model.onnx").write_bytes(b"fixture")
+            contract = self._model_contract("explicit")
+            contract["parameters"].update(sourceModel=" model.onnx ", targetChip=" BM1688 ")
+            path = run / "task-contract.json"
+            agent_workflow.atomic_write_json(path, contract)
+            report = agent_workflow.assess_task_report(path, run, contract)
+            self.assertEqual(report["routeVerdict"], "READY")
+            params = agent_workflow.route_parameters(contract, run, report)
+            self.assertEqual(params["targetChip"], "bm1688")
+            self.assertEqual(params["sourceModel"], "model.onnx")
+            hashes = agent_workflow.conversion_input_hashes(params, run, run)
+            self.assertEqual(hashes["sourceModel"], report["materialObservations"][0]["sha256"])
+
     def test_assessment_does_not_choose_between_multiple_model_materials(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

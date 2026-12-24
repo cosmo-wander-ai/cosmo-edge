@@ -1386,7 +1386,7 @@ def verify_conversion(
     else:
         development_verdict = "UNVERIFIED"
 
-    promotion_requested = bool(contract["acceptance"].get("promoteExample", False) or example_path)
+    promotion_requested = bool(record_example or example_path) or contract["acceptance"].get("promoteExample") is True
     promotion_verdict = "NOT_REQUESTED"
     selected_example = None
     selected_example_lifecycle = None
@@ -1448,36 +1448,43 @@ def verify_conversion(
         ],
         "commands": commands,
     }
+    if promotion_verdict == "READY":
+        evidence["selectedExampleSeal"] = selected_example["seal"]
+    _write_evidence(run_dir, evidence)
+    return evidence
+
+
+def _write_evidence(run_dir: Path, evidence: dict[str, Any]) -> None:
     core.atomic_write_json(run_dir / "evidence.json", evidence)
     lines = [
         "# Model conversion evidence",
         "",
-        f"- Task result: **{development_verdict}**",
-        f"- Official-example promotion: **{promotion_verdict}**",
+        f"- Task result: **{evidence['developmentVerdict']}**",
+        f"- Official-example promotion: **{evidence['promotionVerdict']}**",
         "- Device result: **NOT_RUN**",
         "",
         "## Layered verification",
         "",
     ]
-    if selected_example_lifecycle:
+    if evidence["selectedExampleLifecycle"]:
         lines.insert(
             5,
-            f"- Selected-example lifecycle: **{selected_example_lifecycle.upper()}**",
+            f"- Selected-example lifecycle: **{evidence['selectedExampleLifecycle'].upper()}**",
         )
-    lines.extend(f"- {stage['id']} {stage['status']}: {stage['detail']}" for stage in stages)
+    lines.extend(f"- {stage['id']} {stage['status']}: {stage['detail']}" for stage in evidence["stages"])
     lines.extend(
         [
             "",
             "## Attempt and data-flow record",
             "",
-            f"- Current attempt: {manifest.get('attempt', 1)}",
+            f"- Current attempt: {evidence['attempts'][-1]['attempt']}",
             f"- Data flow: {evidence['dataFlow'].get('mode', 'UNVERIFIED')} / {evidence['dataFlow'].get('status', 'UNVERIFIED')}",
             "",
             "## Deliverables",
             "",
             *[
                 f"- `{item['path']}` — SHA-256 `{item['sha256']}` ({item['sizeBytes']} bytes)"
-                for item in deliverables
+                for item in evidence["deliverables"]
             ],
             "",
             "Local conversion evidence does not imply device import, runtime, or production acceptance.",
@@ -1485,7 +1492,6 @@ def verify_conversion(
         ]
     )
     _write_private_text(run_dir / "evidence.md", "\n".join(lines))
-    return evidence
 
 
 def convert_main(arguments: list[str]) -> int:
@@ -1542,10 +1548,25 @@ def verify_main(arguments: list[str]) -> int:
         example_path=options.example,
         record_example=bool(options.record_example),
     )
+    if evidence["promotionVerdict"] != "NOT_REQUESTED":
+        _report_example_verification(options, run_dir, contract, evidence)
+    print(f"Development verdict: {evidence['developmentVerdict']}")
+    print(f"Device validation: {evidence['deviceVerdict']}")
+    print("Evidence: evidence.md")
+    return 0 if evidence["developmentVerdict"] == "COMPLETE" else 1
+
+
+def _report_example_verification(
+    options: argparse.Namespace, run_dir: Path, contract: dict[str, Any], evidence: dict[str, Any]
+) -> None:
     manifest = core.load_json(run_dir / "execution-manifest.json")
-    seal, seal_reason = issue_verification_seal(run_dir, evidence)
+    # Selecting an existing example only checks its recorded seal.
+    seal = None
+    seal_reason = ""
+    if not options.example:
+        seal, seal_reason = issue_verification_seal(run_dir, evidence)
     record = None
-    if options.record_example:
+    if options.record_example and evidence["developmentVerdict"] == "COMPLETE":
         parameters = conversion_parameters(contract, run_dir)
         record = record_example(
             options.record_example,
@@ -1555,7 +1576,6 @@ def verify_main(arguments: list[str]) -> int:
             device_evidence=options.device_evidence,
             emit_summary=False,
         )
-        previous_promotion = evidence["promotionVerdict"]
         evidence["selectedExample"] = record["exampleId"]
         evidence["selectedExampleLifecycle"] = record["lifecycle"]["status"]
         evidence["promotionVerdict"] = (
@@ -1564,53 +1584,27 @@ def verify_main(arguments: list[str]) -> int:
             and _example_is_active(record)
             else "NOT_READY"
         )
-        core.atomic_write_json(run_dir / "evidence.json", evidence)
-        evidence_markdown = run_dir / "evidence.md"
-        rendered = evidence_markdown.read_text(encoding="utf-8").replace(
-            f"- Official-example promotion: **{previous_promotion}**",
-            f"- Official-example promotion: **{evidence['promotionVerdict']}**",
-            1,
-        )
-        rendered = rendered.replace(
-            "- Device result: **NOT_RUN**",
-            (
-                "- Selected-example lifecycle: "
-                f"**{record['lifecycle']['status'].upper()}**\n"
-                "- Device result: **NOT_RUN**"
-            ),
-            1,
-        )
-        _write_private_text(evidence_markdown, rendered)
+        if evidence["promotionVerdict"] == "READY":
+            evidence["selectedExampleSeal"] = record["seal"]
+        _write_evidence(run_dir, evidence)
 
-    summary_status = (
-        record["status"]
-        if record
-        else (
-            EXAMPLE_STATUS_CONVERSION_VERIFIED
-            if evidence["developmentVerdict"] == "COMPLETE"
-            else EXAMPLE_STATUS_CANDIDATE
-        )
-    )
     _print_scope_summary(
-        status=summary_status,
+        status=(
+            EXAMPLE_STATUS_CONVERSION_VERIFIED
+            if evidence["promotionVerdict"] == "READY"
+            else EXAMPLE_STATUS_CANDIDATE
+        ),
         validated_stages=_validated_conversion_stages(manifest),
         known_limits=list(CONVERSION_KNOWN_LIMITS),
         device_validation=(record or {}).get("deviceValidation", DEVICE_VALIDATION_NONE),
-        seal_code=seal.get("sealCode") if seal else None,
-        lifecycle_status=(
-            record["lifecycle"]["status"]
-            if record
-            else evidence.get("selectedExampleLifecycle") or "not-applicable"
-        ),
+        seal_code=seal["sealCode"] if seal else evidence.get("selectedExampleSeal"),
+        lifecycle_status=evidence.get("selectedExampleLifecycle") or "not-applicable",
     )
     if seal:
         print("Seal file: seal.json")
-    else:
+    elif seal_reason:
         print(f"Seal issuance: NOT_ISSUED ({seal_reason})")
-    print(f"Development verdict: {evidence['developmentVerdict']}")
     print(f"Promotion verdict: {evidence['promotionVerdict']}")
-    print("Evidence: evidence.md")
-    return 0 if evidence["developmentVerdict"] == "COMPLETE" else 1
 
 
 def main(arguments: list[str] | None = None) -> int:

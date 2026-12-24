@@ -22,6 +22,7 @@ import source_toolchain
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+MODEL_SUFFIXES = {".onnx", ".pt", ".pth", ".mlir", ".bmodel", ".nn"}
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 REQUIRED_CONTRACT_FIELDS = (
     "schemaVersion",
@@ -561,8 +562,7 @@ def _material_observations(contract: dict[str, Any], run_dir: Path) -> list[dict
             candidates.extend(
                 resolve_run_input(run_dir, str(path.resolve()))
                 for path in sorted(inputs.iterdir())
-                if path.is_file()
-                and path.suffix.lower() in {".onnx", ".pt", ".pth", ".mlir", ".bmodel", ".nn"}
+                if path.is_file() and path.suffix.lower() in MODEL_SUFFIXES
             )
     observations = []
     for path in candidates:
@@ -591,6 +591,19 @@ def _authority_grants(contract: dict[str, Any]) -> set[str]:
     if authority.get("environmentChanges") is True:
         grants.add("environment-change")
     return grants
+
+
+def _required_grants(params: dict[str, Any]) -> set[str]:
+    return {
+        grant
+        for grant, fields in {
+            "environment-change": ("requiresEnvironmentChange",),
+            "remote-execution": ("requiresRemoteExecution", "requiresNetwork"),
+            "model-transfer": ("requiresModelTransfer",),
+            "device-deployment": ("requiresDevice", "requiresDeployment"),
+        }.items()
+        if any(params.get(field) for field in fields)
+    }
 
 
 def _needs_input(
@@ -688,6 +701,7 @@ def assess_task_report(
             str(environment.get("os", "")).lower() == "linux"
             and str(environment.get("architecture", "x86_64")).lower() in {"x86_64", "amd64"}
         )
+        use_remote = not linux_local or (remote_linux and bool(parameters.get("requiresRemoteExecution")))
         if toolchain_family:
             route_suffix = "rknn-toolkit2" if toolchain_family == "rknn" else "tpu-mlir"
             toolchain_label = _conversion_toolchain_label(toolchain_family)
@@ -713,7 +727,7 @@ def assess_task_report(
                     ),
                 }
             )
-            if not linux_local:
+            if use_remote:
                 route_candidates.append(
                     {
                         "id": f"remote-linux-{route_suffix}",
@@ -724,11 +738,11 @@ def assess_task_report(
                     }
                 )
             recommended_route = (
-                f"local-linux-{route_suffix}" if linux_local else f"remote-linux-{route_suffix}"
+                f"remote-linux-{route_suffix}" if use_remote else f"local-linux-{route_suffix}"
             )
 
-        required_grants: set[str] = set()
-        if not linux_local and remote_linux:
+        required_grants = _required_grants(parameters)
+        if use_remote and remote_linux:
             required_grants.add("remote-execution")
             if available_models:
                 required_grants.add("model-transfer")
@@ -739,9 +753,9 @@ def assess_task_report(
                 _needs_input(
                     "route-authority",
                     f"推荐路径需要新增授权：{names}。请确认仅对本次隔离开发任务授予这些权限。",
-                    "远程执行和模型传输不会从开发工作区权限自动继承。",
+                    "这些权限不会从开发工作区权限自动继承。",
                     category="authority",
-                    required_before="remote-action",
+                    required_before="external-action",
                 )
             )
 
@@ -824,18 +838,20 @@ def read_route_assessment(
 def route_parameters(
     contract: dict[str, Any], run_dir: Path, assessment: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """Use the assessed inputs for contracts without explicit model or chip fields."""
-    params = contract.get("parameters", {})
-    fields = ("sourceModel", "targetChip")
-    missing = [key for key in fields if not isinstance(params.get(key), str) or not params[key].strip()]
-    if not missing:
-        return params
-    if assessment is None:
-        assessment = read_route_assessment(run_dir / "task-contract.json", run_dir, contract)
-    resolved = assessment.get("resolvedParameters", {})
-    if not isinstance(resolved, dict) or any(not resolved.get(key) for key in missing):
-        raise WorkflowError("route assessment lacks resolved conversion inputs; rerun assess")
-    return {**params, **{key: resolved[key] for key in missing}}
+    """Normalize explicit and assessed inputs identically without editing the contract."""
+    params = dict(contract.get("parameters", {}))
+    for key in ("sourceModel", "targetChip"):
+        value = params.get(key)
+        if not isinstance(value, str) or not value.strip():
+            if assessment is None:
+                assessment = read_route_assessment(run_dir / "task-contract.json", run_dir, contract)
+            resolved = assessment.get("resolvedParameters")
+            value = resolved.get(key) if isinstance(resolved, dict) else None
+            if not isinstance(value, str) or not value.strip():
+                raise WorkflowError(f"route assessment lacks resolved {key}; rerun assess")
+        params[key] = value.strip()
+    params["targetChip"] = params["targetChip"].lower()
+    return params
 
 
 def _check(
@@ -1595,17 +1611,13 @@ def task_environment_report(
     toolchain: dict[str, Any] | None = None
     input_hashes = {}
     if task == "model-conversion":
-        source_model = params.get("sourceModel")
-        target_chip = params.get("targetChip")
-        _require_nonempty_string(source_model, "parameters.sourceModel")
-        _require_nonempty_string(target_chip, "parameters.targetChip")
-        source_path = resolve_run_input(run_dir, source_model)
+        source_path = resolve_run_input(run_dir, params["sourceModel"])
         input_hashes = conversion_input_hashes(params, run_dir, project_root)
         observations = route_assessment.get("materialObservations", [])
         if observations and observations[0].get("sha256") != input_hashes["sourceModel"]:
             raise WorkflowError("source model changed after route assessment; rerun assess")
         checks.append(
-            compatibility_matrix_check(source_path, target_chip, params, project_root)
+            compatibility_matrix_check(source_path, params["targetChip"], params, project_root)
         )
 
         toolchain_spec, specification_error = _toolchain_spec(params)
@@ -1823,16 +1835,7 @@ def task_environment_report(
             ]
         )
 
-    required_grants = {
-        grant
-        for grant, fields in {
-            "environment-change": ("requiresEnvironmentChange",),
-            "remote-execution": ("requiresRemoteExecution", "requiresNetwork"),
-            "model-transfer": ("requiresModelTransfer",),
-            "device-deployment": ("requiresDevice", "requiresDeployment"),
-        }.items()
-        if any(bool(params.get(field)) for field in fields)
-    }
+    required_grants = _required_grants(params)
     missing_grants = sorted(required_grants - _authority_grants(contract))
     if missing_grants:
         checks.append(
@@ -2023,11 +2026,7 @@ def create_task_run(
 
     parameters: dict[str, Any] = {}
     if task == "model-conversion":
-        model_material_paths = [
-            path
-            for path in material_paths
-            if Path(path).suffix.lower() in {".onnx", ".pt", ".pth", ".mlir", ".bmodel", ".nn"}
-        ]
+        model_material_paths = [path for path in material_paths if Path(path).suffix.lower() in MODEL_SUFFIXES]
         if len(model_material_paths) == 1:
             parameters["sourceModel"] = model_material_paths[0]
     if target_chip:

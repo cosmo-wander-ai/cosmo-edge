@@ -21,7 +21,7 @@
     "benchmarks:v1.1:checksums": "node scripts/generate-v1.1-benchmark-pages.mjs --write-source-checksums",
     "benchmarks:v1.1:verify-vlm-private": "node scripts/verify-v1.1-vlm-private.mjs",
     "benchmarks:v1.1:validate": "node scripts/validate-public-v1.1-multistream-benchmark.mjs",
-    "docs:verify": "npm run gitee:readme:check && npm run docs:build && npm run benchmarks:v1.1:validate -- --output-root docs/.vitepress/dist/benchmarks/scenario-bench/v1.1",
+    "docs:verify": "npm run gitee:readme:check && node docs/.vitepress/check-model-porting.mjs && npm run docs:build && npm run benchmarks:v1.1:validate -- --output-root docs/.vitepress/dist/benchmarks/scenario-bench/v1.1",
     "config:check": "node scripts/check-build-contracts.mjs"
   },
   "devDependencies": {

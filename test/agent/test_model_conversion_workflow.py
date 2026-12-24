@@ -793,6 +793,52 @@ class ModelConversionWorkflowTest(unittest.TestCase):
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         return manifest
 
+    def test_verify_cli_issues_seals_only_for_requested_promotion(self):
+        for promote in (False, True):
+            with self.subTest(promote=promote), tempfile.TemporaryDirectory() as directory:
+                contract = make_contract()
+                contract["acceptance"]["promoteExample"] = promote
+                run, path, _ = self._make_verifiable_run(Path(directory), "PASS", contract)
+                output = io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, COSMO_AGENT_RUNS_ROOT=str(run.parent)),
+                    redirect_stdout(output),
+                ):
+                    self.assertEqual(conversion.verify_main(["--contract", str(path)]), 0)
+                evidence = core.load_json(run / "evidence.json")
+                self.assertEqual(evidence["developmentVerdict"], "COMPLETE")
+                self.assertEqual(evidence["promotionVerdict"], "NOT_READY" if promote else "NOT_REQUESTED")
+                self.assertEqual((run / "seal.json").exists(), promote)
+                self.assertNotIn("STATUS: conversion-verified", output.getvalue())
+                if promote:
+                    self.assertTrue(conversion.validate_verification_seal(run)[0])
+                else:
+                    self.assertNotIn("Seal issuance", output.getvalue())
+
+    def test_verify_cli_records_then_inspects_without_reissuing_seal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run, path, _ = self._make_verifiable_run(root, "PASS")
+            example = root / "example.json"
+            args = ["--contract", str(path)]
+            with (
+                mock.patch.dict(os.environ, COSMO_AGENT_RUNS_ROOT=str(run.parent)),
+                mock.patch.object(conversion, "_example_path", return_value=example),
+                redirect_stdout(io.StringIO()),
+            ):
+                for attempt in (1, 2):
+                    self._recordable_manifest(run, f"2026-01-01T00:0{attempt}:00Z", attempt)
+                    self.assertEqual(conversion.verify_main([*args, "--record-example", str(example)]), 0)
+                self.assertEqual(core.load_json(example)["status"], "conversion-verified")
+                seal = (run / "seal.json").read_bytes()
+                with mock.patch.object(conversion, "issue_verification_seal") as issue:
+                    self.assertEqual(conversion.verify_main([*args, "--example", str(example)]), 0)
+                    self.assertEqual(core.load_json(run / "evidence.json")["promotionVerdict"], "READY")
+                    self.assertEqual(conversion.verify_main(args), 0)
+                    issue.assert_not_called()
+                self.assertEqual((run / "seal.json").read_bytes(), seal)
+                self.assertEqual(core.load_json(run / "evidence.json")["promotionVerdict"], "NOT_REQUESTED")
+
     def test_two_recordings_without_seal_remain_candidate(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
