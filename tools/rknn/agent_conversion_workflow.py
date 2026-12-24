@@ -16,35 +16,6 @@ import conversion_common as common
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi"}
-
-
-def _repository_file(raw_value: Any, default: str, allowed_root: Path, field: str) -> Path:
-    value = str(raw_value or default).strip()
-    candidate = (PROJECT_ROOT / value).resolve()
-    try:
-        candidate.relative_to(allowed_root.resolve())
-    except ValueError as error:
-        raise core.WorkflowError(f"{field} must stay under {allowed_root.relative_to(PROJECT_ROOT)}") from error
-    if not candidate.is_file():
-        raise core.WorkflowError(f"{field} does not exist: {value}")
-    return candidate
-
-
-def _calibration_source(parameters: dict[str, Any], run_dir: Path) -> Path | None:
-    if parameters["quantization"] != "INT8":
-        return None
-    raw = parameters["raw"].get("calibrationSource")
-    if raw:
-        return core.resolve_run_input(run_dir, str(raw))
-    candidates = sorted(
-        path for path in (run_dir / "inputs").iterdir() if path.suffix.lower() in VIDEO_SUFFIXES
-    )
-    if len(candidates) != 1:
-        raise core.WorkflowError(
-            "INT8 RKNN conversion requires parameters.calibrationSource or exactly one input video"
-        )
-    return candidates[0].resolve()
 
 
 def conversion_parameters(contract: dict[str, Any], run_dir: Path) -> dict[str, Any]:
@@ -58,18 +29,9 @@ def conversion_parameters(contract: dict[str, Any], run_dir: Path) -> dict[str, 
 
     model_name = parameters["modelName"]
     target_chip = parameters["targetChip"]
-    spec_path = _repository_file(
-        parameters["raw"].get("modelSpec"),
-        f"config/rknn/models/{model_name}.json",
-        PROJECT_ROOT / "config" / "rknn" / "models",
-        "parameters.modelSpec",
-    )
-    profile_path = _repository_file(
-        parameters["raw"].get("platformProfile"),
-        f"config/rknn/platforms/{target_chip}.json",
-        PROJECT_ROOT / "config" / "rknn" / "platforms",
-        "parameters.platformProfile",
-    )
+    files = core.rknn_input_files(parameters["raw"], PROJECT_ROOT)
+    spec_path = files["specPath"]
+    profile_path = files["profilePath"]
     spec = core.load_json(spec_path)
     profile = core.load_json(profile_path)
     if not isinstance(spec, dict) or spec.get("name") != model_name:
@@ -80,17 +42,9 @@ def conversion_parameters(contract: dict[str, Any], run_dir: Path) -> dict[str, 
         raise core.WorkflowError("RKNN platform profile chip does not match parameters.targetChip")
     if str(profile.get("conversion", {}).get("target_platform", "")).lower() != target_chip:
         raise core.WorkflowError("RKNN platform profile conversion target does not match the task")
-    toolchain_lock_raw = profile.get("toolchain_lock")
-    if not isinstance(toolchain_lock_raw, str) or not toolchain_lock_raw.strip():
+    toolchain_lock_path = files.get("toolchainLockPath")
+    if not toolchain_lock_path:
         raise core.WorkflowError("RKNN platform profile must reference a toolchain lock")
-    toolchain_lock_path = (profile_path.parent / toolchain_lock_raw).resolve()
-    toolchain_lock_root = (PROJECT_ROOT / "config" / "rknn").resolve()
-    try:
-        toolchain_lock_path.relative_to(toolchain_lock_root)
-    except ValueError as error:
-        raise core.WorkflowError("RKNN toolchain lock must stay under config/rknn") from error
-    if not toolchain_lock_path.is_file():
-        raise core.WorkflowError("RKNN platform profile toolchain lock does not exist")
     toolchain_lock = core.load_json(toolchain_lock_path)
     if not isinstance(toolchain_lock, dict) or toolchain_lock.get("family") != "rknn-toolkit2":
         raise core.WorkflowError("RKNN platform profile references an invalid toolchain lock")
@@ -100,41 +54,19 @@ def conversion_parameters(contract: dict[str, Any], run_dir: Path) -> dict[str, 
     ):
         raise core.WorkflowError("RKNN toolchain lock conflicts with the task contract")
 
-    person_detector = None
-    person_detector_spec_path = None
+    person_detector = files.get("personDetector")
+    person_detector_spec_path = files.get("personDetectorSpecPath")
     person_detector_spec = None
-    if spec.get("model_type") == "classify":
-        detector_name = spec.get("calibration", {}).get("person_detector_model")
-        if not isinstance(detector_name, str) or not detector_name.strip():
-            raise core.WorkflowError(
-                "classifier model spec must declare calibration.person_detector_model"
-            )
-        person_detector_spec_path = _repository_file(
-            parameters["raw"].get("personDetectorSpec"),
-            f"config/rknn/models/{detector_name}.json",
-            PROJECT_ROOT / "config" / "rknn" / "models",
-            "parameters.personDetectorSpec",
-        )
+    if person_detector_spec_path:
         person_detector_spec = core.load_json(person_detector_spec_path)
         if (
             not isinstance(person_detector_spec, dict)
-            or person_detector_spec.get("name") != detector_name
+            or person_detector_spec.get("name") != spec["calibration"]["person_detector_model"]
             or person_detector_spec.get("model_type") != "yolov8_det"
         ):
-            raise core.WorkflowError(
-                "classifier calibration person-detector spec is invalid"
-            )
-        detector_source = person_detector_spec.get("source_repository_path")
-        if not isinstance(detector_source, str) or not detector_source.strip():
-            raise core.WorkflowError(
-                "classifier calibration person-detector spec has no source path"
-            )
-        person_detector = _repository_file(
-            parameters["raw"].get("personDetector"),
-            detector_source,
-            PROJECT_ROOT / "data" / "resource",
-            "parameters.personDetector",
-        )
+            raise core.WorkflowError("classifier calibration person-detector spec is invalid")
+        if not person_detector.is_file():
+            raise core.WorkflowError("parameters.personDetector does not exist")
     parameters.update(
         {
             "specPath": spec_path,
@@ -143,7 +75,7 @@ def conversion_parameters(contract: dict[str, Any], run_dir: Path) -> dict[str, 
             "profile": profile,
             "toolchainLockPath": toolchain_lock_path,
             "toolchainLock": toolchain_lock,
-            "calibrationSource": _calibration_source(parameters, run_dir),
+            "calibrationSource": core.rknn_calibration_source(parameters["raw"], run_dir),
             "personDetector": person_detector,
             "personDetectorSpecPath": person_detector_spec_path,
             "personDetectorSpec": person_detector_spec,
@@ -388,7 +320,7 @@ def execute_conversion(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     parameters = conversion_parameters(contract, run_dir)
     environment_report = common._read_environment_report(contract_path, run_dir, contract)
-    selection = common._read_asset_selection(run_dir)
+    identity = common.execution_identity(contract_path, run_dir, contract, environment_report)
     admitted_toolchain = environment_report["toolchain"]
     current_toolchain, error = core.inspect_toolchain(parameters["toolchainSpec"])
     if not current_toolchain:
@@ -416,14 +348,7 @@ def execute_conversion(
         "status": "RUNNING",
         "attempt": attempt,
         "previousAttempts": previous_attempts,
-        "runId": contract["runId"],
-        "task": contract["task"],
-        "commit": environment_report.get("commit"),
-        "tree": environment_report.get("tree"),
-        "repository": environment_report["repository"],
-        "contractSha256": core.sha256_file(contract_path),
-        "routeAssessment": "route-assessment.json",
-        "routeAssessmentSha256": environment_report["routeAssessmentSha256"],
+        **identity,
         "startedAt": common.utc_now(),
         "source": common._artifact(parameters["sourceModel"], run_dir, "source-onnx"),
         "target": {
@@ -448,9 +373,6 @@ def execute_conversion(
             "sha256": core.sha256_file(parameters["toolchainLockPath"]),
         },
         "toolchain": current_toolchain,
-        "dataFlow": common._data_flow_record(contract),
-        "selectedAssets": core.redact_data(selection["selectedAssets"]),
-        "assetDifferences": core.redact_data(selection["differences"]),
         "commands": commands,
         "stages": {},
         "artifacts": [],
@@ -646,15 +568,7 @@ def verify_conversion(
 ) -> dict[str, Any]:
     parameters = conversion_parameters(contract, run_dir)
     environment = common._read_environment_report(contract_path, run_dir, contract)
-    selection = common._read_asset_selection(run_dir)
-    manifest_path = run_dir / "execution-manifest.json"
-    manifest = core.load_json(manifest_path)
-    if not isinstance(manifest, dict) or manifest.get("status") != "COMPLETE":
-        raise core.WorkflowError("execution-manifest.json is absent or not COMPLETE")
-    if manifest.get("runId") != contract["runId"]:
-        raise core.WorkflowError("execution manifest belongs to another run")
-    if manifest.get("contractSha256") != core.sha256_file(contract_path):
-        raise core.WorkflowError("execution manifest does not match the current contract")
+    manifest = common.read_execution_manifest(contract_path, run_dir, contract, environment)
 
     stages: list[dict[str, str]] = []
     try:
@@ -871,15 +785,15 @@ def verify_conversion(
         "runId": contract["runId"],
         "task": contract["task"],
         "userObjective": core.redact_text(contract["userObjective"]),
-        "commit": environment.get("commit"),
+        "commit": manifest.get("commit"),
         "timestamp": common.utc_now(),
         "environmentReport": "environment-report.json",
         "routeAssessment": "route-assessment.json",
         "routeAssessmentSha256": environment["routeAssessmentSha256"],
         "contractSha256": core.sha256_file(contract_path),
         "authorityGrants": sorted(core._authority_grants(contract)),
-        "selectedAssets": core.redact_data(selection["selectedAssets"]),
-        "assetDifferences": core.redact_data(selection["differences"]),
+        "selectedAssets": core.redact_data(manifest.get("selectedAssets", [])),
+        "assetDifferences": core.redact_data(manifest.get("assetDifferences", [])),
         "attempts": [
             *manifest.get("previousAttempts", []),
             common._attempt_summary(manifest),

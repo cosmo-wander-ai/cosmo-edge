@@ -25,7 +25,9 @@ from conversion_common import (
     _require_string,
     conversion_parameters as _common_conversion_parameters,
     _read_environment_report,
-    _read_asset_selection,
+    execution_identity,
+    read_admission_records,
+    read_execution_manifest,
     _run_relative,
     _write_private_text,
     _run_logged,
@@ -117,8 +119,14 @@ def _conversion_input_failures(
 ) -> list[str]:
     try:
         current = _conversion_inputs(parameters, run_dir)
+        # A CLI override is supplied after doctor, so bind it at execution instead.
+        overrides = manifest.get("runtimeOverrides", {})
+        if overrides.get("testInput") and manifest.get("conversionInputHashes"):
+            test_input = core.resolve_run_input(run_dir, overrides["testInput"])
+            if core.sha256_file(test_input) != overrides.get("testInputSha256"):
+                return ["Comparison input changed since execution; rerun conversion."]
     except (core.WorkflowError, OSError) as error:
-        return [f"Conversion table input is unavailable: {error}"]
+        return [f"Conversion input is unavailable: {error}"]
     if manifest.get("conversionInputs", []) != current:
         return ["Conversion table inputs changed or are not bound to the execution manifest; rerun conversion."]
     return []
@@ -330,10 +338,13 @@ def execute_conversion(
     contract: dict[str, Any],
     *,
     test_input_override: str | None = None,
+    record_example: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     parameters = conversion_parameters(contract, run_dir)
-    environment = _read_environment_report(contract_path, run_dir, contract)
-    selection = _read_asset_selection(run_dir)
+    environment = _read_environment_report(
+        contract_path, run_dir, contract, require_frozen_repository=record_example
+    )
+    identity = execution_identity(contract_path, run_dir, contract, environment)
     admitted_toolchain = environment["toolchain"]
     current_toolchain, toolchain_error = core.inspect_toolchain(parameters["toolchainSpec"])
     if not current_toolchain:
@@ -368,14 +379,7 @@ def execute_conversion(
         "status": "RUNNING",
         "attempt": attempt,
         "previousAttempts": previous_attempts,
-        "runId": contract["runId"],
-        "task": contract["task"],
-        "commit": environment.get("commit"),
-        "tree": environment.get("tree"),
-        "repository": environment["repository"],
-        "contractSha256": core.sha256_file(contract_path),
-        "routeAssessment": "route-assessment.json",
-        "routeAssessmentSha256": environment["routeAssessmentSha256"],
+        **identity,
         "startedAt": utc_now(),
         "source": _artifact(source_model, run_dir, "source-onnx"),
         "conversionInputs": _conversion_inputs(parameters, run_dir),
@@ -391,9 +395,6 @@ def execute_conversion(
             "expectedOutputShapes": parameters["expectedOutputShapes"],
         },
         "toolchain": current_toolchain,
-        "dataFlow": _data_flow_record(contract),
-        "selectedAssets": core.redact_data(selection["selectedAssets"]),
-        "assetDifferences": core.redact_data(selection["differences"]),
         "runtimeOverrides": {},
         "commands": commands,
         "stages": {},
@@ -477,6 +478,7 @@ def execute_conversion(
         )
         if test_input_override and test_input:
             manifest["runtimeOverrides"]["testInput"] = _run_relative(test_input, run_dir)
+            manifest["runtimeOverrides"]["testInputSha256"] = core.sha256_file(test_input)
         tensor_requested = test_input is not None
         tensor_enabled = bool(tensor_requested and tensor_flags_supported)
         runtime_test_input = (
@@ -830,24 +832,8 @@ def _seal_chain_context(run_dir: Path) -> dict[str, Any]:
     environment_path = run_dir / "environment-report.json"
     manifest_path = run_dir / "execution-manifest.json"
     contract = core.validate_contract(core.load_json(contract_path))
-    route = core.read_route_assessment(contract_path, run_dir, contract)
-    environment = core.load_json(environment_path)
-    if not isinstance(environment, dict):
-        raise core.WorkflowError("environment-report.json must be an object")
-    if (
-        environment.get("runId") != contract["runId"]
-        or environment.get("task") != contract["task"]
-    ):
-        raise core.WorkflowError("seal environment report does not belong to the task contract")
-    if environment.get("contractSha256") != core.sha256_file(contract_path):
-        raise core.WorkflowError("seal task contract and environment report do not match")
-    if environment.get("routeAssessmentSha256") != core.sha256_file(route_path):
-        raise core.WorkflowError("seal route assessment and environment report do not match")
-    if environment.get("environmentVerdict") != "READY":
-        raise core.WorkflowError("seal requires a READY doctor report")
-    manifest = core.load_json(manifest_path)
-    if not isinstance(manifest, dict) or manifest.get("status") != "COMPLETE":
-        raise core.WorkflowError("seal requires a COMPLETE execution manifest")
+    route, environment = read_admission_records(contract_path, run_dir, contract)
+    manifest = read_execution_manifest(contract_path, run_dir, contract, environment)
     required_conversion_stages = (
         "onnxPreflight",
         "transform",
@@ -864,10 +850,6 @@ def _seal_chain_context(run_dir: Path) -> dict[str, Any]:
         raise core.WorkflowError(
             "seal requires PASS for conversion stages: " + ", ".join(incomplete_stages)
         )
-    if manifest.get("contractSha256") != core.sha256_file(contract_path):
-        raise core.WorkflowError("seal contract and execution manifest do not match")
-    if manifest.get("routeAssessmentSha256") != core.sha256_file(route_path):
-        raise core.WorkflowError("seal route assessment and execution manifest do not match")
     input_failures = _conversion_input_failures(manifest, conversion_parameters(contract, run_dir), run_dir)
     if input_failures:
         raise core.WorkflowError("; ".join(input_failures))
@@ -884,8 +866,6 @@ def _seal_chain_context(run_dir: Path) -> dict[str, Any]:
     toolchain_id = str(environment.get("toolchain", {}).get("id", ""))
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", toolchain_id):
         raise core.WorkflowError("seal requires a frozen compiler toolchain digest")
-    if manifest.get("toolchain", {}).get("id") != toolchain_id:
-        raise core.WorkflowError("seal toolchain differs from the execution manifest")
     commit = str(environment.get("commit", ""))
     tree = str(environment.get("tree", ""))
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not re.fullmatch(r"[0-9a-f]{40}", tree):
@@ -1252,20 +1232,15 @@ def verify_conversion(
     contract: dict[str, Any],
     *,
     example_path: str | None = None,
+    record_example: bool = False,
     project_root: Path = PROJECT_ROOT,
 ) -> dict[str, Any]:
     parameters = conversion_parameters(contract, run_dir)
-    environment = _read_environment_report(contract_path, run_dir, contract)
-    selection = _read_asset_selection(run_dir)
+    environment = _read_environment_report(
+        contract_path, run_dir, contract, require_frozen_repository=bool(example_path or record_example)
+    )
     manifest_path = run_dir / "execution-manifest.json"
-    manifest = core.load_json(manifest_path)
-    if not isinstance(manifest, dict) or manifest.get("status") != "COMPLETE":
-        raise core.WorkflowError("execution-manifest.json is absent or not COMPLETE")
-    if (
-        manifest.get("runId") != contract["runId"]
-        or manifest.get("contractSha256") != core.sha256_file(contract_path)
-    ):
-        raise core.WorkflowError("execution manifest does not match the current contract")
+    manifest = read_execution_manifest(contract_path, run_dir, contract, environment)
     if environment.get("toolchain", {}).get("layout") == "source-tree":
         current, error = core.inspect_toolchain(parameters["toolchainSpec"])
         expected_id = environment["toolchain"]["id"]
@@ -1445,15 +1420,15 @@ def verify_conversion(
         "runId": contract["runId"],
         "task": contract["task"],
         "userObjective": core.redact_text(contract["userObjective"]),
-        "commit": environment.get("commit"),
+        "commit": manifest.get("commit"),
         "timestamp": utc_now(),
         "environmentReport": "environment-report.json",
         "routeAssessment": "route-assessment.json",
         "routeAssessmentSha256": environment["routeAssessmentSha256"],
         "contractSha256": core.sha256_file(contract_path),
         "authorityGrants": sorted(core._authority_grants(contract)),
-        "selectedAssets": core.redact_data(selection["selectedAssets"]),
-        "assetDifferences": core.redact_data(selection["differences"]),
+        "selectedAssets": core.redact_data(manifest.get("selectedAssets", [])),
+        "assetDifferences": core.redact_data(manifest.get("assetDifferences", [])),
         "selectedExample": selected_example.get("exampleId") if selected_example else None,
         "selectedExampleLifecycle": selected_example_lifecycle,
         "attempts": [*previous_attempts, _attempt_summary(manifest)],
@@ -1529,6 +1504,7 @@ def convert_main(arguments: list[str]) -> int:
             run_dir,
             contract,
             test_input_override=options.test_input,
+            record_example=bool(options.record_example),
         )
         if options.record_example:
             record = record_example(
@@ -1564,6 +1540,7 @@ def verify_main(arguments: list[str]) -> int:
         run_dir,
         contract,
         example_path=options.example,
+        record_example=bool(options.record_example),
     )
     manifest = core.load_json(run_dir / "execution-manifest.json")
     seal, seal_reason = issue_verification_seal(run_dir, evidence)

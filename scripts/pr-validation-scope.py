@@ -37,7 +37,7 @@ INPUTS = {
         "tools/source_toolchain.py", "tools/check_onnx_model.py", "tools/conversion*.py",
         "tools/model_conversion_workflow.py", "tools/model_package_validation.py",
         "tools/rknn/*", "src/util/NnBackendConstants.h", "data/resource/*",
-        "config/rknn/platforms/*", "docs/tutorials/05-model-porting/model-porting.md",
+        "config/rknn/platforms/*",
     ),
 }
 CPPCHECK_INPUTS = (

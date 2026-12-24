@@ -16,6 +16,8 @@ SCHEMAS = Path(__file__).resolve().parent / "schemas"
 sys.path.insert(0, str(ROOT / "tools"))
 
 import agent_workflow  # noqa: E402
+import conversion_common  # noqa: E402
+import conversion_workflow_dispatch as dispatch  # noqa: E402
 
 
 class AgentWorkflowTest(unittest.TestCase):
@@ -330,6 +332,71 @@ class AgentWorkflowTest(unittest.TestCase):
         contract["parameters"].pop("targetChip")
         contract["userObjective"] = "Run this model on our BM1684X test target."
         self.assertEqual(agent_workflow._objective_target_chip(contract), "bm1684x")
+
+    def test_start_freezes_unique_target_and_rejects_ambiguous_objectives(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            agent_workflow, "host_inventory", return_value=self._model_inventory()
+        ):
+            root = Path(directory)
+            model = root / "model.onnx"
+            model.write_bytes(b"fixture")
+            for objective, expected in (
+                ("适配BM1688平台，目标bm1688。", "bm1688"),
+                ("适配RK3576设备", "rk3576"),
+                ("BM1688 或 RK3576", None),
+            ):
+                with self.subTest(objective=objective):
+                    _, path, _, report = agent_workflow.create_task_run(
+                        task="model-conversion", objective=objective, materials=[model], project_root=root,
+                    )
+                    self.assertEqual(agent_workflow.load_json(path)["parameters"].get("targetChip"), expected)
+                    self.assertEqual(report["contractSha256"], agent_workflow.sha256_file(path))
+                    self.assertEqual(report["routeVerdict"], "READY" if expected else "NEEDS_INPUT")
+                    if not expected:
+                        self.assertEqual([need["id"] for need in report["needsInput"]], ["target-device"])
+
+    def test_reassessment_freezes_inputs_for_doctor_dispatch_and_conversion(self):
+        for chip, family in (("bm1688", "sophon"), ("rk3576", "rknn")):
+            with self.subTest(chip=chip), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                contract = self._model_contract("reassess")
+                contract["userObjective"] = f"Convert for {chip}"
+                params = contract["parameters"]
+                del params["sourceModel"], params["targetChip"]
+                params.update(modelName="fixture", targetBackend=family, inputLayout="NCHW",
+                              inputShapes=[[1, 3, 32, 32]], pixelFormat="rgb", quantization="F16")
+                run = root / contract["runId"]
+                (run / "inputs").mkdir(parents=True)
+                model = run / "inputs/model.onnx"
+                model.write_bytes(b"fixture")
+                path = run / "task-contract.json"
+                agent_workflow.atomic_write_json(path, contract)
+                toolchain = {"id": "fixture", "package": {"name": family, "version": "1"}}
+                with (
+                    mock.patch.dict(os.environ, COSMO_AGENT_RUNS_ROOT=str(root)),
+                    mock.patch.object(agent_workflow, "host_inventory", return_value=self._model_inventory()),
+                    mock.patch.object(agent_workflow, "inspect_toolchain", return_value=(toolchain, "")) as probe,
+                    mock.patch.object(agent_workflow, "_toolchain_tools_respond", return_value=(True, "")),
+                    mock.patch.object(agent_workflow, "_python_environment_check", return_value=(True, "")),
+                    mock.patch.object(agent_workflow, "_print_report"),
+                ):
+                    self.assertEqual(agent_workflow.assess_main(["--contract", str(path)]), 0)
+                    self.assertEqual(agent_workflow.load_json(path), contract)
+                    (run / "inputs/second.onnx").write_bytes(b"other")
+                    report = agent_workflow.task_environment_report(
+                        "model-conversion", path, run, contract, project_root=root
+                    )
+                    self.assertEqual(report["environmentVerdict"], "READY")
+                    self.assertEqual(probe.call_args.args[0]["family"], family)
+                    self.assertEqual(dispatch.workflow_family(["--contract", str(path)]), family)
+                    selected = conversion_common.conversion_parameters(contract, run)
+                    self.assertEqual(selected["targetChip"], chip)
+                    self.assertEqual(selected["sourceModel"], model)
+                    model.write_bytes(b"changed")
+                    with self.assertRaisesRegex(agent_workflow.WorkflowError, "rerun assess"):
+                        agent_workflow.task_environment_report(
+                            "model-conversion", path, run, contract, project_root=root
+                        )
 
     def test_memory_probe_tolerates_windows_missing_sysconf(self):
         with mock.patch.object(
@@ -984,6 +1051,29 @@ class AgentWorkflowTest(unittest.TestCase):
             )
         self.assertEqual(check["status"], "PASS")
         self.assertIn("chip-neutral ONNX", check["detail"])
+
+    def test_compatibility_only_depends_on_selected_platform_facts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "candidate.onnx"
+            source.write_bytes(b"onnx")
+            header = root / "src/util/NnBackendConstants.h"
+            header.parent.mkdir(parents=True)
+            header.write_text('const char* kSupportedChips[] = {"BM1688"};')
+            config = root / "data/resource/aiboxresource_bm1688/models/detector/config.json"
+            agent_workflow.atomic_write_json(config, {"chip_type": "BM1688"})
+            check = agent_workflow.compatibility_matrix_check
+            self.assertEqual(check(source, "bm1688", {}, root)["status"], "PASS")
+            config.unlink()
+            self.assertEqual(check(source, "bm1688", {}, root)["status"], "UNVERIFIED")
+            header.unlink()
+            profile = root / "config/rknn/platforms/rk3576.json"
+            data = {"backend": "rknn", "chip": "rk3576", "conversion": {"target_platform": "rk3576"}}
+            agent_workflow.atomic_write_json(profile, data)
+            self.assertEqual(check(source, "rk3576", {}, root)["status"], "PASS")
+            data["conversion"]["target_platform"] = "rv1126b"
+            agent_workflow.atomic_write_json(profile, data)
+            self.assertEqual(check(source, "rk3576", {}, root)["status"], "FAIL")
 
     def test_compatibility_matrix_reports_explicit_artifact_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:
