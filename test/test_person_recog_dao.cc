@@ -188,6 +188,7 @@ TEST_CASE("PersonRecogDao: ClearFeature removes all features", "[person-recog-da
     auto db = MakeTestDb();
     db::PersonRecogDao dao(db);
 
+    REQUIRE(dao.ClearFeature());
     REQUIRE(dao.AddPersonLib(MakeLib("plib-1")));
     REQUIRE(dao.AddPerson("p-030", "plib-1", "Helen", {1.0f, 2.0f, 3.0f}));
     REQUIRE(dao.AddPerson("p-031", "plib-1", "Igor", {4.0f, 5.0f}));
@@ -196,7 +197,12 @@ TEST_CASE("PersonRecogDao: ClearFeature removes all features", "[person-recog-da
     REQUIRE_FALSE(dao.QueryPersonFeature("p-030").empty());
     REQUIRE_FALSE(dao.QueryPersonFeature("p-031").empty());
 
-    dao.ClearFeature();
+    db::PersonRecogQueryCondition by_id;
+    by_id.person_id   = "p-030";
+    const auto before = dao.QueryPersons(by_id).person_list.at(0);
+
+    REQUIRE(dao.ClearFeature());
+    REQUIRE(dao.ClearFeature());
 
     // Features should be cleared
     REQUIRE(dao.QueryPersonFeature("p-030").empty());
@@ -207,6 +213,13 @@ TEST_CASE("PersonRecogDao: ClearFeature removes all features", "[person-recog-da
     cond.person_lib_id_list = {"plib-1"};
     auto result             = dao.QueryPersons(cond);
     REQUIRE(result.total_count == 2);
+    const auto after = dao.QueryPersons(by_id).person_list.at(0);
+    CHECK(after.feature.empty());
+    CHECK(after.picture_name == before.picture_name);
+    CHECK(after.person_lib.id == before.person_lib.id);
+    CHECK(after.create_timestamp == before.create_timestamp);
+    CHECK(after.update_timestamp == before.update_timestamp);
+    REQUIRE_THROWS_AS(dao.AddPerson("p-030", "plib-1", "duplicate", {1.0f}), SQLite::Exception);
 }
 
 }  // namespace cosmo::test

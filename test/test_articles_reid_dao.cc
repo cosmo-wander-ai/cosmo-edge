@@ -188,6 +188,7 @@ TEST_CASE("ArticlesReidDao: ClearFeature removes all features", "[articles-reid-
     auto db = MakeTestDb();
     db::ArticlesReidDao dao(db);
 
+    REQUIRE(dao.ClearFeature());
     REQUIRE(dao.AddArticlesReidLib(MakeLib("tlib-1")));
     REQUIRE(dao.AddArticlesReid("art-030", "tlib-1", "Item A", {1.0f, 2.0f, 3.0f}));
     REQUIRE(dao.AddArticlesReid("art-031", "tlib-1", "Item B", {4.0f, 5.0f}));
@@ -196,7 +197,12 @@ TEST_CASE("ArticlesReidDao: ClearFeature removes all features", "[articles-reid-
     REQUIRE_FALSE(dao.QueryArticlesReidFeature("art-030").empty());
     REQUIRE_FALSE(dao.QueryArticlesReidFeature("art-031").empty());
 
-    dao.ClearFeature();
+    db::ThingsQueryCondition by_id;
+    by_id.things_id   = "art-030";
+    const auto before = dao.QueryThings(by_id).things_list.at(0);
+
+    REQUIRE(dao.ClearFeature());
+    REQUIRE(dao.ClearFeature());
 
     // Features should be cleared
     REQUIRE(dao.QueryArticlesReidFeature("art-030").empty());
@@ -207,6 +213,13 @@ TEST_CASE("ArticlesReidDao: ClearFeature removes all features", "[articles-reid-
     cond.things_lib_id_list = {"tlib-1"};
     auto result             = dao.QueryThings(cond);
     REQUIRE(result.total_count == 2);
+    const auto after = dao.QueryThings(by_id).things_list.at(0);
+    CHECK(after.feature.empty());
+    CHECK(after.picture_name == before.picture_name);
+    CHECK(after.things_lib.id == before.things_lib.id);
+    CHECK(after.create_timestamp == before.create_timestamp);
+    CHECK(after.update_timestamp == before.update_timestamp);
+    REQUIRE_THROWS_AS(dao.AddArticlesReid("art-030", "tlib-1", "duplicate", {1.0f}), SQLite::Exception);
 }
 
 }  // namespace cosmo::test
