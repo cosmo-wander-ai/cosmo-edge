@@ -88,6 +88,7 @@ private:
     Status InitializeLoadedContext(uint64_t context_sequence);
 
     rknn_context context_{0};
+    rknn_core_mask core_mask_{RKNN_NPU_CORE_AUTO};
     rknn_input_output_num io_count_{};
     std::vector<rknn_tensor_attr> input_attrs_;
     std::vector<size_t> tensor_input_indices_;
