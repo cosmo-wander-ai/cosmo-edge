@@ -14,6 +14,7 @@ from unittest.mock import patch
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import customer_journey as j
+import customer_journey_quick as quick
 import customer_journey_workbook as w
 
 
@@ -55,6 +56,31 @@ def mutate(source, target, sheet_name, changes=None, swap=False, append=False):
     files[filename] = ET.tostring(tree, encoding='utf-8', xml_declaration=True)
     with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as z:
         for name, content in files.items(): z.writestr(name, content)
+
+
+class WorkbookLoadingTests(unittest.TestCase):
+    def test_both_casebooks_are_parsed_once_and_match_their_catalogs(self):
+        for path, catalog in ((j.DEFAULT_SUITE, j.GENERATED_SUITE),
+                              (quick.QUICK_BOOK, j.GENERATED_SUITE.with_name('quick-suite.json'))):
+            with self.subTest(path=path), patch.object(zipfile, 'ZipFile', wraps=zipfile.ZipFile) as opened:
+                self.assertEqual(j.load_suite(path), j.read(catalog))
+                opened.assert_called_once_with(path)
+
+    def test_edits_during_parsing_are_detected_before_returning_a_suite(self):
+        read_cells = w.workbook_cells
+
+        def edit_after_read(path):
+            book = read_cells(path)
+            path.write_bytes(b'changed')
+            return book
+
+        for source in (j.DEFAULT_SUITE, quick.QUICK_BOOK):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as directory:
+                path = pathlib.Path(directory) / source.name
+                path.write_bytes(source.read_bytes())
+                with patch.object(w, 'workbook_cells', side_effect=edit_after_read):
+                    with self.assertRaisesRegex(ValueError, 'changed during compilation'):
+                        j.load_suite(path)
 
 
 class WorkbookTests(unittest.TestCase):
