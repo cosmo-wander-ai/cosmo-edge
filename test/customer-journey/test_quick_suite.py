@@ -29,6 +29,10 @@ class QuickSuiteTests(unittest.TestCase):
         self.assertIn('VLM-MODEL', by_id['Q29']['requires'])
 
     def test_case_recording_exports_by_quick_id_and_preserves_source(self):
+        try:
+            workbook.artifact_runtime()
+        except ValueError as error:
+            self.skipTest(str(error))
         with tempfile.TemporaryDirectory(prefix='quick-journey-') as name, patch.dict(
             os.environ, COSMO_AGENT_RUNS_ROOT=name, COSMO_JOURNEY_RESOURCE_ROOT=''
         ):

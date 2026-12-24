@@ -26,7 +26,10 @@ This page collects the quality-check entry points that already exist in the repo
 | Sophon release package | [Select BM1688 / CV186X and the host entry](../guide/build.md#sophon-artifacts) | Manual / self-hosted |
 | Rockchip release package | [Select RK3576 / RV1126B](../guide/build.md#rockchip-artifacts) | Daily at 02:12 Beijing Time / manual |
 
-PR routing compares paths from the merge base, including deletions and both sides of renames. Mixed changes run the union of the checks for each path. Workflow edits and unclassified paths trigger all six suites. Formatting and static analysis follow their own inputs.
+PR routing compares paths from the merge base, including deletions and both sides of renames. Mixed changes run the union of the checks for each path. Unclassified paths still trigger x86, docs, frontend, ScenarioBench, offline accuracy, and agent checks. Formatting and static analysis follow their own inputs.
+
+- Customer journey tools and casebooks, the push test service, VLM evaluation tools, and package profile validation each run their own tests. Journey checks also compare both workbooks with the generated JSON. Only the two XLSX export tests are skipped when the Codex Node and Artifact Tool runtime is unavailable.
+- Changes to the selector or either PR workflow run all suites and the routing regression. Changes limited to the formatting script or routing tests run only the routing regression, which exercises the formatter entry point.
 
 - Changes limited to the existing PR template or the issue forms and configuration listed in `scripts/pr-validation-scope.py` retain routing and result reporting but skip the six suites. New templates follow the unknown-path fallback.
 - Recognized model binaries and the RKNN model license skip the frontend checks. They still trigger agent checks and x86 checks where applicable. Resource templates, configuration and translations still trigger the frontend checks.
@@ -59,7 +62,8 @@ npm run docs:preview
 
 Notes:
 
-- Site inputs include README synchronization files, benchmark report generators, and the ScenarioBench files whose digests appear in the release manifest. The `docs` job runs the same `npm run docs:verify` command for applicable PRs.
+- Site inputs include README synchronization files, benchmark report generators, and historical benchmark data. ScenarioBench-only changes run the tool tests without requiring an update to the historical release manifest.
+- `docs:verify` still checks the manifest digest format and report pack checksums. For a benchmark release or tool snapshot update, run `npm run benchmarks:v1.1:validate -- --check-current-tool` to also compare the current tool files with the SHA-256 digests in the release manifest.
 - VitePress compiles tutorials and checks internal links. Dedicated scripts no longer constrain
   fixed pages' titles, H1 headings, navigation, image alt text, or frontmatter rendering.
 - Full benchmark validation already checks sources, so `--source-only` is not repeated before the build.
@@ -190,7 +194,7 @@ active only on the GitHub default branch.
 For a local build, select one chip through the [Rockchip Build Guide](../guide/build.md#rockchip-artifacts).
 Run in Bash on a Linux x86_64 host, then verify the selected target's package and checksums.
 
-The workflow applies these checks:
+Before the chip matrix runs, one shared job checks script syntax, runtime paths, migration and upgrade behavior, package policy, and the media sysroot lock. Each chip then runs the following checks:
 
 1. Builds one locked image from `Dockerfile.rockchip` and validates the shared
    Compose entry.

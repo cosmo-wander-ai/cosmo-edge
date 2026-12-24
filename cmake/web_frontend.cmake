@@ -1,7 +1,7 @@
 ##########################################################
 # Web Frontend Build (Vue 3 + Vite)
 ##########################################################
-find_program(NPM_EXECUTABLE npm REQUIRED)
+# Resolve npm on PATH only when building the frontend, just like the dependency script.
 find_program(BASH_EXECUTABLE bash REQUIRED)
 set(WEB_BUILD_DIR ${CMAKE_BINARY_DIR}/web)
 set(WEB_SRC_DIR   ${CMAKE_CURRENT_SOURCE_DIR}/src/web)
@@ -55,9 +55,9 @@ add_custom_command(
             "${WEB_STAGE_DIR}"
     COMMAND ${CMAKE_COMMAND} -E chdir "${WEB_STAGE_DIR}"
             ${CMAKE_COMMAND} -E env "AIBOX_RESOURCE_DIR=${WEB_RESOURCE_DIR}"
-            ${NPM_EXECUTABLE} run resource-i18n:check
+            npm run resource-i18n:check
     COMMAND ${CMAKE_COMMAND} -E chdir "${WEB_STAGE_DIR}"
-            ${NPM_EXECUTABLE} run build
+            npm run build
     COMMENT "Building unified web frontend (Vue 3 + Vite)..."
     VERBATIM
 )

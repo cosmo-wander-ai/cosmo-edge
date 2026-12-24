@@ -16,8 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SELECTOR = ROOT / "scripts/pr-validation-scope.py"
 select_checks = runpy.run_path(str(SELECTOR))["select_checks"]
 AGENT = {"agent", "agent_windows"}
-SUITES = {"x86", "docs", "frontend", "scenario", "offline"} | AGENT
-CHECKS = SUITES | {"format", "cppcheck", "workflow_tests"}
+FALLBACK = {"x86", "docs", "frontend", "scenario", "offline"} | AGENT
+SUITES = FALLBACK | {"journey", "push_service", "vlm_eval", "package_profile", "workflow_tests"}
+CHECKS = SUITES | {"format", "cppcheck"}
 
 
 class RoutingTests(unittest.TestCase):
@@ -33,7 +34,18 @@ class RoutingTests(unittest.TestCase):
             ("scripts/build_npm_dependencies.sh", {"frontend"}),
             (".github/pull_request_template.md", set()),
             (".github/ISSUE_TEMPLATE/bug_report.yml", set()),
-            (".github/ISSUE_TEMPLATE/new_form.yml", SUITES),
+            (".github/ISSUE_TEMPLATE/new_form.yml", FALLBACK),
+            (".github/release-notes/v1.2.0.zh-CN.md", {"docs"}),
+            ("tools/customer_journey.py", {"journey"}),
+            ("tools/customer_journey_quick_xlsx.mjs", {"journey"}),
+            ("test/customer-journey/quick-suite.json", {"journey"}),
+            ("test/customer-journey/CosmoEdge-客户旅程测试用例.xlsx", {"journey"}),
+            ("test/push-test-service/server.js", {"push_service"}),
+            ("test/push-test-service/public/app.js", {"push_service"}),
+            ("tools/vlm_eval/parser.py", {"vlm_eval"}),
+            ("tools/vlm_eval/cosmo_vlm_eval.cc", {"vlm_eval", "format"}),
+            ("test/test_package_profile.py", {"package_profile"}),
+            ("scripts/verify_package_contents.py", {"package_profile"}),
             ("tools/source_toolchain.py", AGENT),
             ("tools/remote_access.py", AGENT),
             ("tools/conversion_workflow_dispatch.py", AGENT),
@@ -42,7 +54,10 @@ class RoutingTests(unittest.TestCase):
             ("tools/offline_accuracy_compare.py", {"offline"}),
             ("tools/scenario-bench/test/example.test.js", {"scenario"}),
             ("scripts/verify-v1.1-vlm-private.mjs", {"scenario"}),
-            ("tools/scenario-bench/src/report-writer.js", {"docs", "scenario"}),
+            ("tools/scenario-bench/src/report-writer.js", {"scenario"}),
+            ("tools/scenario-bench/package-lock.json", {"scenario"}),
+            ("docs/benchmarks/scenario-bench/v1.1/release-manifest.json", {"docs"}),
+            ("scripts/validate-public-v1.1-multistream-benchmark.mjs", {"docs"}),
             ("docs/tutorials/05-model-porting/model-porting.md", {"docs"}),
             ("data/resource/aiboxresource_bm1688/model_template/yolov8_det.json", {"frontend"} | AGENT),
             ("data/resource/aiboxresource_x86/layout/actions.json", {"x86", "frontend"} | AGENT),
@@ -71,13 +86,13 @@ class RoutingTests(unittest.TestCase):
             ("scripts/static_analysis.sh", {"cppcheck"}),
             ("test/test_static_analysis.py", {"cppcheck"}),
             (".cppcheck-suppressions", {"cppcheck"}),
-            (".github/workflows/pr-checks.yml", SUITES | {"workflow_tests"}),
-            (".github/workflows/ci-build-and-test.yml", SUITES | {"workflow_tests"}),
-            ("scripts/pr-validation-scope.py", SUITES | {"workflow_tests"}),
-            ("test/test_x86_workflow.py", SUITES | {"workflow_tests"}),
-            ("scripts/format_check.sh", SUITES | {"workflow_tests"}),
-            (".github/workflows/ci-build-rockchip.yml", SUITES),
-            ("new-component/manifest.toml", SUITES),
+            (".github/workflows/pr-checks.yml", SUITES),
+            (".github/workflows/ci-build-and-test.yml", SUITES),
+            ("scripts/pr-validation-scope.py", SUITES),
+            ("test/test_x86_workflow.py", {"workflow_tests"}),
+            ("scripts/format_check.sh", {"workflow_tests"}),
+            (".github/workflows/ci-build-rockchip.yml", FALLBACK),
+            ("new-component/manifest.toml", FALLBACK),
         ):
             with self.subTest(path=path):
                 self.assertEqual(select_checks([("M", path)]), expected)
@@ -92,6 +107,11 @@ class RoutingTests(unittest.TestCase):
         changes = [("M", "docs/guide/build.md"), ("A", "src/web/src/App.vue"),
                    ("A", "src/app/main.cc"), ("D", "test/agent/test_agent_workflow.py")]
         self.assertEqual(select_checks(changes), {"docs", "frontend", "x86", "format", "cppcheck"} | AGENT)
+
+    def test_independent_tools_keep_their_own_checks_on_mixed_changes(self):
+        changes = [("D", "tools/customer_journey_quick.py"), ("A", "tools/vlm_eval/test_parser.py"),
+                   ("M", "test/push-test-service/package.json"), ("M", "scripts/format_check.sh")]
+        self.assertEqual(select_checks(changes), {"journey", "vlm_eval", "push_service", "workflow_tests"})
 
     def test_templates_do_not_mask_other_changes(self):
         template = ".github/pull_request_template.md"
@@ -108,7 +128,7 @@ class RoutingTests(unittest.TestCase):
         for shared in ("tools/agent_workflow.py", "tools/remote_access.py", "unknown.txt"):
             with self.subTest(shared=shared):
                 changes = [("M", "tools/rknn/" + Path(shared).name), ("M", shared)]
-                self.assertEqual(select_checks(changes), SUITES if shared == "unknown.txt" else AGENT)
+                self.assertEqual(select_checks(changes), FALLBACK if shared == "unknown.txt" else AGENT)
 
 
 class GitScopeTests(unittest.TestCase):

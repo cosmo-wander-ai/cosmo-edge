@@ -8,7 +8,7 @@ import subprocess
 
 
 # Several check suites read inputs outside their own directory.
-INPUTS = {
+FALLBACK_INPUTS = {
     "x86": (
         "CMakeLists.txt", "cmake/*", "toolchains/*", "3rd/*",
         "prebuild/ffmpeg/x86_64/*", "scripts/build_cpu*.sh", "data/resource/aiboxresource_x86/*",
@@ -17,14 +17,10 @@ INPUTS = {
         "test/*.cc", "test/*.cpp", "test/*.h", "test/*.hpp", "test/*.inl",
     ),
     "docs": (
-        "docs/*", "package.json", "package-lock.json",
+        "docs/*", ".github/release-notes/*.md", "package.json", "package-lock.json",
         "scripts/generate-gitee-readme.mjs", "scripts/copy-static-benchmark-assets.mjs",
         "scripts/generate-v1.1-benchmark-pages.mjs",
         "scripts/validate-public-v1.1-multistream-benchmark.mjs",
-        "tools/scenario-bench/package-lock.json", "tools/scenario-bench/src/cli.js",
-        "tools/scenario-bench/src/step-evaluator.js", "tools/scenario-bench/src/metrics-sampler.js",
-        "tools/scenario-bench/src/report-writer.js", "tools/scenario-bench/src/vlm-readiness.js",
-        "tools/scenario-bench/src/scenario-package.js", "tools/scenario-bench/src/task-runner.js",
     ),
     "frontend": (
         "src/web/*", "data/resource/*", "cmake/web_frontend.cmake",
@@ -44,15 +40,23 @@ CPPCHECK_INPUTS = (
     ".cppcheck-suppressions", "scripts/static_analysis.sh",
     "tools/cppcheck/*", "test/test_static_analysis.py",
 )
-# The routing suite also exercises the formatter's Git file selection.
-WORKFLOW_TEST_INPUTS = {
+# Keep the existing fallback for unclassified paths. Independent tools have
+# their own suites and do not need to run on every unrelated change.
+SUITE_INPUTS = {
+    **FALLBACK_INPUTS,
+    "journey": ("tools/customer_journey*.py", "tools/customer_journey*_xlsx.mjs",
+                "test/customer-journey/*"),
+    "push_service": ("test/push-test-service/*",),
+    "vlm_eval": ("tools/vlm_eval/*",),
+    "package_profile": ("scripts/verify_package_contents.py", "test/test_package_profile.py"),
+    "workflow_tests": ("scripts/format_check.sh", "test/test_x86_workflow.py"),
+}
+ROUTING_INPUTS = {
     ".github/workflows/ci-build-and-test.yml",
     ".github/workflows/pr-checks.yml",
     "scripts/pr-validation-scope.py",
-    "scripts/format_check.sh",
-    "test/test_x86_workflow.py",
 }
-CHECKS = (*INPUTS, "agent_windows", "format", "cppcheck", "workflow_tests")
+CHECKS = (*SUITE_INPUTS, "agent_windows", "format", "cppcheck")
 # Keep unfamiliar .github files on the conservative fallback.
 NO_SUITE_INPUTS = {
     ".github/pull_request_template.md",
@@ -98,12 +102,12 @@ def select_checks(changes):
     """Return the union of checks for (status, path) pairs."""
     checks = set()
     for status, path in changes:
-        if path in WORKFLOW_TEST_INPUTS:
-            checks.add("workflow_tests")
         if path in NO_SUITE_INPUTS:
             continue
-        path_checks = {check for check, patterns in INPUTS.items()
+        path_checks = {check for check, patterns in SUITE_INPUTS.items()
                        if any(fnmatchcase(path, pattern) for pattern in patterns)}
+        if path in ROUTING_INPUTS:
+            path_checks.update(SUITE_INPUTS)
         if "/" not in path and path.endswith(".md"):
             path_checks.add("docs")
         if path.startswith("src/") and not path.startswith("src/web/"):
@@ -111,9 +115,8 @@ def select_checks(changes):
         analyzer_input = any(fnmatchcase(path, pattern) for pattern in CPPCHECK_INPUTS)
         if analyzer_input:
             path_checks.add("cppcheck")
-        # Unknown inputs and workflow edits conservatively run the routed suites.
         if not path_checks:
-            path_checks.update(INPUTS)
+            path_checks.update(FALLBACK_INPUTS)
         if "agent" in path_checks:
             resource = PurePosixPath("/", path)
             rknn_artifact = any(resource.match(pattern) for pattern in RKNN_ARTIFACTS)
