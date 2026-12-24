@@ -110,13 +110,10 @@ private:
         SessionState state{SessionState::kOpen};
     };
 
-    static bool IsPurposeValid(UploadPurpose purpose);
     static bool IsSha256Valid(const std::string& sha256);
     static bool IsClientRequestIdValid(const std::string& client_request_id);
     static bool NormalizeOriginalName(const std::string& input, std::string& output);
-    static bool IsUuidLike(const std::string& value);
     static std::string MakeOpaqueReference(const Session& session);
-    static bool ComputeSha256(int fd, std::string& digest);
     static bool InspectRegularFile(const std::string& path, std::uint64_t max_size, std::uint64_t& size,
                                    std::string& sha256);
     static util::ErrorEnum AppendRegularFile(const std::string& source_path, int destination_fd,

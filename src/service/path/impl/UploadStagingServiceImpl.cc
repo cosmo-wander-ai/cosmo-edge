@@ -13,7 +13,6 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <initializer_list>
 #include <iomanip>
 #include <limits>
 #include <new>
@@ -39,6 +38,18 @@ namespace {
     constexpr const char* kManifestName      = ".session.json";
     constexpr const char* kManifestTempName  = ".session.json.tmp";
     constexpr std::uint32_t kManifestVersion = 1;
+
+    constexpr std::pair<UploadPurpose, std::string_view> kUploadPurposes[] = {
+        {UploadPurpose::kModelComponent, "model-component"},
+        {UploadPurpose::kModelArchive, "model-archive"},
+        {UploadPurpose::kVideo, "video"},
+        {UploadPurpose::kFaceImport, "face-import"},
+        {UploadPurpose::kAudio, "audio"},
+        {UploadPurpose::kAlgorithm, "algorithm"},
+        {UploadPurpose::kUpgrade, "upgrade"},
+        {UploadPurpose::kImage, "image"},
+        {UploadPurpose::kModelAuthorizationCertificate, "model-authorization-certificate"},
+    };
 
     bool CloseChecked(int fd) {
         if (fd < 0) {
@@ -287,35 +298,17 @@ namespace {
 }  // namespace
 
 std::string_view UploadPurposeName(UploadPurpose purpose) {
-    switch (purpose) {
-        case UploadPurpose::kModelComponent:
-            return "model-component";
-        case UploadPurpose::kModelArchive:
-            return "model-archive";
-        case UploadPurpose::kVideo:
-            return "video";
-        case UploadPurpose::kFaceImport:
-            return "face-import";
-        case UploadPurpose::kAudio:
-            return "audio";
-        case UploadPurpose::kAlgorithm:
-            return "algorithm";
-        case UploadPurpose::kUpgrade:
-            return "upgrade";
-        case UploadPurpose::kImage:
-            return "image";
-        case UploadPurpose::kModelAuthorizationCertificate:
-            return "model-authorization-certificate";
+    for (const auto& [candidate, name] : kUploadPurposes) {
+        if (candidate == purpose) {
+            return name;
+        }
     }
     return {};
 }
 
 bool ParseUploadPurpose(std::string_view value, UploadPurpose& purpose) {
-    for (auto candidate :
-         {UploadPurpose::kModelComponent, UploadPurpose::kModelArchive, UploadPurpose::kVideo,
-          UploadPurpose::kFaceImport, UploadPurpose::kAudio, UploadPurpose::kAlgorithm,
-          UploadPurpose::kUpgrade, UploadPurpose::kImage, UploadPurpose::kModelAuthorizationCertificate}) {
-        if (value == UploadPurposeName(candidate)) {
+    for (const auto& [candidate, name] : kUploadPurposes) {
+        if (name == value) {
             purpose = candidate;
             return true;
         }
@@ -628,7 +621,8 @@ util::ErrorEnum UploadStagingServiceImpl::Begin(const UploadBeginRequest& reques
     const bool exceeds_chunk_policy = config_.max_chunks != 0 && request.total_chunks > config_.max_chunks;
     const auto metadata_bytes =
         SaturatingMultiply(request.total_chunks, static_cast<std::uint64_t>(sizeof(ChunkRecord)));
-    if (request.principal.empty() || request.principal.size() > 256 || !IsPurposeValid(request.purpose) ||
+    if (request.principal.empty() || request.principal.size() > 256 ||
+        UploadPurposeName(request.purpose).empty() ||
         !NormalizeOriginalName(request.original_name, original_name) || request.total_size == 0 ||
         request.total_chunks == 0 || request.total_chunks > request.total_size ||
         !IsSha256Valid(request.sha256) || !IsClientRequestIdValid(request.client_request_id)) {
@@ -1085,22 +1079,6 @@ void UploadStagingServiceImpl::CleanupExpired() {
     RemoveSessions(expired_sessions);
 }
 
-bool UploadStagingServiceImpl::IsPurposeValid(UploadPurpose purpose) {
-    switch (purpose) {
-        case UploadPurpose::kModelComponent:
-        case UploadPurpose::kModelArchive:
-        case UploadPurpose::kVideo:
-        case UploadPurpose::kFaceImport:
-        case UploadPurpose::kAudio:
-        case UploadPurpose::kAlgorithm:
-        case UploadPurpose::kUpgrade:
-        case UploadPurpose::kImage:
-        case UploadPurpose::kModelAuthorizationCertificate:
-            return true;
-    }
-    return false;
-}
-
 bool UploadStagingServiceImpl::IsSha256Valid(const std::string& sha256) {
     if (sha256.empty()) {
         return true;
@@ -1136,10 +1114,6 @@ bool UploadStagingServiceImpl::NormalizeOriginalName(const std::string& input, s
     return std::none_of(output.begin(), output.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
 }
 
-bool UploadStagingServiceImpl::IsUuidLike(const std::string& value) {
-    return IsUuidComponent(value);
-}
-
 std::string UploadStagingServiceImpl::MakeOpaqueReference(const Session& session) {
     std::ostringstream encoded_name;
     encoded_name << std::uppercase << std::hex << std::setfill('0');
@@ -1151,10 +1125,6 @@ std::string UploadStagingServiceImpl::MakeOpaqueReference(const Session& session
         }
     }
     return "upload://" + session.upload_id + "/" + encoded_name.str();
-}
-
-bool UploadStagingServiceImpl::ComputeSha256(int fd, std::string& digest) {
-    return ComputeSha256Pinned(fd, digest);
 }
 
 bool UploadStagingServiceImpl::InspectRegularFile(const std::string& path, std::uint64_t max_size,
@@ -1169,7 +1139,7 @@ bool UploadStagingServiceImpl::InspectRegularFile(const std::string& path, std::
     struct stat after {};
     bool valid = fstat(fd, &before) == 0 && S_ISREG(before.st_mode) && before.st_nlink == 1 &&
                  before.st_size > 0 && static_cast<std::uint64_t>(before.st_size) <= max_size &&
-                 ComputeSha256(fd, sha256) && fstat(fd, &after) == 0 &&
+                 ComputeSha256Pinned(fd, sha256) && fstat(fd, &after) == 0 &&
                  SameIdentity(before, static_cast<std::uint64_t>(after.st_dev),
                               static_cast<std::uint64_t>(after.st_ino)) &&
                  before.st_size == after.st_size;
@@ -1357,7 +1327,7 @@ bool UploadStagingServiceImpl::ValidateRootPath() const {
 bool UploadStagingServiceImpl::OpenValidatedPayload(const Session& session, int flags,
                                                     int& payload_fd) const {
     payload_fd = -1;
-    if (!ValidateRootPath() || !IsUuidLike(session.upload_id) ||
+    if (!ValidateRootPath() || !IsUuidComponent(session.upload_id) ||
         session.session_dir != (fs::path(config_.root_path) / session.upload_id).string() ||
         session.payload_path !=
             (fs::path(config_.root_path) / session.upload_id / session.original_name).string()) {
@@ -1407,7 +1377,7 @@ util::ErrorEnum UploadStagingServiceImpl::ValidateCompletedPayload(Session& sess
     std::string digest;
     const bool valid = fstat(payload_fd, &before) == 0 && before.st_size >= 0 &&
                        static_cast<std::uint64_t>(before.st_size) == session.total_size &&
-                       ComputeSha256(payload_fd, digest) && fstat(payload_fd, &after) == 0 &&
+                       ComputeSha256Pinned(payload_fd, digest) && fstat(payload_fd, &after) == 0 &&
                        SameIdentity(after, session.payload_device, session.payload_inode) &&
                        before.st_size == after.st_size;
     if (!valid) {
@@ -1437,7 +1407,7 @@ util::ErrorEnum UploadStagingServiceImpl::ConsumeBatch(const std::string& princi
                                                        UploadPurpose expected_purpose, bool legacy_references,
                                                        std::vector<StagedFileLease>& leases) {
     CleanupExpired();
-    if (principal.empty() || identifiers.empty() || !IsPurposeValid(expected_purpose)) {
+    if (principal.empty() || identifiers.empty() || UploadPurposeName(expected_purpose).empty()) {
         return util::ErrorEnum::InvalidParam;
     }
 
@@ -1624,7 +1594,7 @@ bool UploadStagingServiceImpl::PersistSession(const Session& session) const {
     if (!config_.persist_sessions) {
         return true;
     }
-    if (!ValidateRootPath() || !IsUuidLike(session.upload_id)) {
+    if (!ValidateRootPath() || !IsUuidComponent(session.upload_id)) {
         return false;
     }
 
@@ -1697,7 +1667,7 @@ bool UploadStagingServiceImpl::RemoveSessionManifest(const Session& session) con
     if (!config_.persist_sessions) {
         return true;
     }
-    if (!ValidateRootPath() || !IsUuidLike(session.upload_id)) {
+    if (!ValidateRootPath() || !IsUuidComponent(session.upload_id)) {
         return false;
     }
     const int session_fd =
@@ -1724,7 +1694,7 @@ std::shared_ptr<UploadStagingServiceImpl::Session> UploadStagingServiceImpl::Loa
     const std::string& upload_id, std::uint64_t& session_device, std::uint64_t& session_inode) const {
     session_device = 0;
     session_inode  = 0;
-    if (!IsUuidLike(upload_id)) {
+    if (!IsUuidComponent(upload_id)) {
         return nullptr;
     }
 
@@ -2057,7 +2027,7 @@ void UploadStagingServiceImpl::RecoverSessions() {
                     break;
                 }
                 std::string id(entry->d_name);
-                if (IsUuidLike(id))
+                if (IsUuidComponent(id))
                     ids.push_back(std::move(id));
             }
         } catch (const std::bad_alloc&) {
@@ -2088,7 +2058,7 @@ void UploadStagingServiceImpl::CleanupOrphans() {
     errno = 0;
     while (auto* entry = readdir(directory)) {
         const std::string name(entry->d_name);
-        if (!IsUuidLike(name)) {
+        if (!IsUuidComponent(name)) {
             continue;
         }
         const int session_fd =

@@ -72,20 +72,31 @@ namespace {
 
 }  // namespace
 
-TEST_CASE("Upload staging binds opaque sessions to owner and consumes once", "[upload-staging]") {
-    UploadPurpose parsed_purpose{};
-    REQUIRE(ParseUploadPurpose("model-component", parsed_purpose));
-    CHECK(parsed_purpose == UploadPurpose::kModelComponent);
-    CHECK(UploadPurposeName(UploadPurpose::kFaceImport) == "face-import");
-    REQUIRE(ParseUploadPurpose("image", parsed_purpose));
-    CHECK(parsed_purpose == UploadPurpose::kImage);
-    CHECK(UploadPurposeName(UploadPurpose::kImage) == "image");
-    CHECK(ParseUploadPurpose("model-authorization-certificate", parsed_purpose));
-    CHECK(parsed_purpose == UploadPurpose::kModelAuthorizationCertificate);
-    CHECK(UploadPurposeName(UploadPurpose::kModelAuthorizationCertificate) ==
-          "model-authorization-certificate");
-    CHECK_FALSE(ParseUploadPurpose("unknown", parsed_purpose));
+TEST_CASE("Upload purposes preserve wire names and reject unknown values", "[upload-staging]") {
+    auto check = [](UploadPurpose purpose, std::string_view name) {
+        CHECK(UploadPurposeName(purpose) == name);
+        UploadPurpose parsed{};
+        REQUIRE(ParseUploadPurpose(name, parsed));
+        CHECK(parsed == purpose);
+    };
+    check(UploadPurpose::kModelComponent, "model-component");
+    check(UploadPurpose::kModelArchive, "model-archive");
+    check(UploadPurpose::kVideo, "video");
+    check(UploadPurpose::kFaceImport, "face-import");
+    check(UploadPurpose::kAudio, "audio");
+    check(UploadPurpose::kAlgorithm, "algorithm");
+    check(UploadPurpose::kUpgrade, "upgrade");
+    check(UploadPurpose::kImage, "image");
+    check(UploadPurpose::kModelAuthorizationCertificate, "model-authorization-certificate");
 
+    UploadPurpose parsed = UploadPurpose::kImage;
+    CHECK_FALSE(ParseUploadPurpose("unknown", parsed));
+    CHECK_FALSE(ParseUploadPurpose("", parsed));
+    CHECK(parsed == UploadPurpose::kImage);
+    CHECK(UploadPurposeName(static_cast<UploadPurpose>(-1)).empty());
+}
+
+TEST_CASE("Upload staging binds opaque sessions to owner and consumes once", "[upload-staging]") {
     TempDirectory temp;
     UploadStagingServiceImpl service(MakeConfig(temp.Path() / "sessions"));
 
