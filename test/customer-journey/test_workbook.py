@@ -112,6 +112,10 @@ class WorkbookTests(unittest.TestCase):
         value = j.read(generated); value['cases'][0]['title'] = 'stale'; j.write(generated, value)
         self.assertEqual(2, subprocess.run(cmd + ['--check'], capture_output=True).returncode)
     def test_export_by_id_with_retries_and_new_rows(self):
+        try:
+            w.artifact_runtime()
+        except ValueError as error:
+            self.skipTest(str(error))
         # Sort the first rows and add a case outside the original table/range.
         mutate(j.DEFAULT_SUITE, self.book, '详细用例', {f'A{self.appendrow}': 'REG-999'}, swap=True, append=self.appendrow)
         before = w.sha256(self.book); run = self.base / 'run'

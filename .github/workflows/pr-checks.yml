@@ -24,6 +24,10 @@ jobs:
       scenario: ${{ steps.audit.outputs.scenario }}
       offline: ${{ steps.audit.outputs.offline }}
       agent: ${{ steps.audit.outputs.agent }}
+      journey: ${{ steps.audit.outputs.journey }}
+      push_service: ${{ steps.audit.outputs.push_service }}
+      vlm_eval: ${{ steps.audit.outputs.vlm_eval }}
+      package_profile: ${{ steps.audit.outputs.package_profile }}
       agent_windows: ${{ steps.audit.outputs.agent_windows }}
       format: ${{ steps.audit.outputs.format }}
       cppcheck: ${{ steps.audit.outputs.cppcheck }}
@@ -59,20 +63,32 @@ jobs:
     if: >-
       needs.policy-audit.outputs.scenario == 'true' ||
       needs.policy-audit.outputs.offline == 'true' ||
+      needs.policy-audit.outputs.journey == 'true' ||
+      needs.policy-audit.outputs.push_service == 'true' ||
+      needs.policy-audit.outputs.vlm_eval == 'true' ||
+      needs.policy-audit.outputs.package_profile == 'true' ||
       needs.policy-audit.outputs.agent == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7
-        if: needs.policy-audit.outputs.scenario == 'true'
+        if: >-
+          needs.policy-audit.outputs.scenario == 'true' ||
+          needs.policy-audit.outputs.push_service == 'true' ||
+          needs.policy-audit.outputs.journey == 'true'
         with:
           node-version: 22
-          cache: npm
+          cache: ${{ needs.policy-audit.outputs.scenario == 'true' && 'npm' || '' }}
           cache-dependency-path: tools/scenario-bench/package-lock.json
 
       - uses: actions/setup-python@v7
-        if: needs.policy-audit.outputs.offline == 'true' || needs.policy-audit.outputs.agent == 'true'
+        if: >-
+          needs.policy-audit.outputs.offline == 'true' ||
+          needs.policy-audit.outputs.agent == 'true' ||
+          needs.policy-audit.outputs.journey == 'true' ||
+          needs.policy-audit.outputs.vlm_eval == 'true' ||
+          needs.policy-audit.outputs.package_profile == 'true'
         with:
           python-version: '3.12'
 
@@ -90,6 +106,33 @@ jobs:
       - name: Test agent workflows and model tooling
         if: needs.policy-audit.outputs.agent == 'true'
         run: python -m unittest discover -s test/agent -p 'test_*.py'
+
+      - name: Test customer journey tooling and check generated suites
+        if: needs.policy-audit.outputs.journey == 'true'
+        run: |
+          # Hosted runners can parse the exporters without the Codex XLSX runtime.
+          node --check tools/customer_journey_xlsx.mjs
+          node --check tools/customer_journey_quick_xlsx.mjs
+          python tools/customer_journey.py compile --check
+          python tools/customer_journey.py compile --check \
+            --workbook test/customer-journey/CosmoEdge-主要功能客户旅程测试用例.xlsx \
+            --output test/customer-journey/quick-suite.json
+          python -m unittest discover -s test/customer-journey -p 'test_*.py' -v
+
+      - name: Test push service
+        if: needs.policy-audit.outputs.push_service == 'true'
+        working-directory: test/push-test-service
+        run: |
+          for file in *.js public/*.js; do node --check "$file"; done
+          npm test
+
+      - name: Test VLM evaluation tooling
+        if: needs.policy-audit.outputs.vlm_eval == 'true'
+        run: python -m unittest discover -s tools/vlm_eval -p 'test_*.py'
+
+      - name: Test package profile validation
+        if: needs.policy-audit.outputs.package_profile == 'true'
+        run: python -m unittest discover -s test -p 'test_package_profile.py'
 
   # ── Windows remains an orchestration, assessment, and SSH entry ───
   agent-windows-routing:
