@@ -115,6 +115,32 @@ with mock.patch.object(dispatch, 'workflow_family', return_value=family), \
             self.assertEqual(parameters["toolchainLock"]["version"], "2.3.2")
             self.assertEqual(parameters["calibrationSource"], video.resolve())
 
+    def test_rknn_admission_tracks_only_selected_configuration_and_materials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run = root / "run"
+            (run / "inputs").mkdir(parents=True)
+            (run / "inputs/model.onnx").write_bytes(b"model")
+            video = run / "inputs/sample.mp4"
+            video.write_bytes(b"video")
+            params = make_contract()["parameters"]
+            config = root / "config/rknn"
+            profile = config / "platforms/rv1126b.json"
+            spec = config / "models/yolov8.json"
+            lock = config / "toolchain-lock.json"
+            for file in (profile, spec, lock):
+                core.atomic_write_json(file, core.load_json(ROOT / file.relative_to(root)))
+            original = core.conversion_input_hashes(params, run, root)
+            core.atomic_write_json(config / "platforms/rk3576.json", {"chip": "rk3576"})
+            core.atomic_write_json(config / "models/other.json", {"name": "other"})
+            self.assertEqual(core.conversion_input_hashes(params, run, root), original)
+            for file in (profile, spec, lock, video):
+                with self.subTest(file=file.name):
+                    previous = file.read_bytes()
+                    file.write_bytes(previous + b"\n")
+                    self.assertNotEqual(core.conversion_input_hashes(params, run, root), original)
+                    file.write_bytes(previous)
+
     def test_model_spec_and_platform_profile_are_independent(self):
         contract = make_contract()
         with tempfile.TemporaryDirectory() as directory:

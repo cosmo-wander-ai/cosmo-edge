@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import agent_workflow as core  # noqa: E402
 import check_onnx_model  # noqa: E402
+import conversion_common as common  # noqa: E402
 import model_conversion_workflow as conversion  # noqa: E402
 
 
@@ -430,6 +431,99 @@ class ModelConversionWorkflowTest(unittest.TestCase):
             route_path.write_text(json.dumps(route), encoding="utf-8")
             with self.assertRaisesRegex(core.WorkflowError, "changed after environment admission"):
                 conversion._read_environment_report(contract_path, run_dir, contract)
+
+    def test_scoped_admission_preserves_execution_identity_and_strict_promotion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run, path, contract = self._make_verifiable_run(Path(directory), "PASS")
+            report_path = run / "environment-report.json"
+            report = core.load_json(report_path)
+            (run / "asset-selection.json").unlink()
+            changed = dict(report["repository"], commit="f" * 40, tree="e" * 40, worktreeFingerprint="new")
+            with mock.patch.object(core, "_git_snapshot", return_value=changed):
+                with self.assertRaisesRegex(core.WorkflowError, "repository state changed"):
+                    common._read_environment_report(path, run, contract)
+                report["conversionInputHashes"] = core.conversion_input_hashes(contract["parameters"], run)
+                core.atomic_write_json(report_path, report)
+                admission = common._read_environment_report(path, run, contract)
+                identity = common.execution_identity(path, run, contract, admission)
+                self.assertEqual(identity["repository"], changed)
+                self.assertEqual(identity["selectedAssets"], [])
+                self.assertEqual(identity["assetDifferences"], [])
+                manifest_path = run / "execution-manifest.json"
+                manifest = core.load_json(manifest_path)
+                manifest.update(identity)
+                core.atomic_write_json(manifest_path, manifest)
+                evidence = conversion.verify_conversion(path, run, contract)
+                self.assertEqual(evidence["developmentVerdict"], "COMPLETE")
+                self.assertEqual(evidence["commit"], changed["commit"])
+                self.assertFalse((run / "asset-selection.json").exists())
+                with self.assertRaisesRegex(core.WorkflowError, "repository state changed"):
+                    conversion.verify_conversion(path, run, contract, record_example=True)
+                seal, reason = conversion.issue_verification_seal(run, evidence)
+                self.assertIsNone(seal)
+                self.assertIn("repository identity", reason)
+
+            sample = run / "inputs/check.npz"
+            sample.write_bytes(b"initial")
+            manifest["runtimeOverrides"] = {
+                "testInput": "inputs/check.npz", "testInputSha256": core.sha256_file(sample),
+            }
+            core.atomic_write_json(manifest_path, manifest)
+            sample.write_bytes(b"modified")
+            self.assertEqual(conversion.verify_conversion(path, run, contract)["developmentVerdict"], "FAILED")
+            (run / "inputs/candidate.onnx").write_bytes(b"changed after doctor")
+            with self.assertRaisesRegex(core.WorkflowError, "sourceModel; rerun assess and doctor"):
+                common._read_environment_report(path, run, contract)
+
+    def test_execution_binds_selection_and_admission_to_verification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run, path, contract = self._make_verifiable_run(Path(directory), "PASS")
+            report = core.load_json(run / "environment-report.json")
+            selection_path = run / "asset-selection.json"
+            original = core.load_json(selection_path)
+            manifest_path = run / "execution-manifest.json"
+            manifest = core.load_json(manifest_path)
+            manifest.update(common.execution_identity(path, run, contract, report))
+            core.atomic_write_json(manifest_path, manifest)
+            core.atomic_write_json(selection_path, {"selectedAssets": [" "], "differences": []})
+            with self.assertRaisesRegex(core.WorkflowError, "selected asset"):
+                common.execution_identity(path, run, contract, report)
+            evidence = conversion.verify_conversion(path, run, contract)
+            self.assertEqual(evidence["selectedAssets"], original["selectedAssets"])
+            self.assertEqual(evidence["assetDifferences"], original["differences"])
+            for key, value in (
+                ("conversionInputHashes", {"sourceModel": "other"}),
+                ("routeAssessmentSha256", "other"),
+                ("toolchain", {"id": "other"}),
+            ):
+                with self.subTest(field=key):
+                    core.atomic_write_json(manifest_path, {**manifest, key: value})
+                    with self.assertRaisesRegex(core.WorkflowError, "differs from doctor"):
+                        conversion.verify_conversion(path, run, contract)
+
+    def test_sophon_admission_ignores_docs_and_unselected_backend(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            contract = make_contract()
+            run, _ = prepare_run(root, contract)
+            params = contract["parameters"]
+            params["quantizeTable"] = "inputs/precision.table"
+            table = run / params["quantizeTable"]
+            table.write_text("index F32\n")
+            script = root / "tools/model_conversion_workflow.py"
+            script.parent.mkdir()
+            script.write_text("# selected")
+            original = core.conversion_input_hashes(params, run, root)
+            (root / "README.md").write_text("unrelated")
+            (root / "tools/rknn").mkdir()
+            (root / "tools/rknn/convert_model.py").write_text("# unrelated")
+            self.assertEqual(core.conversion_input_hashes(params, run, root), original)
+            for file in (script, table):
+                with self.subTest(file=file.name):
+                    previous = file.read_bytes()
+                    file.write_bytes(b"changed")
+                    self.assertNotEqual(core.conversion_input_hashes(params, run, root), original)
+                    file.write_bytes(previous)
 
     def test_previous_execution_manifest_is_archived_before_rerun(self):
         with tempfile.TemporaryDirectory() as directory:

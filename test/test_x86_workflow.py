@@ -43,7 +43,7 @@ class RoutingTests(unittest.TestCase):
             ("tools/scenario-bench/test/example.test.js", {"scenario"}),
             ("scripts/verify-v1.1-vlm-private.mjs", {"scenario"}),
             ("tools/scenario-bench/src/report-writer.js", {"docs", "scenario"}),
-            ("docs/tutorials/05-model-porting/model-porting.md", {"docs"} | AGENT),
+            ("docs/tutorials/05-model-porting/model-porting.md", {"docs"}),
             ("data/resource/aiboxresource_bm1688/model_template/yolov8_det.json", {"frontend"} | AGENT),
             ("data/resource/aiboxresource_x86/layout/actions.json", {"x86", "frontend"} | AGENT),
             ("data/resource/aiboxresource_bm1688/i18n/resource.en-US.json", {"frontend"} | AGENT),

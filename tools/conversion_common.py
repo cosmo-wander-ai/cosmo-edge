@@ -49,7 +49,7 @@ def _validate_shapes(value: Any, field: str) -> list[list[int]]:
 def conversion_parameters(contract: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     if contract["task"] != "model-conversion":
         raise core.WorkflowError("model conversion only supports task=model-conversion")
-    params = contract.get("parameters", {})
+    params = core.route_parameters(contract, run_dir)
     source_model = core.resolve_run_input(
         run_dir, _require_string(params.get("sourceModel"), "parameters.sourceModel")
     )
@@ -127,10 +127,11 @@ def validate_input_sizes(value: Any, input_shapes: list[list[int]]) -> list[list
     return value
 
 
-def _read_environment_report(
+def read_admission_records(
     contract_path: Path, run_dir: Path, contract: dict[str, Any]
-) -> dict[str, Any]:
-    core.read_route_assessment(contract_path, run_dir, contract)
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Check the recorded chain without tying historical evidence to the current checkout."""
+    route = core.read_route_assessment(contract_path, run_dir, contract)
     route_sha256 = core.sha256_file(run_dir / "route-assessment.json")
     report_path = run_dir / "environment-report.json"
     report = core.load_json(report_path)
@@ -138,30 +139,106 @@ def _read_environment_report(
         raise core.WorkflowError("environment-report.json must be an object")
     if report.get("runId") != contract["runId"] or report.get("task") != contract["task"]:
         raise core.WorkflowError("environment report does not belong to this task contract")
-    if report.get("contractSha256") != core.sha256_file(contract_path):
+    if report.get("contractSha256") != route["contractSha256"]:
         raise core.WorkflowError("task contract changed after environment admission; rerun doctor")
     if report.get("routeAssessmentSha256") != route_sha256:
         raise core.WorkflowError("route assessment changed after environment admission; rerun doctor")
     if report.get("environmentVerdict") != "READY":
         raise core.WorkflowError("environment admission is not READY; conversion must not start")
-    admitted_repository = report.get("repository")
-    if not isinstance(admitted_repository, dict):
+    if not isinstance(report.get("repository"), dict):
         raise core.WorkflowError("environment report does not freeze repository working state; rerun doctor")
-    current_repository = core._git_snapshot()
-    for field in ("commit", "tree", "worktreeFingerprint"):
-        if admitted_repository.get(field) != current_repository.get(field):
-            raise core.WorkflowError(
-                "repository state changed after environment admission; rerun doctor"
-            )
+    if "conversionInputHashes" in report:
+        hashes = report["conversionInputHashes"]
+        if not isinstance(hashes, dict) or not hashes.get("sourceModel"):
+            raise core.WorkflowError("invalid conversion input hashes; rerun doctor")
     toolchain = report.get("toolchain")
     if not isinstance(toolchain, dict) or not toolchain.get("id"):
         raise core.WorkflowError("environment report does not freeze a complete toolchain identity")
+    return route, report
+
+
+def _read_environment_report(
+    contract_path: Path, run_dir: Path, contract: dict[str, Any], *, require_frozen_repository: bool = False
+) -> dict[str, Any]:
+    route, report = read_admission_records(contract_path, run_dir, contract)
+    if "conversionInputHashes" in report:
+        params = core.route_parameters(contract, run_dir, route)
+        current = core.conversion_input_hashes(params, run_dir)
+        admitted = report["conversionInputHashes"]
+        if current != admitted:
+            changed = sorted(
+                key for key in current.keys() | admitted.keys() if current.get(key) != admitted.get(key)
+            )
+            action = "rerun assess and doctor" if "sourceModel" in changed else "rerun doctor"
+            raise core.WorkflowError(
+                f"conversion inputs changed after environment admission: {', '.join(changed)}; {action}"
+            )
+    # Older admissions cannot prove which subset of the repository was used.
+    if (
+        require_frozen_repository
+        or contract["acceptance"].get("promoteExample")
+        or "conversionInputHashes" not in report
+    ):
+        current_repository = core._git_snapshot()
+        if any(
+            report["repository"].get(key) != current_repository.get(key)
+            for key in ("commit", "tree", "worktreeFingerprint")
+        ):
+            raise core.WorkflowError("repository state changed after environment admission; rerun doctor")
     return report
+
+
+def execution_identity(
+    contract_path: Path, run_dir: Path, contract: dict[str, Any], environment: dict[str, Any]
+) -> dict[str, Any]:
+    # Record the executing checkout, even when unrelated edits allow doctor reuse.
+    repository = core._git_snapshot()
+    selection = _read_asset_selection(run_dir)
+    return {
+        "runId": contract["runId"],
+        "task": contract["task"],
+        "commit": repository["commit"],
+        "tree": repository["tree"],
+        "repository": repository,
+        "contractSha256": core.sha256_file(contract_path),
+        "routeAssessment": "route-assessment.json",
+        "routeAssessmentSha256": environment["routeAssessmentSha256"],
+        "conversionInputHashes": environment.get("conversionInputHashes"),
+        "dataFlow": _data_flow_record(contract),
+        "selectedAssets": core.redact_data(selection["selectedAssets"]),
+        "assetDifferences": core.redact_data(selection["differences"]),
+    }
+
+
+def read_execution_manifest(
+    contract_path: Path, run_dir: Path, contract: dict[str, Any], environment: dict[str, Any]
+) -> dict[str, Any]:
+    manifest = core.load_json(run_dir / "execution-manifest.json")
+    if not isinstance(manifest, dict) or manifest.get("status") != "COMPLETE":
+        raise core.WorkflowError("execution-manifest.json is absent or not COMPLETE")
+    if (
+        manifest.get("runId") != contract["runId"]
+        or manifest.get("contractSha256") != core.sha256_file(contract_path)
+    ):
+        raise core.WorkflowError("execution manifest does not match the current contract")
+    for key in ("routeAssessmentSha256", "conversionInputHashes"):
+        if manifest.get(key) != environment.get(key):
+            raise core.WorkflowError(f"execution manifest differs from doctor: {key}; rerun conversion")
+    toolchain = manifest.get("toolchain")
+    if not isinstance(toolchain, dict) or toolchain.get("id") != environment["toolchain"]["id"]:
+        raise core.WorkflowError("execution toolchain differs from doctor; rerun conversion")
+    inputs = environment.get("conversionInputHashes")
+    source = manifest.get("source")
+    if inputs and (not isinstance(source, dict) or inputs["sourceModel"] != source.get("sha256")):
+        raise core.WorkflowError("execution source model differs from doctor; rerun conversion")
+    return manifest
 
 
 def _read_asset_selection(run_dir: Path) -> dict[str, Any]:
     path = run_dir / "asset-selection.json"
-    data = core.load_json(path)
+    if not path.exists() and not path.is_symlink():
+        return {"selectedAssets": [], "differences": []}
+    data = core.load_json(core.resolve_run_input(run_dir, path.name))
     if not isinstance(data, dict):
         raise core.WorkflowError("asset-selection.json must be an object")
     selected = data.get("selectedAssets")

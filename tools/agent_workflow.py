@@ -518,17 +518,18 @@ def baseline_report(project_root: Path = PROJECT_ROOT) -> dict[str, Any]:
 
 def _objective_target_chip(contract: dict[str, Any]) -> str | None:
     parameters = contract.get("parameters", {})
-    target = parameters.get("targetChip")
-    if isinstance(target, str) and target.strip():
-        return target.strip().lower()
     device = parameters.get("device")
-    if isinstance(device, dict):
-        mapped = device.get("targetChip")
-        if isinstance(mapped, str) and mapped.strip():
-            return mapped.strip().lower()
-    objective = str(contract.get("userObjective", ""))
-    match = re.search(r"(?i)\b((?:bm|cv|rk|rv)\d+[a-z0-9]*)\b", objective)
-    return match.group(1).lower() if match else None
+    device_chip = device.get("targetChip") if isinstance(device, dict) else None
+    targets = {
+        value.strip().lower()
+        for value in (parameters.get("targetChip"), device_chip)
+        if isinstance(value, str) and value.strip()
+    }
+    if not targets:
+        # ASCII word boundaries also recognize chip names embedded in Chinese text.
+        objective = str(contract.get("userObjective", "")).lower()
+        targets = set(re.findall(r"\b(?:bm|cv|rk|rv)\d+[a-z0-9]*\b", objective, re.ASCII))
+    return next(iter(targets)) if len(targets) == 1 else None
 
 
 def _conversion_toolchain_family(target_chip: str | None) -> str | None:
@@ -558,10 +559,10 @@ def _material_observations(contract: dict[str, Any], run_dir: Path) -> list[dict
         inputs = run_dir / "inputs"
         if inputs.is_dir():
             candidates.extend(
-                path.resolve()
+                resolve_run_input(run_dir, str(path.resolve()))
                 for path in sorted(inputs.iterdir())
                 if path.is_file()
-                and path.suffix.lower() in {".onnx", ".pt", ".pth", ".mlir", ".bmodel"}
+                and path.suffix.lower() in {".onnx", ".pt", ".pth", ".mlir", ".bmodel", ".nn"}
             )
     observations = []
     for path in candidates:
@@ -622,6 +623,7 @@ def assess_task_report(
     route_candidates: list[dict[str, Any]] = []
     recommended_route: str | None = None
     verdict = "READY"
+    resolved = {}
 
     if contract["task"] == "model-conversion":
         available_models = [item for item in materials if item.get("status") == "AVAILABLE"]
@@ -633,11 +635,7 @@ def assess_task_report(
                     "没有模型物料就无法检查格式、输入输出和可行转换路径。",
                 )
             )
-        source_format = available_models[0].get("format") if available_models else None
-        declared_source = contract.get("parameters", {}).get("sourceModel")
-        if len(available_models) > 1 and not (
-            isinstance(declared_source, str) and declared_source.strip()
-        ):
+        elif len(available_models) > 1:
             needs_input.append(
                 _needs_input(
                     "source-model-selection",
@@ -645,7 +643,7 @@ def assess_task_report(
                     "不同源模型会产生不同交付物，智能体不能按文件名排序替用户决定。",
                 )
             )
-        if source_format and source_format != "onnx":
+        elif available_models[0]["format"] != "onnx":
             needs_input.append(
                 _needs_input(
                     "onnx-material",
@@ -654,8 +652,12 @@ def assess_task_report(
                     required_before="route",
                 )
             )
+        else:
+            resolved["sourceModel"] = available_models[0]["path"]
 
         target_chip = _objective_target_chip(contract)
+        if target_chip:
+            resolved["targetChip"] = target_chip
         toolchain_family = _conversion_toolchain_family(target_chip) or (
             "sophon" if not target_chip else None
         )
@@ -780,6 +782,7 @@ def assess_task_report(
         "host": inventory["host"],
         "repository": inventory["repository"],
         "materialObservations": materials,
+        "resolvedParameters": resolved,
         "routeCandidates": route_candidates,
         "recommendedRoute": recommended_route,
         "needsInput": needs_input,
@@ -816,6 +819,23 @@ def read_route_assessment(
             "route assessment is not READY; resolve needsInput and rerun assess before doctor"
         )
     return report
+
+
+def route_parameters(
+    contract: dict[str, Any], run_dir: Path, assessment: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Use the assessed inputs for contracts without explicit model or chip fields."""
+    params = contract.get("parameters", {})
+    fields = ("sourceModel", "targetChip")
+    missing = [key for key in fields if not isinstance(params.get(key), str) or not params[key].strip()]
+    if not missing:
+        return params
+    if assessment is None:
+        assessment = read_route_assessment(run_dir / "task-contract.json", run_dir, contract)
+    resolved = assessment.get("resolvedParameters", {})
+    if not isinstance(resolved, dict) or any(not resolved.get(key) for key in missing):
+        raise WorkflowError("route assessment lacks resolved conversion inputs; rerun assess")
+    return {**params, **{key: resolved[key] for key in missing}}
 
 
 def _check(
@@ -1211,72 +1231,158 @@ def _python_environment_check(
     return True, f"{python_version}; {summary}"
 
 
-def _repository_compatibility_facts(project_root: Path) -> dict[str, Any]:
-    header_path = project_root / "src" / "util" / "NnBackendConstants.h"
-    guide_path = project_root / "docs" / "tutorials" / "05-model-porting" / "model-porting.md"
-    resource_root = project_root / "data" / "resource"
-    rknn_profiles_root = project_root / "config" / "rknn" / "platforms"
-    supported_chips: set[str] = set()
-    platform_profile_chips: set[str] = set()
-    resource_chips: set[str] = set()
-    guide_text = ""
-    missing_sources: list[str] = []
+def _repository_path(root: Path, value: str, directory: str, field: str) -> Path:
+    path = (root / str(value).strip()).resolve()
+    if not _is_relative_to(path, (root / directory).resolve()):
+        raise WorkflowError(f"{field} must stay under {directory}")
+    return path
 
-    if header_path.is_file():
-        header = header_path.read_text(encoding="utf-8", errors="replace")
-        sophon_section = header.split("#elif", 1)[0]
-        declaration = re.search(
-            r"kSupportedChips\[\]\s*=\s*\{(?P<values>[^}]+)\}", sophon_section
+
+def _rknn_profile_path(params: dict[str, Any], target: str, root: Path) -> Path:
+    profile = params.get("platformProfile") or f"config/rknn/platforms/{target.lower()}.json"
+    return _repository_path(root, profile, "config/rknn/platforms", "parameters.platformProfile")
+
+
+def _sophon_resource_configs(root: Path, target: str) -> list[Path]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", target):
+        return []
+    models = root / "data/resource" / f"aiboxresource_{target.lower()}" / "models"
+    return sorted(models.glob("*/config.json"))
+
+
+def _config(path: Path) -> dict[str, Any]:
+    try:
+        data = load_json(path)
+    except WorkflowError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def rknn_input_files(params: dict[str, Any], root: Path) -> dict[str, Path]:
+    """Resolve the same platform, model and calibration dependencies for doctor and conversion."""
+    profile_path = _rknn_profile_path(params, params["targetChip"].strip(), root)
+    paths = {"profilePath": profile_path}
+    lock = _config(profile_path).get("toolchain_lock")
+    if isinstance(lock, str) and lock.strip():
+        paths["toolchainLockPath"] = _repository_path(
+            root, str(profile_path.parent / lock), "config/rknn", "RKNN toolchain lock"
         )
-        if declaration:
-            supported_chips.update(
-                value.upper()
-                for value in re.findall(r'"([A-Za-z0-9_-]+)"', declaration.group("values"))
-            )
-        else:
-            missing_sources.append("supported-chip constants")
-    else:
-        missing_sources.append("src/util/NnBackendConstants.h")
+    name = str(params.get("modelName", "")).strip()
+    if not name:
+        return paths
+    models = "config/rknn/models"
+    paths["specPath"] = _repository_path(
+        root, params.get("modelSpec") or f"{models}/{name}.json", models, "parameters.modelSpec"
+    )
+    spec = _config(paths["specPath"])
+    if spec.get("model_type") == "classify" and str(params.get("quantization", "")).strip().upper() == "INT8":
+        calibration = spec.get("calibration")
+        detector = calibration.get("person_detector_model") if isinstance(calibration, dict) else None
+        if not isinstance(detector, str) or not detector.strip():
+            raise WorkflowError("classifier model spec must declare calibration.person_detector_model")
+        paths["personDetectorSpecPath"] = _repository_path(
+            root, params.get("personDetectorSpec") or f"{models}/{detector}.json",
+            models, "parameters.personDetectorSpec",
+        )
+        source = _config(paths["personDetectorSpecPath"]).get("source_repository_path")
+        if not isinstance(source, str) or not source.strip():
+            raise WorkflowError("classifier calibration person-detector spec has no source path")
+        paths["personDetector"] = _repository_path(
+            root, params.get("personDetector") or source, "data/resource", "parameters.personDetector"
+        )
+    return paths
 
-    if rknn_profiles_root.is_dir():
-        for profile_path in rknn_profiles_root.glob("*.json"):
-            try:
-                profile = load_json(profile_path)
-            except WorkflowError:
-                continue
-            if (
-                isinstance(profile, dict)
-                and profile.get("backend") == "rknn"
-                and isinstance(profile.get("chip"), str)
-            ):
-                chip = profile["chip"].strip().upper()
-                supported_chips.add(chip)
-                platform_profile_chips.add(chip)
-    else:
-        missing_sources.append("config/rknn/platforms")
 
-    if resource_root.is_dir():
-        for config_path in resource_root.rglob("*.json"):
-            try:
-                config = load_json(config_path)
-            except WorkflowError:
-                continue
-            if isinstance(config, dict) and isinstance(config.get("chip_type"), str):
-                resource_chips.add(config["chip_type"].strip().upper())
-    else:
-        missing_sources.append("data/resource")
+def rknn_calibration_source(params: dict[str, Any], run_dir: Path) -> Path | None:
+    if str(params.get("quantization", "")).strip().upper() != "INT8":
+        return None
+    if params.get("calibrationSource"):
+        return resolve_run_input(run_dir, params["calibrationSource"])
+    videos = [
+        path for path in (run_dir / "inputs").glob("*")
+        if path.is_file() and path.suffix.lower() in {".mp4", ".mov", ".mkv", ".avi"}
+    ]
+    if len(videos) != 1:
+        raise WorkflowError(
+            "INT8 RKNN conversion requires parameters.calibrationSource or exactly one input video"
+        )
+    return resolve_run_input(run_dir, str(videos[0].resolve()))
 
-    if guide_path.is_file():
-        guide_text = guide_path.read_text(encoding="utf-8", errors="replace").upper()
+
+def conversion_input_hashes(
+    params: dict[str, Any], run_dir: Path, project_root: Path = PROJECT_ROOT
+) -> dict[str, str]:
+    """Bind admission to the conversion inputs, independent of unrelated checkout changes."""
+    tools = project_root / "tools"
+    paths = [
+        tools / "agent_workflow.py", tools / "conversion_common.py",
+        tools / "conversion_workflow_dispatch.py", tools / "check_onnx_model.py",
+    ]
+    target = params["targetChip"].strip().lower()
+    material = {"sourceModel": resolve_run_input(run_dir, params["sourceModel"])}
+    if _conversion_toolchain_family(target) == "rknn":
+        files = rknn_input_files(params, project_root)
+        paths.extend(files.values())
+        paths.extend([tools / "rknn/agent_conversion_workflow.py", tools / "rknn/convert_model.py"])
+        spec = _config(files["specPath"]) if "specPath" in files else {}
+        conversion = spec.get("conversion")
+        if isinstance(conversion, dict) and conversion.get("output_adapter") == "yolo_dfl_6head_v1":
+            paths.extend([tools / "rknn/convert_onnx_opset.py", tools / "rknn/extract_yolov8_heads.py"])
+        calibration = rknn_calibration_source(params, run_dir)
+        if calibration:
+            material["calibrationSource"] = calibration
+            paths.append(tools / "rknn/prepare_validation_data.py")
+            if "personDetector" in files:
+                paths.append(tools / "rknn/convert_onnx_opset.py")
     else:
-        missing_sources.append("model-porting guide")
-    return {
-        "supportedChips": supported_chips,
-        "platformProfileChips": platform_profile_chips,
-        "resourceChips": resource_chips,
-        "guideText": guide_text,
-        "missingSources": missing_sources,
-    }
+        paths.extend([tools / "model_conversion_workflow.py", project_root / "src/util/NnBackendConstants.h"])
+        paths.extend(_sophon_resource_configs(project_root, target))
+        if params.get("outputKind") == "model-package":
+            paths.append(tools / "model_package_validation.py")
+        toolchain = params.get("toolchain")
+        if isinstance(toolchain, dict) and toolchain.get("layout") == "source-tree":
+            paths.append(tools / "source_toolchain.py")
+        for field in ("quantizeTable", "calibrationTable", "testInput"):
+            if params.get(field):
+                material[field] = resolve_run_input(run_dir, params[field])
+    hashes = {key: sha256_file(path) for key, path in material.items()}
+    for path in paths:
+        if path.is_file():
+            hashes[path.relative_to(project_root).as_posix()] = sha256_file(path)
+    return hashes
+
+
+def _chip_facts(
+    project_root: Path, target: str, params: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """Only the selected backend's technical inputs can establish a chip mapping."""
+    unknown = []
+    mismatches = []
+    if _conversion_toolchain_family(target) == "rknn":
+        profile = _config(_rknn_profile_path(params, target, project_root))
+        if profile.get("backend") != "rknn":
+            unknown.append(f"an RKNN platform profile for targetChip={target}")
+        conversion = profile.get("conversion")
+        for key, value in (
+            ("chip", profile.get("chip")),
+            ("conversion.target_platform", conversion.get("target_platform") if isinstance(conversion, dict) else None),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                unknown.append(f"RKNN profile {key}")
+            elif value.strip().upper() != target:
+                mismatches.append(f"targetChip={target} conflicts with RKNN profile {key}={value}")
+    else:
+        header_path = project_root / "src/util/NnBackendConstants.h"
+        header = header_path.read_text(encoding="utf-8") if header_path.is_file() else ""
+        declaration = re.search(r"kSupportedChips\[\]\s*=\s*\{([^}]+)\}", header.split("#elif", 1)[0])
+        if not declaration or f'"{target}"' not in declaration.group(1).upper():
+            unknown.append(f"code support for targetChip={target}")
+        if not any(
+            str(_config(path).get("chip_type", "")).strip().upper() == target
+            for path in _sophon_resource_configs(project_root, target)
+        ):
+            unknown.append(f"a repository resource example for targetChip={target}")
+    return unknown, mismatches
 
 
 def _artifact_chip_fact(source_path: Path, params: dict[str, Any]) -> tuple[str | None, str]:
@@ -1305,7 +1411,7 @@ def compatibility_matrix_check(
     project_root: Path = PROJECT_ROOT,
 ) -> dict[str, Any]:
     target = target_chip.strip().upper()
-    facts = _repository_compatibility_facts(project_root)
+    unknown, mismatches = _chip_facts(project_root, target, params)
     suffix = source_path.suffix.lower()
     artifact_type = "model.nn" if source_path.name.lower() == "model.nn" else suffix or "unknown"
     artifact_chip, artifact_source = _artifact_chip_fact(source_path, params)
@@ -1316,7 +1422,6 @@ def compatibility_matrix_check(
         else target
     )
 
-    mismatches = []
     if toolchain_chip != target:
         mismatches.append(f"targetChip={target} conflicts with toolchainChip={toolchain_chip}")
     if artifact_chip and artifact_chip != target:
@@ -1340,22 +1445,6 @@ def compatibility_matrix_check(
             owner="task-contract",
         )
 
-    unknown = list(facts["missingSources"])
-    if target not in facts["supportedChips"]:
-        unknown.append(f"code support for targetChip={target}")
-    if _conversion_toolchain_family(target) == "rknn":
-        if target not in facts["platformProfileChips"]:
-            unknown.append(f"an RKNN platform profile for targetChip={target}")
-    elif target not in facts["resourceChips"]:
-        unknown.append(f"a repository resource example for targetChip={target}")
-    guide_text = facts["guideText"]
-    required_guide_tokens = (
-        (".ONNX", ".RKNN")
-        if _conversion_toolchain_family(target) == "rknn"
-        else (".ONNX", ".BMODEL", "MODEL.NN")
-    )
-    if target not in guide_text or not all(token in guide_text for token in required_guide_tokens):
-        unknown.append(f"model-porting documentation for targetChip={target} and artifact types")
     if suffix == ".bmodel" and not artifact_chip:
         unknown.append("inspected chip metadata for the .bmodel artifact")
     elif suffix == ".nn" and not artifact_chip:
@@ -1387,7 +1476,7 @@ def compatibility_matrix_check(
         "PASS",
         (
             f"targetChip={target} matches the {artifact_detail}, toolchainChip={toolchain_chip}, "
-            "and repository code, platform/resource mapping, and model-porting facts."
+            "and the selected platform or resource mapping."
         ),
     )
 
@@ -1407,7 +1496,10 @@ def task_environment_report(
         route_assessment = read_route_assessment(contract_path, run_dir, contract)
         route_assessment_sha256 = sha256_file(run_dir / "route-assessment.json")
     inventory = host_inventory(project_root)
-    params = contract.get("parameters", {})
+    params = (
+        route_parameters(contract, run_dir, route_assessment)
+        if route_assessment else contract.get("parameters", {})
+    )
     checks: list[dict[str, Any]] = []
     toolchain_family = (
         _conversion_toolchain_family(str(params.get("targetChip", "")))
@@ -1501,12 +1593,17 @@ def task_environment_report(
         checks.append(_check("C3", "PASS", "Task-recorded host tools are available."))
 
     toolchain: dict[str, Any] | None = None
+    input_hashes = {}
     if task == "model-conversion":
         source_model = params.get("sourceModel")
         target_chip = params.get("targetChip")
         _require_nonempty_string(source_model, "parameters.sourceModel")
         _require_nonempty_string(target_chip, "parameters.targetChip")
         source_path = resolve_run_input(run_dir, source_model)
+        input_hashes = conversion_input_hashes(params, run_dir, project_root)
+        observations = route_assessment.get("materialObservations", [])
+        if observations and observations[0].get("sha256") != input_hashes["sourceModel"]:
+            raise WorkflowError("source model changed after route assessment; rerun assess")
         checks.append(
             compatibility_matrix_check(source_path, target_chip, params, project_root)
         )
@@ -1795,6 +1892,7 @@ def task_environment_report(
         "authority": redact_data(contract["authority"]),
         "host": inventory["host"],
         "repository": inventory["repository"],
+        "conversionInputHashes": input_hashes,
         "checks": public_checks,
         "toolchain": toolchain,
         "needsInput": needs_input,
@@ -1974,6 +2072,10 @@ def create_task_run(
         "authority": authority,
         "parameters": parameters,
     }
+    if task == "model-conversion" and not parameters.get("targetChip"):
+        inferred = _objective_target_chip(contract)
+        if inferred:
+            parameters["targetChip"] = inferred
     validate_contract(contract)
     contract_path = run_dir / "task-contract.json"
     atomic_write_json(contract_path, contract)
@@ -2132,6 +2234,8 @@ def start_main(arguments: list[str]) -> int:
             print(f"[NEEDS_INPUT] {item['question']}")
         if result["remoteConnectionAllowed"]:
             print("Next: connect to the declared development environment for read-only inspection.")
+        elif result["routeVerdict"] == "READY":
+            print("Next: run doctor for the selected task on the execution host.")
         else:
             print("Next: resolve needsInput, record any explicit authority, then rerun assess before doctor.")
     return 0
