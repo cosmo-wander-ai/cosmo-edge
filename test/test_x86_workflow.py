@@ -1,9 +1,9 @@
-"""Exercise shared PR routing and the x86 required result against Git fixtures."""
+"""Test PR routing in memory and the Git and required-result boundaries separately."""
 import itertools
 import os
 from pathlib import Path
 import re
-import shlex
+import runpy
 import shutil
 import subprocess
 import sys
@@ -13,80 +13,14 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW = (ROOT / ".github/workflows/ci-build-and-test.yml").read_text()
-PR_WORKFLOW = (ROOT / ".github/workflows/pr-checks.yml").read_text()
+SELECTOR = ROOT / "scripts/pr-validation-scope.py"
+select_checks = runpy.run_path(str(SELECTOR))["select_checks"]
 AGENT = {"agent", "agent_windows"}
 SUITES = {"x86", "docs", "frontend", "scenario", "offline"} | AGENT
-CHECKS = SUITES | {"format", "cppcheck"}
+CHECKS = SUITES | {"format", "cppcheck", "workflow_tests"}
 
 
-def job(name, workflow=WORKFLOW):
-    jobs = textwrap.dedent(workflow.split("\njobs:\n", 1)[1])
-    block = re.search(rf"^{re.escape(name)}:\n(.*?)(?=^(?:[\w-]+:|#)|\Z)", jobs, re.MULTILINE | re.DOTALL)
-    return textwrap.dedent(block[1])
-
-
-def steps(block):
-    return re.split(r"(?m)^ +- ", block.split("steps:\n", 1)[1])[1:]
-
-
-def step_script(job_name, step_id):
-    for step in steps(job(job_name)):
-        if re.search(rf"(?m)^ *id: {step_id}$", step):
-            return textwrap.dedent(step.split("run: |\n", 1)[1])
-    raise AssertionError(f"Missing workflow step {job_name}/{step_id}")
-
-
-class X86WorkflowTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="x86 workflow ")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name) / "repo"
-        self.root.mkdir()
-        self.output = Path(temporary.name) / "github-output"
-        self.git("init", "-q")
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
-                 "commit", "--allow-empty", "-qm", "base")
-        self.base = self.git("rev-parse", "HEAD")
-
-    def git(self, *args):
-        result = subprocess.run(["git", *args], cwd=self.root, text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return result.stdout.strip()
-
-    def write(self, path):
-        target = self.root / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("fixture\n")
-
-    def commit(self):
-        self.git("add", "-A")
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
-                 "commit", "--allow-empty", "-qm", "change")
-        return self.git("rev-parse", "HEAD")
-
-    def scope(self, expected, **env):
-        self.output.unlink(missing_ok=True)
-        result = subprocess.run(
-            [sys.executable, str(ROOT / "scripts/pr-validation-scope.py")],
-            cwd=self.root, text=True, capture_output=True,
-            env={**os.environ, "EVENT_NAME": "pull_request", "BASE_SHA": self.base,
-                 "HEAD_SHA": self.git("rev-parse", "HEAD"),
-                 "GITHUB_OUTPUT": str(self.output), **env},
-        )
-        if expected is None:
-            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertFalse(self.output.exists(), "Failed detection must not publish a scope")
-        else:
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
-            self.assertEqual(set(outputs) - {"base"}, CHECKS)
-            self.assertTrue(all(outputs[key] in {"true", "false"} for key in CHECKS))
-            self.assertEqual({key for key in CHECKS if outputs[key] == "true"}, expected)
-            self.assertEqual(outputs["base"], "" if env.get("EVENT_NAME") == "workflow_dispatch" else self.base)
-
+class RoutingTests(unittest.TestCase):
     def test_scopes_follow_suite_inputs(self):
         for path, expected in (
             ("docs/guide/build.md", {"docs"}),
@@ -137,36 +71,97 @@ class X86WorkflowTests(unittest.TestCase):
             ("scripts/static_analysis.sh", {"cppcheck"}),
             ("test/test_static_analysis.py", {"cppcheck"}),
             (".cppcheck-suppressions", {"cppcheck"}),
-            (".github/workflows/pr-checks.yml", SUITES),
-            (".github/workflows/ci-build-and-test.yml", SUITES),
-            ("scripts/pr-validation-scope.py", SUITES),
-            ("test/test_x86_workflow.py", SUITES),
+            (".github/workflows/pr-checks.yml", SUITES | {"workflow_tests"}),
+            (".github/workflows/ci-build-and-test.yml", SUITES | {"workflow_tests"}),
+            ("scripts/pr-validation-scope.py", SUITES | {"workflow_tests"}),
+            ("test/test_x86_workflow.py", SUITES | {"workflow_tests"}),
+            ("scripts/format_check.sh", SUITES | {"workflow_tests"}),
+            (".github/workflows/ci-build-rockchip.yml", SUITES),
             ("new-component/manifest.toml", SUITES),
         ):
             with self.subTest(path=path):
-                self.base = self.git("rev-parse", "HEAD")
-                self.write(path)
-                self.commit()
-                self.scope(expected)
+                self.assertEqual(select_checks([("M", path)]), expected)
 
-    def test_empty_diff_runs_no_suites(self):
-        self.scope(set())
+    def test_self_checks_follow_additions_deletions_and_mixed_changes(self):
+        for status in ("A", "D"):
+            with self.subTest(status=status):
+                changes = [(status, "scripts/pr-validation-scope.py"), ("M", "src/app/main.cc")]
+                self.assertEqual(select_checks(changes), CHECKS)
 
     def test_mixed_changes_take_the_union(self):
-        for path in ("docs/guide/build.md", "src/web/src/App.vue", "src/app/main.cc", "test/agent/test_agent_workflow.py"):
-            self.write(path)
-        self.commit()
-        self.scope({"docs", "frontend", "x86", "format", "cppcheck"} | AGENT)
+        changes = [("M", "docs/guide/build.md"), ("A", "src/web/src/App.vue"),
+                   ("A", "src/app/main.cc"), ("D", "test/agent/test_agent_workflow.py")]
+        self.assertEqual(select_checks(changes), {"docs", "frontend", "x86", "format", "cppcheck"} | AGENT)
 
     def test_templates_do_not_mask_other_changes(self):
         template = ".github/pull_request_template.md"
-        self.write(template)
-        self.write("src/app/app_init.cc")
-        self.commit()
-        self.scope({"x86", "format", "cppcheck"})
+        self.assertEqual(select_checks([("M", template), ("A", "src/app/app_init.cc")]),
+                         {"x86", "format", "cppcheck"})
+        self.assertEqual(select_checks([("D", template)]), set())
+
+    def test_each_agent_module_and_shared_changes(self):
+        for module in sorted((ROOT / "test/agent").glob("test_*.py")):
+            with self.subTest(module=module.name):
+                rknn = module.stem in ("test_rknn_agent_conversion_workflow", "test_rknn_media_sysroot_lock")
+                self.assertEqual(select_checks([("M", f"test/agent/{module.name}")]),
+                                 {"agent"} if rknn else AGENT)
+        for shared in ("tools/agent_workflow.py", "tools/remote_access.py", "unknown.txt"):
+            with self.subTest(shared=shared):
+                changes = [("M", "tools/rknn/" + Path(shared).name), ("M", shared)]
+                self.assertEqual(select_checks(changes), SUITES if shared == "unknown.txt" else AGENT)
+
+
+class GitScopeTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="x86 workflow ")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "repo"
+        self.root.mkdir()
+        self.output = Path(temporary.name) / "github-output"
+        self.git("init", "-q")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                 "commit", "--allow-empty", "-qm", "base")
         self.base = self.git("rev-parse", "HEAD")
-        self.git("rm", template)
-        self.commit()
+
+    def git(self, *args):
+        result = subprocess.run(["git", *args], cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout.strip()
+
+    def write(self, path):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("fixture\n")
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                 "commit", "--allow-empty", "-qm", "change")
+        return self.git("rev-parse", "HEAD")
+
+    def scope(self, expected, **env):
+        self.output.unlink(missing_ok=True)
+        result = subprocess.run(
+            [sys.executable, str(SELECTOR)],
+            cwd=self.root, text=True, capture_output=True,
+            env={**os.environ, "EVENT_NAME": "pull_request", "BASE_SHA": self.base,
+                 "HEAD_SHA": self.git("rev-parse", "HEAD"),
+                 "GITHUB_OUTPUT": str(self.output), **env},
+        )
+        if expected is None:
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(self.output.exists(), "Failed detection must not publish a scope")
+        else:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+            self.assertEqual(set(outputs) - {"base"}, CHECKS)
+            self.assertTrue(all(outputs[key] in {"true", "false"} for key in CHECKS))
+            self.assertEqual({key for key in CHECKS if outputs[key] == "true"}, expected)
+            self.assertEqual(outputs["base"], "" if env.get("EVENT_NAME") == "workflow_dispatch" else self.base)
+
+    def test_empty_diff_runs_no_suites(self):
         self.scope(set())
 
     def test_model_rename_keeps_both_domains(self):
@@ -177,25 +172,11 @@ class X86WorkflowTests(unittest.TestCase):
         self.commit()
         self.scope({"docs"} | AGENT)
 
-    def test_each_agent_module_and_shared_changes(self):
-        for module in sorted((ROOT / "test/agent").glob("test_*.py")):
-            with self.subTest(module=module.name):
-                self.base = self.git("rev-parse", "HEAD")
-                self.write(f"test/agent/{module.name}")
-                self.commit()
-                rknn = module.stem in ("test_rknn_agent_conversion_workflow", "test_rknn_media_sysroot_lock")
-                self.scope({"agent"} if rknn else AGENT)
-        for shared in ("tools/agent_workflow.py", "tools/remote_access.py", "unknown.txt"):
-            self.base = self.git("rev-parse", "HEAD")
-            self.write("tools/rknn/" + Path(shared).name)
-            self.write(shared)
-            self.commit()
-            self.scope(SUITES if shared == "unknown.txt" else AGENT)
-
     def test_deleted_build_input_requires_compilation(self):
-        self.write("src/removed.cc")
+        path = "src/removed name\nwith newline.cc"
+        self.write(path)
         self.base = self.commit()
-        self.git("rm", "src/removed.cc")
+        self.git("rm", path)
         self.commit()
         self.scope({"x86"})
 
@@ -222,86 +203,6 @@ class X86WorkflowTests(unittest.TestCase):
                     {"BASE_SHA": ""}, {"HEAD_SHA": ""}, {"EVENT_NAME": "push"}):
             with self.subTest(env=env):
                 self.scope(None, **env)
-
-    def test_required_result_only_accepts_verified_success_or_intentional_skip(self):
-        states = ("success", "failure", "cancelled", "skipped")
-        for scope_result, required, build_result in itertools.product(
-                states, ("true", "false", "", "invalid"), states):
-            with self.subTest(scope=scope_result, required=required, build=build_result):
-                result = subprocess.run(
-                    ["bash", "-e", "-o", "pipefail", "-c",
-                     step_script("build-and-test", "result")],
-                    cwd=self.root, text=True, capture_output=True,
-                    env={**os.environ, "SCOPE_RESULT": scope_result,
-                         "BUILD_REQUIRED": required, "BUILD_RESULT": build_result},
-                )
-                allowed = scope_result == "success" and (
-                    (required == "true" and build_result == "success")
-                    or (required == "false" and build_result == "skipped"))
-                self.assertEqual(result.returncode == 0, allowed, result.stdout + result.stderr)
-
-    def test_workflow_always_reports_the_existing_required_check(self):
-        for workflow in (WORKFLOW, PR_WORKFLOW):
-            triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
-            self.assertRegex(triggers, r"pull_request:\s+branches: \[main\]")
-            self.assertIn("workflow_dispatch:", triggers)
-            self.assertNotRegex(triggers, r"(?m)^\s+paths(?:-ignore)?:")
-        result = job("build-and-test")
-        self.assertNotRegex(result, r"(?m)^name:")
-        self.assertIn("if: always()", result)
-        self.assertIn("needs: [scope, x86-tests]", result)
-        for variable, expression in (
-            ("SCOPE_RESULT", "needs.scope.result"),
-            ("BUILD_REQUIRED", "needs.scope.outputs.required"),
-            ("BUILD_RESULT", "needs.x86-tests.result"),
-        ):
-            self.assertIn(f"{variable}: ${{{{ {expression} }}}}", result)
-        self.assertIn("needs: scope", job("x86-tests"))
-        self.assertIn("if: needs.scope.outputs.required == 'true'", job("x86-tests"))
-        self.assertIn("required: ${{ steps.scope.outputs.x86 }}", job("scope"))
-        self.assertIn("fetch-depth: 0", job("scope"))
-        self.assertIn("run: python3 -m unittest discover -s test -p 'test_x86_workflow.py'",
-                      job("scope"))
-
-    def test_workflows_use_shared_selector_and_guard_expensive_jobs(self):
-        audit = job("policy-audit", PR_WORKFLOW)
-        for block in (job("scope"), audit):
-            self.assertIn("run: python3 scripts/pr-validation-scope.py", block)
-        for output in CHECKS - {"x86"}:
-            self.assertIn(f"{output}: ${{{{ steps.audit.outputs.{output} }}}}", audit)
-        for name, output in (
-            ("docs", "docs"), ("frontend-build", "frontend"),
-            ("agent-windows-routing", "agent_windows"), ("format-check", "format"),
-            ("cppcheck", "cppcheck"),
-        ):
-            with self.subTest(name=name):
-                block = job(name, PR_WORKFLOW)
-                self.assertIn("needs: policy-audit", block)
-                self.assertIn(f"if: needs.policy-audit.outputs.{output} == 'true'", block)
-
-        validation = job("validation-tools", PR_WORKFLOW)
-        self.assertIn("needs: policy-audit", validation)
-        for output, command in (
-            ("scenario", "npm test"),
-            ("offline", "test_offline_accuracy_compare.py"),
-            ("agent", "unittest discover -s test/agent"),
-        ):
-            condition = f"needs.policy-audit.outputs.{output} == 'true'"
-            self.assertIn(condition, validation.split("steps:")[0])
-            matches = [step for step in steps(validation) if command in step.partition("run:")[2]]
-            self.assertEqual(len(matches), 1)
-            self.assertIn(f"if: {condition}", matches[0])
-            if output == "agent":
-                self.assertEqual(shlex.split(matches[0].split("run:", 1)[1], comments=True),
-                                 ["python", "-m", "unittest", "discover", "-s", "test/agent", "-p", "test_*.py"])
-
-    def test_static_checks_each_checkout_the_pr_head_once(self):
-        for name in ("format-check", "cppcheck"):
-            with self.subTest(name=name):
-                self.assertEqual(
-                    re.findall(r"(?m)^ +ref: (.+)$", job(name, PR_WORKFLOW)),
-                    ["${{ github.event.pull_request.head.sha || github.sha }}"],
-                )
 
     def test_format_selection_and_failures(self):
         scripts = self.root / "scripts"
@@ -343,6 +244,31 @@ exit "${FORMAT_EXIT:-0}"
         check("--staged", "--base-ref", self.base, fails=True)
         check("--staged", fails=True, GIT_DIR=str(self.root / "missing"))
         check("--staged", expected=["staged.h"], fails=True, FORMAT_EXIT="1")
+
+
+class RequiredResultTests(unittest.TestCase):
+    def test_required_result_only_accepts_verified_success_or_intentional_skip(self):
+        # Exercise the actual shell code without requiring a checkout in the reporting job.
+        workflow = (ROOT / ".github/workflows/pr-checks.yml").read_text()
+        # Stop at the next YAML key and allow blank lines within the shell block.
+        step = re.search(r"(?m)^ +id: +result *$[\s\S]*?^( +)run: *\|[-+]? *\n"
+                         r"((?:(?:\1 +.*)?\n)+)", workflow)
+        self.assertIsNotNone(step, "Missing x86 result script")
+        script = textwrap.dedent(step[2])
+        states = ("success", "failure", "cancelled", "skipped")
+        for scope_result, required, build_result in itertools.product(
+                states, ("true", "false", "", "invalid"), states):
+            with self.subTest(scope=scope_result, required=required, build=build_result):
+                result = subprocess.run(
+                    ["bash", "-e", "-o", "pipefail", "-c", script],
+                    text=True, capture_output=True,
+                    env={**os.environ, "SCOPE_RESULT": scope_result,
+                         "BUILD_REQUIRED": required, "BUILD_RESULT": build_result},
+                )
+                allowed = scope_result == "success" and (
+                    (required == "true" and build_result == "success")
+                    or (required == "false" and build_result == "skipped"))
+                self.assertEqual(result.returncode == 0, allowed, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

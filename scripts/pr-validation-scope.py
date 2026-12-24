@@ -44,6 +44,15 @@ CPPCHECK_INPUTS = (
     ".cppcheck-suppressions", "scripts/static_analysis.sh",
     "tools/cppcheck/*", "test/test_static_analysis.py",
 )
+# The routing suite also exercises the formatter's Git file selection.
+WORKFLOW_TEST_INPUTS = {
+    ".github/workflows/ci-build-and-test.yml",
+    ".github/workflows/pr-checks.yml",
+    "scripts/pr-validation-scope.py",
+    "scripts/format_check.sh",
+    "test/test_x86_workflow.py",
+}
+CHECKS = (*INPUTS, "agent_windows", "format", "cppcheck", "workflow_tests")
 # Keep unfamiliar .github files on the conservative fallback.
 NO_SUITE_INPUTS = {
     ".github/pull_request_template.md",
@@ -78,13 +87,19 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
-def select_checks(base, head):
-    checks = set()
+def git_changes(base, head):
     diff = git("diff", "--name-status", "--no-renames", "-z", base, head, "--")
-    fields = diff.split(b"\0")
+    fields = os.fsdecode(diff).split("\0")
     # --no-renames gives exactly one path per status. Paths may contain whitespace.
-    for status, raw_path in zip(fields[::2], fields[1::2]):
-        path = os.fsdecode(raw_path)
+    return zip(fields[::2], fields[1::2])
+
+
+def select_checks(changes):
+    """Return the union of checks for (status, path) pairs."""
+    checks = set()
+    for status, path in changes:
+        if path in WORKFLOW_TEST_INPUTS:
+            checks.add("workflow_tests")
         if path in NO_SUITE_INPUTS:
             continue
         path_checks = {check for check, patterns in INPUTS.items()
@@ -107,7 +122,7 @@ def select_checks(base, head):
             # Platform JSON is also read by the shared compatibility probe.
             if not (rknn_artifact or path.startswith("tools/rknn/") or path in RKNN_TESTS):
                 path_checks.add("agent_windows")
-        if status in (b"A", b"M") and path.endswith((".cc", ".h")):
+        if status in ("A", "M") and path.endswith((".cc", ".h")):
             if not {"3rd", "prebuild", "node_modules"}.intersection(path.split("/")[:-1]):
                 path_checks.add("format")
             if path.startswith(("src/", "test/")):
@@ -120,7 +135,7 @@ def main():
     event = os.environ["EVENT_NAME"]
     if event == "workflow_dispatch":
         base = ""
-        checks = set(INPUTS) | {"agent_windows", "format", "cppcheck"}
+        checks = set(CHECKS)
     elif event == "pull_request":
         base_ref, head_ref = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
         if not base_ref or not head_ref:
@@ -130,13 +145,13 @@ def main():
             for ref in (base_ref, head_ref)
         )
         base = git("merge-base", base_tip, head).decode().strip()
-        checks = select_checks(base, head)
+        checks = select_checks(git_changes(base, head))
     else:
         raise SystemExit(f"Unsupported event: {event}")
 
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print(f"base={base}", file=output)
-        for check in (*INPUTS, "agent_windows", "format", "cppcheck"):
+        for check in CHECKS:
             print(f"{check}={str(check in checks).lower()}", file=output)
     print("Checks selected: " + (", ".join(sorted(checks)) or "none"))
 

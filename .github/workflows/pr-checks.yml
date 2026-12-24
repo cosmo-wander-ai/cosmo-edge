@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       base: ${{ steps.audit.outputs.base }}
+      x86: ${{ steps.audit.outputs.x86 }}
       docs: ${{ steps.audit.outputs.docs }}
       frontend: ${{ steps.audit.outputs.frontend }}
       scenario: ${{ steps.audit.outputs.scenario }}
@@ -39,6 +40,18 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/pr-validation-scope.py >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Test x86 workflow routing and required result
+        if: steps.audit.outputs.workflow_tests == 'true'
+        run: python3 test/test_x86_workflow.py
+
+  x86-tests:
+    needs: policy-audit
+    if: github.event_name == 'pull_request' && needs.policy-audit.outputs.x86 == 'true'
+    permissions:
+      contents: read
+      checks: write
+    uses: ./.github/workflows/ci-build-and-test.yml
 
   # ── Platform-neutral validation tools ─────────────────────────────
   validation-tools:
@@ -214,3 +227,35 @@ jobs:
 
       - name: Test static analysis entrypoint
         run: python3 -m unittest discover -s test -p 'test_static_analysis.py'
+
+  # Keep this required check present even when compilation is not applicable.
+  build-and-test:
+    needs: [policy-audit, x86-tests]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Report required x86 result
+        id: result
+        shell: bash
+        env:
+          SCOPE_RESULT: ${{ needs.policy-audit.result }}
+          BUILD_REQUIRED: ${{ needs.policy-audit.outputs.x86 }}
+          BUILD_RESULT: ${{ needs.x86-tests.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$SCOPE_RESULT" == success ]]; then
+            case "$BUILD_REQUIRED:$BUILD_RESULT" in
+              true:success)
+                echo "Required x86 build and tests passed."
+                exit 0
+                ;;
+              false:skipped)
+                echo "No x86 build inputs changed; compilation was not required."
+                exit 0
+                ;;
+            esac
+          fi
+          echo "x86 validation failed: scope=$SCOPE_RESULT required=$BUILD_REQUIRED build=$BUILD_RESULT" >&2
+          exit 1
