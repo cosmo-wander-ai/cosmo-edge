@@ -51,7 +51,7 @@
         <el-table-column prop="areaName" :label="t('event.areaName')" />
         <el-table-column :label="t('event.alarmTime')" min-width="130">
           <template #default="{ row }">
-            {{ dateFormat(row.timestamp) }}
+            {{ formatEventTime(row.timestamp) }}
           </template>
         </el-table-column>
         <el-table-column :label="t('event.uploadStatus')">
@@ -65,9 +65,9 @@
           <template #default="{ row }">
             <div class="operation-btns">
               <el-button link class="ui-action ui-action-view" @click="layaEventId = row.id; layaVisible = true">{{ t('visualReview.review') }}</el-button>
-              <el-button link @click="handleDetail(row)" class="ui-action ui-action-view">{{ t('action.details') }}</el-button>
+              <el-button link @click="detail = row" class="ui-action ui-action-view">{{ t('action.details') }}</el-button>
               <el-button link class="ui-action ui-action-upload" v-if="runMode != 1 && checkRuku(row)" @click="handleRuku(row)">{{ t('event.captureImageStorage') }}</el-button>
-              <el-button v-if="row.video" link class="ui-action ui-action-play" @click="onCheckVideo(row, 1)">{{ t('event.videoPlayback') }}</el-button>
+              <el-button v-if="row.video" link class="ui-action ui-action-play" @click="playVideo(row)">{{ t('event.videoPlayback') }}</el-button>
               <el-button v-if="runMode != 1" link style="color:red;" :disabled="deleting" @click="handleDelete(row)" class="ui-action ui-action-delete">{{ t('action.delete') }}</el-button>
             </div>
           </template>
@@ -98,13 +98,13 @@
                   <span :title="`${t('field.channelName')}${localeColon}${item.channelName || '—'}`">{{ item.channelName || '—' }}</span>
                   <span :title="`${t('event.areaName')}${localeColon}${item.areaName || '—'}`">{{ item.areaName || '—' }}</span>
                 </div>
-                <time class="event-time" :title="t('event.alarmTime')">{{ dateFormat(item.timestamp) }}</time>
+                <time class="event-time" :title="t('event.alarmTime')">{{ formatEventTime(item.timestamp) }}</time>
               </div>
               <div class="grid-actions">
                 <el-button link class="ui-action ui-action-edit" @click="layaEventId = item.id; layaVisible = true">{{ t('visualReview.review') }}</el-button>
-                <el-button link class="primary-text ui-action ui-action-view" @click="handleDetail(item)">{{ t('action.details') }}</el-button>
+                <el-button link class="primary-text ui-action ui-action-view" @click="detail = item">{{ t('action.details') }}</el-button>
                 <el-button link class="ui-action ui-action-upload" v-if="checkRuku(item)" @click="handleRuku(item)">{{ t('event.captureImageStorage') }}</el-button>
-                <el-button link class="ui-action ui-action-play" v-if="item.video" @click="onCheckVideo(item, 1)">{{ t('event.videoPlayback') }}</el-button>
+                <el-button link class="ui-action ui-action-play" v-if="item.video" @click="playVideo(item)">{{ t('event.videoPlayback') }}</el-button>
                 <el-button v-if="runMode != 1" link class="danger-text ui-action ui-action-delete" :disabled="deleting" @click="handleDelete(item)">{{ t('action.delete') }}</el-button>
               </div>
             </div>
@@ -122,8 +122,8 @@
     </div>
 
     <ruku-dialog v-model:visible="rukuDialogVisible" :rukuData="rukuData" />
-    <detail-dialog v-model:visible="detailDialogVisible" :detailData="detailData" />
-    <video-frequency v-model:visible="videoDialogVisiable" :algorithmCode="currentEvent?.algorithmCode || ''" :closable="false" :url="currentEvent?.video || ''" :structureDataUrl="currentEvent?.videostructured || ''" :title="downloadName" :show-custom-title="false" />
+    <detail-dialog :visible="!!detail" :detail-data="detail || {}" @update:visible="detail = null" />
+    <video-frequency :visible="!!playback" v-bind="playback?.props" @update:visible="playback = null" />
   </div>
 </template>
 
@@ -133,39 +133,27 @@ import { ref, reactive, watch, onMounted, getCurrentInstance } from 'vue'
 import LayaReviewDialog from '../components/LayaReviewDialog.vue'
 import TopBar from '@/components/TopBar.vue'
 import moment from 'moment'
+import { eventProperty, formatEventTime } from '../eventDisplay'
 import detailDialog from '../components/detailDialog.vue'
 import videoFrequency from '@/components/videoPlaying265.vue'
 import rukuDialog from '../components/rukuDialog.vue'
 import { t, localeColon, currentLocale } from '@/i18n'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
-import { useEventRecordPage } from '../useEventRecordPage'
+import { useEventDialogs, useEventFilters, useEventRecordPage } from '../useEventRecordPage'
 
 const { proxy } = getCurrentInstance()
+const { detail, playback, playVideo, closeRemoved } = useEventDialogs(proxy)
+const categories = ['2', '3']
+const { channelOptions, algorithmOptions } = useEventFilters(proxy.$API, categories)
 
 const runMode = ref(0) // 0 单机版 1 联网版
 const topBarRef = ref(null)
-const rawAlgorithmList = ref([])
 const viewType = ref('grid')
 const tableData = ref([])
-const detailDialogVisible = ref(false)
-const detailData = ref({})
-const videoDialogVisiable = ref(false)
 const layaVisible = ref(false)
 const layaEventId = ref('')
-const currentEvent = ref(null)
-const downloadName = ref('')
 const rukuDialogVisible = ref(false)
 const rukuData = ref({})
-
-const algorithmCategoryList = [
-  { labelI18nKey: 'event.categoryFaceBody', value: '1' },
-  { labelI18nKey: 'event.categoryDetection', value: '2' },
-  { labelI18nKey: 'event.categoryDetection', value: '3' },
-  { labelI18nKey: 'event.categoryCounting', value: '8' },
-  { labelI18nKey: 'event.categoryCounting', value: '9' },
-  { labelI18nKey: 'event.categoryVehicle', value: '10' },
-  { labelI18nKey: 'event.categoryCounting', value: '11' }
-]
 
 const topBarData = reactive({
   formList: [
@@ -181,19 +169,14 @@ const topBarData = reactive({
       type: 'select',
       model: 'videoChannelName',
       filterable: true,
-      dataList: [
-        {
-          labelI18nKey: 'common.all',
-          value: ''
-        }
-      ]
+      dataList: channelOptions
     },
     {
       labelI18nKey: 'event.sceneTask',
       type: 'select',
       model: 'algorithmCode',
       filterable: true,
-      dataList: []
+      dataList: algorithmOptions
     },
     {
       labelI18nKey: 'event.uploadStatus',
@@ -231,69 +214,8 @@ const pageData = reactive({
   total: 0
 })
 
-// 日期格式化
-const dateFormat = (value) => {
-  if (!value) return ''
-  return moment(value).format('YYYY-MM-DD HH:mm:ss')
-}
-
 const reportStatusText = (status) => {
   return status === 1 ? t('event.uploaded') : t('event.notUploaded')
-}
-
-// 更新算法下拉列表选项
-const updateAlgorithmOptions = () => {
-  const newAlgorithmList = []
-  rawAlgorithmList.value.forEach((item) => {
-    if (item.algorithmCategory == '2' || item.algorithmCategory == '3') {
-      newAlgorithmList.push({
-        label: resolveResourceAlgorithmName(item),
-        value: item.algorithmId
-      })
-    }
-  })
-  topBarData.formList[2].dataList = [
-    { labelI18nKey: 'common.all', value: '' },
-    ...newAlgorithmList
-  ]
-}
-
-// 获取算法信息
-const getAlgorithmInfo = () => {
-  const params = {
-    pageNum: 1,
-    pageSize: 1000
-  }
-  proxy.$API.algorithmInquire(params).then((res) => {
-    const { resData } = res
-    rawAlgorithmList.value = resData.rows || []
-    updateAlgorithmOptions()
-  })
-}
-
-// 监听语言切换，更新下拉列表名称
-watch(currentLocale, () => {
-  updateAlgorithmOptions()
-})
-
-// 获取通道列表
-const getChannelList = () => {
-  proxy.$API.getChannelList({ pageNum: 1, pageSize: 1000 }).then((res) => {
-    const { resData } = res
-    const channelList = resData.rows.map((item) => {
-      return {
-        label: item.channelName,
-        value: item.channelName
-      }
-    })
-    topBarData.formList[1].dataList = [
-      {
-        labelI18nKey: 'common.all',
-        value: ''
-      },
-      ...channelList
-    ]
-  })
 }
 
 const { eventTableRef, selectedIds: multipleSelections, deleting, allGridSelected, someGridSelected,
@@ -309,71 +231,22 @@ const { eventTableRef, selectedIds: multipleSelections, deleting, allGridSelecte
     pageNum: pageData.pageNum,
     pageSize: pageData.pageSize,
     algorithmCodes: formData.algorithmCode ? [formData.algorithmCode] : [],
-    categorys: ['2', '3'],
+    categorys: categories,
     videoChannelName: formData.videoChannelName || undefined,
     reportStatus:
       formData.reportStatus === '' ? undefined : formData.reportStatus
   }),
   onRemoved: ids => {
-    if (ids.includes(detailData.value?.id)) { detailDialogVisible.value = false; detailData.value = {} }
-    if (ids.includes(currentEvent.value?.id)) { videoDialogVisiable.value = false; currentEvent.value = null }
+    closeRemoved(ids)
     if (ids.includes(rukuData.value?.id)) { rukuDialogVisible.value = false; rukuData.value = {} }
     if (ids.includes(layaEventId.value)) { layaVisible.value = false; layaEventId.value = '' }
   }
 })
 
-const handleDetail = (row) => {
-  detailData.value = row
-  detailDialogVisible.value = true
-}
-
-const onCheckVideo = (detail, type) => {
-  // type 1  播放   2  下载
-  const video = document.createElement('video')
-  video.src = detail.video
-
-  video.onerror = function () {
-    proxy.$message.error(t('event.fileExpired'))
-    // 清理视频元素
-    video.remove()
-  }
-
-  video.oncanplaythrough = function () {
-    if (type === 1) {
-      currentEvent.value = detail
-      videoDialogVisiable.value = true
-      downloadName.value =
-        detail.channelName +
-        '_' +
-        moment(detail.timestamp).format('YYYY-MM-DD HH:mm:ss') +
-        '_' +
-        Math.floor(1000 + Math.random() * 9000) +
-        '_' +
-        detail.algorithmName +
-        '.mp4'
-    } else if (type === 2) {
-      // downloadVideo(detail)
-    }
-    // 清理视频元素
-    video.remove()
-  }
-
-  // 添加超时处理，避免视频一直加载
-  setTimeout(() => {
-    if (video.readyState < 3) {
-      // HAVE_FUTURE_DATA
-      video.remove()
-    }
-  }, 10000) // 10秒超时
-}
-
 const checkRuku = (row) => {
   if (!row?.detectedPicture) return false
-  if (row?.property) {
-    const result = JSON.parse(row.property)
-    return result?.workClothesRecognition || result?.machineMaterial
-  }
-  return false
+  const property = eventProperty(row.property)
+  return property.workClothesRecognition || property.machineMaterial
 }
 
 const handleRuku = (row) => {
@@ -397,8 +270,6 @@ watch(viewType, () => {
 
 // 组件挂载
 onMounted(() => {
-  getAlgorithmInfo()
-  getChannelList()
   const startDate = moment().startOf('day').format('YYYY-MM-DD HH:mm:ss')
   const endDate = moment().endOf('day').format('YYYY-MM-DD HH:mm:ss')
   formData.times = [startDate, endDate]
