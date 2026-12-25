@@ -45,15 +45,31 @@ export function requestConfig(row, credentials) {
 
 export async function probeDevice(api, row, credentials, active = () => true) {
   row.profile = null
-  const endpoints = [...new Set([row.endpoint, ...(row.endpoints || [])].filter(Boolean))].slice(0, 4)
+  const alternative = row.probeAlternative === true
+  if (alternative && (!row.source || !row.profileToken || !row.videoSourceToken ||
+      !row.savedEndpoint || row.endpoint !== row.savedEndpoint)) throw new Error('no_alternative_stream')
+  const endpoints = alternative ? [row.savedEndpoint] :
+    [...new Set([row.endpoint, ...(row.endpoints || [])].filter(Boolean))].slice(0, 4)
   for (let index = 0; index < endpoints.length && active(); index++) {
     try {
-      const result = await api('OnvifProbe', { ...requestConfig(row, credentials), endpoint: endpoints[index] })
+      const request = { ...requestConfig(row, credentials), endpoint: endpoints[index] }
+      if (alternative) request.probeAlternative = true
+      const result = await api('OnvifProbe', request)
       if (!active()) return
-      const profile = chooseProfile(result.profiles || [], row.source ? row.profileToken : '')
+      let profile
+      if (alternative) {
+        // Older servers return only advertised profiles. Never silently save
+        // one of them when the user requested a verified replacement.
+        const candidates = (result.verifiedAlternatives || []).filter(p =>
+          row.videoSourceToken && p.videoSourceToken === row.videoSourceToken && p.token !== row.profileToken)
+        if (!candidates.length) throw new Error('no_alternative_stream')
+        profile = chooseProfile(candidates)
+      } else {
+        profile = chooseProfile(result.profiles || [], row.source ? row.profileToken : '')
+      }
       row.endpoint = endpoints[index]
       row.profile = profile
-      row.profileToken = profile.token
+      if (!row.source) row.profileToken = profile.token
       return
     } catch (error) {
       // A different advertised address may be reachable; wrong credentials must

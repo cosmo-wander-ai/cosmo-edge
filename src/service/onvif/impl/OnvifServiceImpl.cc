@@ -185,8 +185,22 @@ Json OnvifServiceImpl::Probe(const Json& request) {
         throw std::runtime_error("isolated_runtime");
     }
     Slot slot(active_requests_);
-    auto config = ReadRequest(request, request.value("source", ""));
-    return onvif::Client(config).Probe();
+    const auto source = request.value("source", "");
+    if (!request.value("probeAlternative", false))
+        return onvif::Client(ReadRequest(request, source)).Probe();
+
+    // Take the endpoint, profile, and sensor from one saved configuration.
+    // Allow credential edits, but never redirect a recovery probe to another camera.
+    if (source.empty())
+        throw std::runtime_error("no_alternative_stream");
+    auto edits = request;
+    edits.erase("endpoint");
+    edits.erase("profileToken");
+    edits.erase("videoSourceToken");
+    const auto config = ReadRequest(edits, source);
+    if (request.contains("endpoint") && onvif::NormalizeEndpoint(request.at("endpoint")) != config.endpoint)
+        throw std::runtime_error("no_alternative_stream");
+    return onvif::Client(config).Probe(true);
 }
 void OnvifServiceImpl::Persist(const std::map<std::string, Entry>& entries) const {
     if (key_.size() != 32)

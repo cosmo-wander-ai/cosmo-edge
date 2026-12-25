@@ -8,7 +8,7 @@
     <el-form v-if="mode === 'manual'" label-width="160px" class="onvif-form" :disabled="busy" @submit.prevent="submit">
       <template v-if="mode === 'manual'">
         <el-form-item :label="t('onvif.channelName')" required><el-input v-model="manual.channelName" :placeholder="t('onvif.namePlaceholder')" /></el-form-item>
-        <el-form-item :label="t('onvif.ipAddress')" required><el-input v-model.trim="manual.endpoint" placeholder="192.168.1.100" /></el-form-item>
+        <el-form-item :label="t('onvif.ipAddress')" required><el-input v-model.trim="manual.endpoint" :disabled="manual.probeAlternative" placeholder="192.168.1.100" /></el-form-item>
       </template>
       <el-form-item :label="t('onvif.username')" :required="mode === 'manual'"><el-input v-model.trim="credentials.username" autocomplete="off" /></el-form-item>
       <el-form-item :label="t('onvif.password')" :required="mode === 'manual' && !editing"><el-input v-model="credentials.password" type="password" show-password autocomplete="new-password" :placeholder="editing ? t('onvif.keepPassword') : ''" /></el-form-item>
@@ -17,6 +17,11 @@
         <el-form-item :label="t('onvif.rtspUsername')" :required="mode === 'manual'"><el-input v-model.trim="credentials.rtspUsername" autocomplete="off" /></el-form-item>
         <el-form-item :label="t('onvif.rtspPassword')" :required="mode === 'manual' && !editing"><el-input v-model="credentials.rtspPassword" type="password" show-password autocomplete="new-password" :placeholder="editing ? t('onvif.keepPassword') : ''" /></el-form-item>
       </template>
+      <el-form-item v-if="editing && manual.canTryAlternative" :label="t('onvif.profile')">
+        <el-checkbox v-model="manual.probeAlternative" :disabled="manual.endpoint !== manual.savedEndpoint">
+          {{ t('onvif.tryAlternative') }}
+        </el-checkbox>
+      </el-form-item>
     </el-form>
     <template v-if="mode === 'auto'">
       <div class="discovery-toolbar">
@@ -85,6 +90,8 @@ const errorText = code => {
   const errors = {
     unauthorized: t('onvif.unauthorized'), timeout: t('onvif.timeout'), network_error: t('onvif.networkError'),
     stream_uri_failed: t('onvif.streamUriFailed'), stream_probe_failed: t('onvif.streamProbeFailed'), rtsp_unauthorized: t('onvif.rtspUnauthorized'),
+    rtsp_server_error: t('api.error.RtspServerError'),
+    no_alternative_stream: t('onvif.noAlternative'),
     invalid_endpoint: t('onvif.invalidEndpoint'), no_interface: t('onvif.noInterface'), no_profiles: t('onvif.noProfiles'),
     no_profile_selected: t('onvif.noProfiles'), duplicate_source: t('onvif.duplicate'), busy: t('onvif.busy'),
     storage_error: t('onvif.storageError'), source_not_found: t('onvif.sourceNotFound'),
@@ -124,7 +131,11 @@ async function open(camera) {
       const config = await api('OnvifGet', { source: camera.url })
       if (token !== generation) return
       Object.assign(credentials, { username: config.username, rtspUsername: config.rtspUsername, separateRtspCredentials: config.separateRtspCredentials })
-      manual.value = makeRow({ ...config, videoChannelId: camera.videoChannelId, channelName: camera.channelName })
+      manual.value = makeRow({
+        ...config, videoChannelId: camera.videoChannelId, channelName: camera.channelName,
+        savedEndpoint: config.endpoint, probeAlternative: false,
+        canTryAlternative: !!config.videoSourceToken && ['rtsp_server_error', 'stream_open_failed'].includes(camera.statusReason)
+      })
       formReady.value = true
     }
   } catch (error) { showError(error.message) }

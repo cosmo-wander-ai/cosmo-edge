@@ -22,6 +22,7 @@ namespace cosmo::service {
 namespace {
     bool IsDemuxError(int data_status) {
         return data_status == static_cast<int>(camera::AlgDemuxStatus::AlgDemuxOpenFailed) ||
+               data_status == static_cast<int>(camera::AlgDemuxStatus::AlgDemuxRtspServerError) ||
                data_status == static_cast<int>(camera::AlgDemuxStatus::AlgDemuxReadFailed) ||
                data_status == static_cast<int>(camera::AlgDemuxStatus::AlgDemuxInvalidUrl) ||
                data_status == static_cast<int>(camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized);
@@ -35,6 +36,9 @@ namespace {
             info.statusReason = "authentication_failed";
         } else if (IsDemuxError(info.dataStatus)) {
             switch (static_cast<camera::AlgDemuxStatus>(info.dataStatus)) {
+                case camera::AlgDemuxStatus::AlgDemuxRtspServerError:
+                    info.statusReason = "rtsp_server_error";
+                    break;
                 case camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized:
                     info.statusReason = "authentication_failed";
                     break;
@@ -201,7 +205,10 @@ util::ErrorEnum CameraServiceImpl::Update(MsgCameraInfo& config) {
             camera->url = logical_url;
         }
         // Update channel URL directly (inlined from CameraTaskMng::SetChannelUrl)
-        channel_url_changed  = camera->channel_url_ != media_url;
+        // An ONVIF profile/credential update keeps the same logical URL. Drop
+        // the old stream's cached dimensions and notify idle demuxers too.
+        channel_url_changed =
+            camera->channel_url_ != media_url || source_type == MsgCameraType::MsgCameraTypeOnvif;
         camera->channel_url_ = media_url;
         if (channel_url_changed) {
             std::lock_guard<std::mutex> attr_lock(camera->attr_mtx_);

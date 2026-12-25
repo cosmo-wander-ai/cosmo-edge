@@ -430,7 +430,9 @@ void Client::Prepare() {
     if (media_.empty() && media2_.empty())
         throw std::runtime_error("service_unavailable");
 }
-nlohmann::json Client::Probe() {
+nlohmann::json Client::Probe(bool alternative) {
+    if (alternative && (config_.profileToken.empty() || config_.videoSourceToken.empty()))
+        throw std::runtime_error("no_alternative_stream");
     Prepare();
     auto profiles = nlohmann::json::array();
     if (!media2_.empty()) {
@@ -447,13 +449,24 @@ nlohmann::json Client::Probe() {
         throw std::runtime_error("no_profiles");
     std::string failure;
     size_t attempted = 0;
+    auto verified    = nlohmann::json::array();
     // Bound both camera load and total latency (the UI timeout is 25 seconds).
     for (auto& profile : profiles) {
-        if (!HasMetadata(profile)) {
+        // One ONVIF endpoint can serve several physical cameras. Only try
+        // alternatives explicitly linked to the saved camera's video source.
+        if (alternative && (profile.at("token") == config_.profileToken ||
+                            profile.at("videoSourceToken") != config_.videoSourceToken))
+            continue;
+        if (alternative && attempted >= 4)
+            break;
+        if (alternative || !HasMetadata(profile)) {
             try {
                 if (attempted++ >= 4)
                     throw std::runtime_error("stream_probe_failed");
-                CompleteProfile(profile);
+                if (alternative)
+                    ProbeProfileMedia(profile);
+                else
+                    CompleteProfile(profile);
             } catch (const std::exception& error) {
                 const std::string code = error.what();
                 // Never retry bad credentials across profiles and risk account lockout.
@@ -461,9 +474,18 @@ nlohmann::json Client::Probe() {
                     throw;
                 if (failure.empty())
                     failure = code;
+                if (alternative)
+                    continue;
             }
         }
         profile.erase("encoderToken");
+        if (alternative && UsableProfile(profile))
+            verified.push_back(profile);
+    }
+    if (alternative) {
+        if (verified.empty())
+            throw std::runtime_error(failure.empty() ? "no_alternative_stream" : failure);
+        return {{"endpoint", config_.endpoint}, {"verifiedAlternatives", verified}};
     }
     if (!failure.empty() && std::none_of(profiles.begin(), profiles.end(), UsableProfile))
         throw std::runtime_error(failure);
@@ -491,6 +513,9 @@ void Client::CompleteProfile(nlohmann::json& profile) {
     }
     if (HasMetadata(profile))
         return;
+    ProbeProfileMedia(profile);
+}
+void Client::ProbeProfileMedia(nlohmann::json& profile) {
     std::string uri;
     try {
         uri = PreparedStreamUri(profile.at("token"));

@@ -8,11 +8,14 @@
 #include <thread>
 
 #include "catch_amalgamated.hpp"
+#include "flow/channel/AlgChannelDemux.h"
 #include "service/onvif/dto/OnvifDto.h"
 #include "service/onvif/impl/OnvifProtocol.h"
 #include "service/onvif/impl/OnvifServiceImpl.h"
+#include "support/ScopedServiceOverride.h"
 #include "util/PathUtil.h"
 #include "util/UuidUtil.h"
+#include "util/dto/CameraMsgTypes.h"
 
 using namespace cosmo::service::onvif;
 TEST_CASE("ONVIF discovery binds malformed and IPv6 advertisements to the IPv4 sender", "[onvif-discovery]") {
@@ -77,6 +80,8 @@ public:
     std::atomic<int> emptyPosts{0};
     std::atomic<int> authenticatedPosts{0};
     std::atomic<int> streamRequests{0};
+    std::atomic<bool> replyRtsp503{false};
+    std::atomic<int> rtspFailures{0};
 
 private:
     void Serve() {
@@ -108,7 +113,10 @@ private:
                     break;
             }
             std::string response;
-            if (requireDigest && request.find("Authorization: Digest ") == std::string::npos) {
+            if (replyRtsp503 && request.find(" RTSP/1.0\r\n") != std::string::npos) {
+                ++rtspFailures;
+                response = "RTSP/1.0 503 Service Unavailable\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n";
+            } else if (requireDigest && request.find("Authorization: Digest ") == std::string::npos) {
                 response =
                     "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"camera\", "
                     "nonce=\"test-nonce\", qop=\"auth\", algorithm=MD5\r\nContent-Length: 0\r\nConnection: "
@@ -146,9 +154,10 @@ private:
                     inner     = encoder_;
                 } else if (body.find("<t:GetStreamUri") != std::string::npos) {
                     ++streamRequests;
-                    operation = "GetStreamUri";
-                    ns        = media;
-                    inner = stream_uri_ ? "<MediaUri><Uri>rtsp://127.0.0.1:554/live</Uri></MediaUri>" : "";
+                    operation      = "GetStreamUri";
+                    ns             = media;
+                    const auto uri = replyRtsp503 ? "rtsp" + endpoint.substr(4) : "rtsp://127.0.0.1:554/live";
+                    inner          = stream_uri_ ? "<MediaUri><Uri>" + uri + "</Uri></MediaUri>" : "";
                 }
                 const auto xml = Envelope("<t:" + operation + "Response xmlns:t=\"" + ns + "\">" + inner +
                                           "</t:" + operation + "Response>");
@@ -296,6 +305,131 @@ TEST_CASE("ONVIF complete profiles do not open RTSP during addition", "[onvif][o
                   }).Probe());
     CHECK(calls == 0);
     CHECK(camera.streamRequests.load() == 0);
+}
+
+TEST_CASE("ONVIF recovery verifies alternate streams from the same video source only",
+          "[onvif][onvif-recovery]") {
+    const auto profile = [](const std::string& token, const std::string& sensor) {
+        return "<Profiles token=\"" + token + "\"><VideoSourceConfiguration><SourceToken>" + sensor +
+               "</SourceToken></VideoSourceConfiguration><VideoEncoderConfiguration>"
+               "<Encoding>H264</Encoding><Width>1920</Width><Height>1080</Height>"
+               "</VideoEncoderConfiguration></Profiles>";
+    };
+    SoapCamera camera(false, profile("main", "one") + profile("other-camera", "two") +
+                                 profile("unknown", "") + profile("broken", "one") + profile("sub", "one"));
+    auto config             = CameraConfig(camera);
+    config.profileToken     = "main";
+    config.videoSourceToken = "one";
+    SECTION("a server error skips the advertised profile and returns measured metadata") {
+        int calls            = 0;
+        const auto result    = Client(config, nullptr, [&](const auto& uri, auto, auto*) {
+                                if (++calls == 1)
+                                    throw std::runtime_error("rtsp_server_error");
+                                auto metadata      = HevcMetadata();
+                                metadata["width"]  = 640;
+                                metadata["height"] = 360;
+                                metadata["uri"]    = uri;
+                                return metadata;
+                            }).Probe(true);
+        const auto& verified = result.at("verifiedAlternatives");
+        REQUIRE(verified.size() == 1);
+        CHECK(verified[0].at("token") == "sub");
+        CHECK(verified[0].at("width") == 640);
+        CHECK(verified[0].at("codec") == "H265");
+        CHECK_FALSE(verified[0].contains("encoderToken"));
+        CHECK(result.dump().find("rtsp://") == std::string::npos);
+        CHECK(camera.streamRequests.load() == 2);
+    }
+    SECTION("a complete advertised profile cannot mask a failed real probe") {
+        CHECK_THROWS_WITH(Client(config, nullptr,
+                                 [](const auto&, auto, auto*) -> nlohmann::json {
+                                     throw std::runtime_error("rtsp_server_error");
+                                 })
+                              .Probe(true),
+                          "rtsp_server_error");
+        CHECK(camera.streamRequests.load() == 2);
+    }
+    SECTION("authentication errors stop further probes") {
+        CHECK_THROWS_WITH(Client(config, nullptr,
+                                 [](const auto&, auto, auto*) -> nlohmann::json {
+                                     throw std::runtime_error("rtsp_unauthorized");
+                                 })
+                              .Probe(true),
+                          "rtsp_unauthorized");
+        CHECK(camera.streamRequests.load() == 1);
+    }
+    SECTION("unknown and mismatched sources are never guessed") {
+        config.videoSourceToken.clear();
+        CHECK_THROWS_WITH(Client(config).Probe(true), "no_alternative_stream");
+        config.videoSourceToken = "absent";
+        CHECK_THROWS_WITH(Client(config).Probe(true), "no_alternative_stream");
+        CHECK(camera.streamRequests.load() == 0);
+    }
+    SECTION("the service binds probes to the saved camera and preserves it on failure") {
+        ConfigRoot root;
+        cosmo::service::OnvifServiceImpl service;
+        service.Init();
+        camera.replyRtsp503 = true;
+        const auto source   = service.Save({{"endpoint", camera.endpoint},
+                                            {"username", "fixture"},
+                                            {"profileToken", "main"},
+                                            {"videoSourceToken", "one"}});
+        nlohmann::json request{{"probeAlternative", true}, {"endpoint", camera.endpoint}};
+        CHECK_THROWS_WITH(service.Probe(request), "no_alternative_stream");
+        request["source"]   = source;
+        request["endpoint"] = camera.endpoint + "/different";
+        CHECK_THROWS_WITH(service.Probe(request), "no_alternative_stream");
+        CHECK(camera.streamRequests.load() == 0);
+        request["endpoint"]         = camera.endpoint;
+        request["profileToken"]     = "broken";
+        request["videoSourceToken"] = "two";
+        CHECK_THROWS_WITH(service.Probe(request), "rtsp_server_error");
+        CHECK(camera.rtspFailures.load() == 2);
+        CHECK(service.Describe(source).at("profileToken") == "main");
+        CHECK(service.Revision(source) == 1);
+    }
+}
+
+TEST_CASE("ONVIF keeps the RTSP error through retry backoff until a profile edit",
+          "[onvif][onvif-recovery][demux-lifecycle]") {
+    using cosmo::service::camera::AlgDemuxStatus;
+    using namespace std::chrono_literals;
+    ConfigRoot root;
+    SoapCamera camera;
+    camera.replyRtsp503 = true;
+    cosmo::service::OnvifServiceImpl service;
+    service.Init();
+    cosmo::test::ScopedServiceOverride<cosmo::service::IOnvifService> scoped(service);
+    const auto source =
+        service.Save({{"endpoint", camera.endpoint}, {"username", "fixture"}, {"profileToken", "main"}});
+    cosmo::AlgChannelDemux demux("fixture", source);
+    demux.Start();
+    const auto deadline = std::chrono::steady_clock::now() + 8s;
+    const std::atomic<bool> running{true};
+    while (std::chrono::steady_clock::now() < deadline &&
+           (camera.rtspFailures.load() < 3 || service.Resolve(source, running).error != "busy"))
+        std::this_thread::sleep_for(20ms);
+    CHECK(camera.rtspFailures.load() == 3);
+    CHECK(service.Resolve(source, running).error == "busy");
+    CHECK(demux.GetStatus() == cosmo::util::ErrorEnum::RtspServerError);
+    demux.Stop();
+    cosmo::MsgCameraAttr attr;
+    REQUIRE(demux.GetAttr(attr));
+    CHECK(attr.dataStatus == static_cast<int>(AlgDemuxStatus::AlgDemuxRtspServerError));
+    // A preview immediately after a failed snapshot reuses the same backoff.
+    REQUIRE(demux.SetUrl(source));
+    demux.Start();
+    const auto retryDeadline = std::chrono::steady_clock::now() + 2s;
+    while (demux.GetStatus() == cosmo::util::ErrorEnum::ActionStart &&
+           std::chrono::steady_clock::now() < retryDeadline)
+        std::this_thread::sleep_for(10ms);
+    CHECK(demux.GetStatus() == cosmo::util::ErrorEnum::RtspServerError);
+    CHECK(camera.rtspFailures.load() == 3);
+    demux.Stop();
+    service.Save({{"profileToken", "sub"}}, source);
+    REQUIRE(demux.SetUrl(source));
+    REQUIRE(demux.GetAttr(attr));
+    CHECK(attr.dataStatus == static_cast<int>(AlgDemuxStatus::AlgDemuxInit));
 }
 
 TEST_CASE("ONVIF supplements only an explicitly linked encoder configuration", "[onvif][onvif-incomplete]") {

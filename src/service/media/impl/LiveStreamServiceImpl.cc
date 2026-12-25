@@ -271,6 +271,9 @@ cosmo::util::ErrorEnum LiveStreamServiceImpl::ViewerCreate(const std::string& ch
     if (!WaitForChannelReady(channel_inst, ready_timeout, channel_state)) {
         LOG_WARN("viewer channel startup failed: stream={}/{} state={}", channelId, algCode,
                  cosmo::util::ErrorEnumName(channel_state));
+        if (channel_state == cosmo::util::ErrorEnum::RtspServerError ||
+            channel_state == cosmo::util::ErrorEnum::DemuxOpenStreamUnauthorized)
+            return channel_state;
         return cosmo::util::ErrorEnum::DemuxNoData;
     }
     if (util::ProcessShutdown::Requested())
