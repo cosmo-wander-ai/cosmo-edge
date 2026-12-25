@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import * as Vue from 'vue'
+import moment from 'moment'
+import { i18n, mountComponent } from './helpers/mount_behavior_component.mjs'
 import { loadBehaviorModule } from './helpers/load_behavior_module.mjs'
 
 const { useEventRecordPage } = await loadBehaviorModule('views/box/eventQuery/useEventRecordPage.js', {
   mocks: {
     vue: Vue,
+    moment: { default: moment },
+    '@/utils/i18nResource': { resolveResourceAlgorithmName: item => item.algorithmName },
     '@/i18n': { currentLocale: Vue.ref('zh-CN'), t: (key, values) => `${key}:${JSON.stringify(values || {})}` }
   }
 })
@@ -179,3 +183,86 @@ const makePage = ({ rows = [], grid = true, total = rows.length, pageNum = 1, pa
 }
 
 console.log('Event deletion behavior checks passed')
+
+// Exercise the page bindings, including cleanup before the media probe completes.
+{
+  const probes = []
+  const queries = []
+  const errors = []
+  const timers = new Set()
+  const empty = { default: { render: () => null } }
+  const previous = i18n.currentLocale.value
+  const row = { id: 'one', video: 'clip.mp4', videostructured: 'overlay.json', channelName: 'Hall',
+    algorithmName: 'Test', timestamp: 1000, property: '{}' }
+  const view = await mountComponent('views/box/eventQuery/alarmRecord/index.vue', {
+    wrap: component => ({
+      setup() {
+        Vue.getCurrentInstance().appContext.app.component('el-table', { methods: { clearSelection() {} }, render: () => null })
+        return () => Vue.h(component)
+      }
+    }),
+    mocks: {
+      moment: { default: moment },
+      '@/components/TopBar.vue': { default: { render() { return Vue.h('filters', this.$attrs) } } },
+      '@/components/videoPlaying265.vue': { default: { render() { return Vue.h('player', this.$attrs) } } },
+      '@/components/ImageLoader.vue': empty, '../components/EventMediaDownload.vue': empty,
+      '../components/rukuDialog.vue': empty, '../components/LayaReviewDialog.vue': empty,
+      '@/utils/i18nResource': { resolveResourceAlgorithmName: item => item.algorithmName + i18n.currentLocale.value }
+    },
+    globals: {
+      document: { createElement(tag) {
+        assert.equal(tag, 'video')
+        const probe = { removeAttribute(key) { delete this[key] }, load() {}, remove() { this.removed = true } }
+        probes.push(probe)
+        return probe
+      } },
+      setTimeout(callback) { timers.add(callback); return callback },
+      clearTimeout(callback) { timers.delete(callback) }
+    },
+    message: { error: key => errors.push(key) },
+    api: {
+      getChannelList: async () => ({ resData: { rows: [row] } }),
+      algorithmInquire: async () => ({ resData: { rows: [1, '2', 3, 10].map(id => ({
+        algorithmCategory: id, algorithmId: String(id), algorithmName: 'scene'
+      })) } }),
+      boxQueryEvent: async query => { queries.push(plain(query)); return { resData: { rows: [row], total: 1 } } }
+    }
+  })
+  try {
+    const node = type => view.all(n => n.type === type)[0]
+    const filter = model => node('filters').props.dataSouce.formList.find(f => f.model === model).dataList
+    const click = label => view.all(n => n.type === 'el-button' && n.children.some(c => c.text === label))[0].props.onClick()
+    assert.deepEqual(plain(filter('videoChannelName').map(o => o.value)), ['', 'Hall'])
+    assert.deepEqual(plain(filter('algorithmCode').map(o => o.value)), ['', '2', '3'])
+    i18n.currentLocale.value = 'zh-CN'
+    await view.settle()
+    assert.equal(filter('algorithmCode')[1].label, 'scenezh-CN')
+    assert.deepEqual(queries[0].categorys, ['2', '3'])
+    node('filters').props.formData.algorithmCode = '2'
+    node('filters').props.onSearch()
+    await view.settle()
+    assert.deepEqual(queries.at(-1).algorithmCodes, ['2'])
+    click('action.details')
+    await view.settle()
+    assert.equal(node('el-dialog').props['model-value'], true)
+    node('el-dialog').props.onClose()
+    await view.settle()
+    assert.equal(node('el-dialog').props['model-value'], false)
+    click('event.videoPlayback')
+    click('event.videoPlayback')
+    assert.equal(probes[0].oncanplaythrough, null)
+    probes[1].onerror()
+    assert.deepEqual(errors, ['event.fileExpired'])
+    click('event.videoPlayback')
+    probes[2].oncanplaythrough()
+    await view.settle()
+    assert.equal(node('player').props.url, row.video)
+    assert.equal(node('player').props.structureDataUrl, row.videostructured)
+    node('player').props['onUpdate:visible'](false)
+    await view.settle()
+    assert.equal(node('player').props.visible, false)
+    click('event.videoPlayback')
+  } finally { view.unmount(); i18n.currentLocale.value = previous }
+  assert.ok(probes.every(p => p.removed && !p.src))
+  assert.equal(timers.size, 0)
+}

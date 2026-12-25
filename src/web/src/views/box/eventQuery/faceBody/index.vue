@@ -92,7 +92,7 @@
         <el-table-column prop="channelName" :label="t('field.channelName')" min-width="130"></el-table-column>
         <el-table-column :label="t('event.captureTime')" min-width="155">
           <template #default="scope">
-            {{ dateFormat(scope.row.timestamp) }}
+            {{ formatEventTime(scope.row.timestamp) }}
           </template>
         </el-table-column>
         <el-table-column :label="t('field.status')" min-width="90">
@@ -105,8 +105,8 @@
         <el-table-column :label="t('field.actions')" fixed="right" :width="currentLocale === 'en-US' ? '220' : '160'">
           <template #default="scope">
             <div class="operation-tools">
-              <el-button link class="primary-text ui-action ui-action-view" @click="handleDetail(scope.row)">{{ t('action.details') }}</el-button>
-              <el-button link class="primary-text ui-action ui-action-play" v-if="scope.row.video" @click="onCheckVideo(scope.row, 1)">{{ t('event.videoPlayback') }}</el-button>
+              <el-button link class="primary-text ui-action ui-action-view" @click="detail = scope.row">{{ t('action.details') }}</el-button>
+              <el-button link class="primary-text ui-action ui-action-play" v-if="scope.row.video" @click="playVideo(scope.row)">{{ t('event.videoPlayback') }}</el-button>
               <el-button link class="danger-text ui-action ui-action-delete" v-if="runMode != 1" :disabled="deleting" @click="handleDelete(scope.row)">{{ t('action.delete') }}</el-button>
             </div>
           </template>
@@ -122,34 +122,32 @@
       </div>
     </div>
 
-    <capture-dialog v-model:visible="detailDialogVisible" :detailData="detailData"></capture-dialog>
-
-    <video-frequency v-model:visible="videoDialogVisiable"
-      :algorithmCode="currentEvent ? currentEvent.algorithmCode : ''" :closable="false"
-      :url="currentEvent ? currentEvent.video : ''" :structureDataUrl="currentEvent ? currentEvent.videostructured : ''"
-      :title="downloadName" :show-custom-title="false"></video-frequency>
-
+    <capture-dialog :visible="!!detail" :detail-data="detail || {}" @update:visible="detail = null" />
+    <video-frequency :visible="!!playback" v-bind="playback?.props" @update:visible="playback = null" />
   </div>
 </template>
 
 <script setup>
 import EventMediaDownload from '../components/EventMediaDownload.vue'
-import { ref, reactive, getCurrentInstance, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
+import { ref, reactive, getCurrentInstance, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import TopBar from '@/components/TopBar.vue'
 import moment from 'moment'
+import { eventProperty, formatEventTime, hasFields } from '../eventDisplay'
 import CaptureDialog from '../components/captureDialog.vue'
 import videoFrequency from '@/components/videoPlaying265.vue'
 import { t, currentLocale } from '@/i18n'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
 import { formatSimilarity } from '@/utils/format'
-import { useEventRecordPage } from '../useEventRecordPage'
+import { useEventDialogs, useEventFilters, useEventRecordPage } from '../useEventRecordPage'
 
 const { proxy } = getCurrentInstance()
+const { detail, playback, playVideo, closeRemoved } = useEventDialogs(proxy)
+const categories = ['1']
+const { channelOptions, algorithmOptions } = useEventFilters(proxy.$API, categories)
 
 const runMode = ref(0) // 0 单机版 1 联网版
 const errorImageUrl = new URL('@/assets/error-image.png', import.meta.url).href
 const tableContainerRef = ref(null)
-const rawAlgorithmList = ref([])
 const tableHeight = ref(400)
 let resizeTimer = null
 const updateTableHeight = () => {
@@ -180,19 +178,14 @@ const topBarData = reactive({
       type: 'select',
       model: 'videoChannelName',
       filterable: true,
-      dataList: [
-        {
-          labelI18nKey: 'common.all',
-          value: ''
-        }
-      ]
+      dataList: channelOptions
     },
     {
       labelI18nKey: 'event.sceneTask',
       type: 'select',
       model: 'algorithmCode',
       value: '',
-      dataList: []
+      dataList: algorithmOptions
     },
     {
       labelI18nKey: 'event.personName',
@@ -251,85 +244,8 @@ const pageData = reactive({
 })
 
 const tableData = ref([])
-const detailDialogVisible = ref(false)
-const detailData = ref({})
-const videoDialogVisiable = ref(false)
-const currentEvent = ref(null)
-const downloadName = ref('')
-
-const algorithmCategoryList = [
-  { label: '人脸人体', value: '1' },
-  { label: '检测/分析', value: '2' },
-  { label: '检测/分析', value: '3' },
-  { label: '计数统计', value: '8' },
-  { label: '计数统计', value: '9' },
-  { label: '车辆分析', value: '10' },
-  { label: '计数统计', value: '11' }
-]
-
-// Date format helper
-const dateFormat = (value) => {
-  if (!value) return ''
-  return moment(value).format('YYYY-MM-DD HH:mm:ss')
-}
 
 // Methods
-// 更新算法下拉列表选项
-const updateAlgorithmOptions = () => {
-  const newAlgorithmList = []
-  rawAlgorithmList.value.forEach((item) => {
-    item.algorithmCategory == '1' &&
-      newAlgorithmList.push({
-        label: resolveResourceAlgorithmName(item),
-        value: item.algorithmId
-      })
-  })
-  topBarData.formList[2].dataList = [
-    {
-      labelI18nKey: 'common.all',
-      value: ''
-    },
-    ...newAlgorithmList
-  ]
-}
-
-const getAlgorithmInfo = () => {
-  const params = {
-    pageNum: 1,
-    pageSize: 1000
-  }
-  proxy.$API.algorithmInquire(params).then((res) => {
-    const { resData } = res
-    rawAlgorithmList.value = resData.rows || []
-    updateAlgorithmOptions()
-  })
-}
-
-// 监听语言切换，更新下拉列表名称
-watch(currentLocale, () => {
-  updateAlgorithmOptions()
-})
-
-// 获取通道列表
-const getChannelList = () => {
-  proxy.$API.getChannelList({ pageNum: 1, pageSize: 1000 }).then((res) => {
-    const { resData } = res
-    const channelList = resData.rows.map((item) => {
-      return {
-        label: item.channelName,
-        value: item.channelName
-      }
-    })
-    topBarData.formList[1].dataList = [
-      {
-        labelI18nKey: 'common.all',
-        value: ''
-      },
-      ...channelList
-    ]
-  })
-}
-
 const queryFaceLib = () => {
   const params = {
     pageNum: 1,
@@ -366,76 +282,20 @@ const { eventTableRef, selectedIds: multipleSelections, deleting, init, handleSe
     algorithmCodes: formData.algorithmCode
       ? [formData.algorithmCode]
       : [],
-    categorys: ['1'],
+    categorys: categories,
     videoChannelName: formData.videoChannelName || null,
     reportStatus: formData.reportStatus === '' ? null : formData.reportStatus,
     personName: formData.personName,
     personCode: formData.personCode,
     matchLibName: formData.matchLibName
   }),
-  onRemoved: ids => {
-    if (ids.includes(detailData.value?.id)) { detailDialogVisible.value = false; detailData.value = {} }
-    if (ids.includes(currentEvent.value?.id)) { videoDialogVisiable.value = false; currentEvent.value = null }
-  }
+  onRemoved: closeRemoved
 })
 
-const handleDetail = (row) => {
-  detailData.value = row
-  detailDialogVisible.value = true
-}
-
-const onCheckVideo = (detail, type) => {
-  // type 1  播放   2  下载
-  var video = document.createElement('video')
-  video.src = detail.video
-  video.onerror = function () {
-    proxy.$message.error(t('event.fileExpired'))
-    // Clean up temporary video element
-    video.remove()
-  }
-  video.oncanplaythrough = function () {
-    if (type === 1) {
-      currentEvent.value = detail
-      videoDialogVisiable.value = true
-      downloadName.value =
-        detail.channelName +
-        '_' +
-        moment(detail.timestamp).format('YYYY-MM-DD HH:mm:ss') +
-        '_' +
-        Math.floor(1000 + Math.random() * 9000) +
-        '_' +
-        detail.algorithmName +
-        '.mp4'
-    } else if (type === 2) {
-      // downloadVideo(detail)
-    }
-    // Clean up temporary video element
-    video.remove()
-  }
-}
-
-const checkObj = (obj) => {
-  if (obj) {
-    return Object.keys(obj).length
-  }
-  return 0
-}
-
-const returnBaseInfo = (objProperty, key) => {
-  if (!objProperty) return ''
-  try {
-    const result = JSON.parse(objProperty)
-    const recognitionData = result?.recognition || {}
-    const workClothesRecognitionData = result?.workClothesRecognition || {}
-    if (checkObj(recognitionData)) {
-      return recognitionData[key] || ''
-    } else if (checkObj(workClothesRecognitionData)) {
-      return workClothesRecognitionData[key] || ''
-    }
-  } catch (e) {
-    console.error('Parse property error:', e)
-  }
-  return ''
+const returnBaseInfo = (value, key) => {
+  const { recognition, workClothesRecognition } = eventProperty(value)
+  const match = hasFields(recognition) ? recognition : workClothesRecognition
+  return match?.[key] || ''
 }
 
 const handleImageClick = (row, type) => {
@@ -475,8 +335,6 @@ const getImageSrc = (row, type) => {
 
 // Lifecycle
 onMounted(() => {
-  getAlgorithmInfo()
-  getChannelList()
   queryFaceLib()
   const startDate = moment().startOf('day').format('YYYY-MM-DD HH:mm:ss')
   const endDate = moment().endOf('day').format('YYYY-MM-DD HH:mm:ss')

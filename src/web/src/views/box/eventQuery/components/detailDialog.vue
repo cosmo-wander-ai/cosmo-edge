@@ -1,7 +1,7 @@
 <template>
   <div>
-    <el-dialog :model-value="show" :title="t('event.eventDetails')" width="800px" center @close="close" class="ui-admin-dialog ui-scroll-dialog event-detail-dialog">
-      <div v-if="show" class="content-body">
+    <el-dialog :model-value="visible" :title="t('event.eventDetails')" width="800px" center @close="close" class="ui-admin-dialog ui-scroll-dialog event-detail-dialog">
+      <div v-if="visible" class="content-body">
         <div class="info-item">
           <span class="info-item-title">{{ t('event.alarmType') }}{{ localeColon }}</span>
           <span class="info-item-content">{{ resolveResourceAlgorithmName(detailData) }}</span>
@@ -22,7 +22,7 @@
         <!-- 告警时间 -->
         <div class="info-item">
           <span class="info-item-title">{{ t('event.alarmTime') }}{{ localeColon }}</span>
-          <span class="info-item-content">{{ dateFormat(Number(detailData.timestamp)) }}</span>
+          <span class="info-item-content">{{ formatEventTime(Number(detailData.timestamp)) }}</span>
         </div>
 
         <VlmResults class="event-vlm-results" :results="vlmResults" show-frame :event-id="detailData.id || detailData.messageId || ''" />
@@ -49,7 +49,7 @@
         </div>
 
         <!-- 工服底库照 -->
-        <template v-if="checkObj(workClothesRecognitionData)">
+        <template v-if="hasFields(workClothesRecognitionData)">
           <div class="info-item">
             <span class="info-item-title">{{ t('event.baseImage') }}{{ localeColon }}</span>
             <el-image 
@@ -86,7 +86,7 @@
         </template>
 
         <!-- 机物 -->
-        <template v-if="checkObj(machineMaterialData)">
+        <template v-if="hasFields(machineMaterialData)">
           <div class="info-item">
             <span class="info-item-title">{{ t('event.baseImage') }}{{ localeColon }}</span>
             <el-image 
@@ -154,8 +154,8 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
-import moment from 'moment'
+import { computed } from 'vue'
+import { eventProperty, formatEventTime, hasFields } from '../eventDisplay'
 import ImageLoader from '@/components/ImageLoader.vue'
 import VlmResults from '@/components/VlmResults.vue'
 import { t, localeColon } from '@/i18n'
@@ -175,47 +175,11 @@ const props = defineProps({
 
 const emit = defineEmits(['update:visible'])
 
-const show = ref(false)
-const machineMaterialData = ref({})
-const workClothesRecognitionData = ref({})
-const eventProperty = computed(() => {
-  try {
-    const value = props.detailData?.property
-    return (typeof value === 'string' ? JSON.parse(value || '{}') : value) || {}
-  } catch { return {} }
-})
-const vlmResults = computed(() => Array.isArray(eventProperty.value.vlmResults) ? eventProperty.value.vlmResults : [])
-
-const close = () => {
-  emit('update:visible', false)
-}
-
-const dateFormat = (value) => {
-  if (!value) return ''
-  return moment(Number(value)).format('YYYY-MM-DD HH:mm:ss')
-}
-
-const checkObj = (obj) => {
-  if (obj) {
-    return Object.keys(obj).length
-  }
-  return 0
-}
-
-watch(() => props.visible, (val) => {
-  show.value = val
-  console.log('========detailData========', props.detailData)
-  if (val && props.detailData?.property) {
-    const result = eventProperty.value
-    if (result) {
-      machineMaterialData.value = result?.machineMaterial || {}
-      workClothesRecognitionData.value = result?.workClothesRecognition || {}
-    }
-  } else {
-    machineMaterialData.value = {}
-    workClothesRecognitionData.value = {}
-  }
-})
+const close = () => emit('update:visible', false)
+const property = computed(() => eventProperty(props.detailData?.property))
+const machineMaterialData = computed(() => property.value.machineMaterial || {})
+const workClothesRecognitionData = computed(() => property.value.workClothesRecognition || {})
+const vlmResults = computed(() => Array.isArray(property.value.vlmResults) ? property.value.vlmResults : [])
 </script>
 
 <style lang="scss" scoped>

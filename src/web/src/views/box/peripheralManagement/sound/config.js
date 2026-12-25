@@ -1,18 +1,11 @@
-export const audioConfig = [
-  {
-    key: "audioDevPlayAudioFile",
-    nameI18nKey: "boxOther.audioFileLabel",
-    defaultValue: "",
-    descriptionI18nKey: "boxOther.audioFileDesc",
-    type: 'select',
-  },
+const playbackFields = [
   {
     key: "audioDevVolume",
     nameI18nKey: "boxOther.volume",
     defaultValue: "50",
     descriptionI18nKey: "boxOther.volumeDesc",
     type: 'text',
-    regexpr: "/^([1-9]|[1-9][0-9]|100)$/",
+    pattern: /^([1-9]|[1-9][0-9]|100)$/,
     failedTipI18nKey: "boxOther.volumeFailedTip"
   },
   {
@@ -21,7 +14,7 @@ export const audioConfig = [
     defaultValue: "60",
     descriptionI18nKey: "boxOther.playDurationDesc",
     type: 'text',
-    regexpr: "/^([6-9][0-9]|[1-5][0-9][0-9]|600)$/",
+    pattern: /^([6-9][0-9]|[1-5][0-9][0-9]|600)$/,
     failedTipI18nKey: "boxOther.playDurationFailedTip"
   },
   {
@@ -30,7 +23,7 @@ export const audioConfig = [
     defaultValue: "1",
     descriptionI18nKey: "boxOther.playCountDesc",
     type: 'text',
-    regexpr: "/^([1-9]|[1-9][0-9]|100)$/",
+    pattern: /^([1-9]|[1-9][0-9]|100)$/,
     failedTipI18nKey: "boxOther.playCountFailedTip"
   },
   {
@@ -39,9 +32,20 @@ export const audioConfig = [
     defaultValue: "1",
     descriptionI18nKey: "boxOther.playIntervalDesc",
     type: 'text',
-    regexpr: "/^([1-9]|[1-5][0-9]|60)$/",
+    pattern: /^([1-9]|[1-5][0-9]|60)$/,
     failedTipI18nKey: "boxOther.playIntervalFailedTip"
   }
+]
+
+export const audioConfig = [
+  {
+    key: "audioDevPlayAudioFile",
+    nameI18nKey: "boxOther.audioFileLabel",
+    defaultValue: "",
+    descriptionI18nKey: "boxOther.audioFileDesc",
+    type: 'select',
+  },
+  ...playbackFields
 ]
 
 export const soundConfig = [
@@ -51,7 +55,7 @@ export const soundConfig = [
     defaultValue: "",
     descriptionI18nKey: "boxOther.playTextDesc",
     type: 'text',
-    regexpr: "/^(?=.{1,32}$).*/",
+    pattern: /^(?=.{1,32}$).*/,
     failedTipI18nKey: "boxOther.playTextFailedTip"
   },
   {
@@ -79,43 +83,8 @@ export const soundConfig = [
     defaultValue: "50",
     descriptionI18nKey: "boxOther.speechRateDesc",
     type: 'text',
-    regexpr: "/^([0-9]|[1-9][0-9]|100)$/",
+    pattern: /^([0-9]|[1-9][0-9]|100)$/,
     failedTipI18nKey: "boxOther.speechRateFailedTip"
   },
-  {
-    key: "audioDevVolume",
-    nameI18nKey: "boxOther.volume",
-    defaultValue: "50",
-    descriptionI18nKey: "boxOther.volumeDesc",
-    type: 'text',
-    regexpr: "/^([1-9]|[1-9][0-9]|100)$/",
-    failedTipI18nKey: "boxOther.volumeFailedTip"
-  },
-  {
-    key: "audioDevDuration",
-    nameI18nKey: "boxOther.playDurationSeconds",
-    defaultValue: "60",
-    descriptionI18nKey: "boxOther.playDurationDesc",
-    type: 'text',
-    regexpr: "/^([6-9][0-9]|[1-5][0-9][0-9]|600)$/",
-    failedTipI18nKey: "boxOther.playDurationFailedTip"
-  },
-  {
-    key: "audioDevPlayCount",
-    nameI18nKey: "boxOther.playCount",
-    defaultValue: "1",
-    descriptionI18nKey: "boxOther.playCountDesc",
-    type: 'text',
-    regexpr: "/^([1-9]|[1-9][0-9]|100)$/",
-    failedTipI18nKey: "boxOther.playCountFailedTip"
-  },
-  {
-    key: "audioDevPlayInterval",
-    nameI18nKey: "boxOther.playIntervalSeconds",
-    defaultValue: "1",
-    descriptionI18nKey: "boxOther.playIntervalDesc",
-    type: 'text',
-    regexpr: "/^([1-9]|[1-5][0-9]|60)$/",
-    failedTipI18nKey: "boxOther.playIntervalFailedTip"
-  }
+  ...playbackFields
 ]
