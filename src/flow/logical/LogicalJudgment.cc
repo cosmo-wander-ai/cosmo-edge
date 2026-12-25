@@ -3,6 +3,7 @@
 #include "flow/logical/LogicalJudgment.h"
 
 #include "flow/common/AlgDataRecord.h"
+#include "flow/common/FlowTaskUtil.h"
 #include "util/Keys.h"
 #include "util/Log.h"
 #include "util/SafeParse.h"
@@ -82,46 +83,6 @@ bool LogicalJudgment::AnalysisKey(MsgDynamicKeyValue& param, LogicalJudgmentLogi
     return true;
 }
 
-/*
-custom.detectLabels
-*/
-bool LogicalJudgment::AnalysisCustomKey(MsgDynamicKeyValue& param, MsgDynamicKeyValue& localParamEl) {
-    if (param.keys.empty()) {
-        LOG_WARN(
-            "ModifyParam "
-            "[{}] param.keys is Empty",
-            task_id);
-        return false;
-    }
-    if (param.keys.size() != 2) {
-        LOG_DEBUG(
-            "ModifyParam "
-            "[{}] Set {} Failed. key size:{}",
-            task_id, param.key, param.keys.size());
-        return false;
-    }
-
-    if (key::CUSTOM != param.keys[0]) {
-        LOG_DEBUG(
-            "ModifyParam "
-            "[{}] param.keys[0] is Not {}",
-            task_id, key::CUSTOM);
-        return false;
-    }
-
-    localParamEl.key   = param.key;
-    localParamEl.value = param.value;
-    auto values        = util::Split(param.value.ToRefString(), ",");
-    localParamEl.values.assign(values.begin(), values.end());
-
-    LOG_INFO(
-        "ModifyParam "
-        "[{}] Set key:{} value:{} size:{}",
-        task_id, localParamEl.key, localParamEl.value, localParamEl.values.size());
-
-    return true;
-}
-
 // Modify parameters based on existing ones
 bool LogicalJudgment::ModifyParam(const std::string& /*channelId*/, const std::string& /*taskId*/,
                                   std::vector<MsgDynamicKeyValue>& params) {
@@ -142,7 +103,7 @@ bool LogicalJudgment::ModifyParam(const std::string& /*channelId*/, const std::s
         }
 
         MsgDynamicKeyValue localNewKeyValueEl;
-        if (AnalysisCustomKey(param, localNewKeyValueEl)) {
+        if (ParseCustomKey(task_id, param, localNewKeyValueEl)) {
             bool findIt = false;
             for (auto& localParamEl : params_.customs) {
                 if (localParamEl.key == localNewKeyValueEl.key) {
@@ -174,7 +135,7 @@ bool LogicalJudgment::SetParam(const std::string& /*channelId*/, const std::stri
         }
 
         MsgDynamicKeyValue localParamKeyValueEl;
-        if (AnalysisCustomKey(param, localParamKeyValueEl)) {
+        if (ParseCustomKey(task_id, param, localParamKeyValueEl)) {
             params_.customs.push_back(localParamKeyValueEl);
         }
     }

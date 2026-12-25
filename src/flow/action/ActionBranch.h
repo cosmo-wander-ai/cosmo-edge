@@ -35,8 +35,6 @@ public:
     void HandFrame(AlgDataPtr algData) override;
 
 private:
-    bool AnalysisCustomKey(MsgDynamicKeyValue& param, MsgDynamicKeyValue& localParamEl);
-
     bool GetLogicResult(LogicCalc& logic, bool debug = false);
     bool ValueIsInclude(const std::string& key, const std::string& value);
     bool CalcIncludeOperation(LogicCalc& logic);

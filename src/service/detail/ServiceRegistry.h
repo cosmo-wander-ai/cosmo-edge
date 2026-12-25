@@ -52,25 +52,21 @@ public:
 
     /// Register an owned service implementation. The registry takes ownership
     /// of the unique_ptr and will destroy it in reverse registration order
-    /// when ShutdownAll() is called.
+    /// when ShutdownAll() is called. The returned reference can register non-owning aliases.
     template <typename Interface, typename Impl>
-    void Register(std::unique_ptr<Impl> impl) {
+    Impl& Register(std::unique_ptr<Impl> impl) {
         static_assert(std::is_convertible_v<Impl*, Interface*>,
                       "registered implementation must implement the requested interface");
         if (!impl) {
             throw std::invalid_argument("cannot register a null service implementation");
         }
 
-        auto* raw = static_cast<Interface*>(impl.get());
+        auto* instance = impl.get();
         std::shared_ptr<void> handle(std::move(impl));
         std::unique_lock lock(mutex_);
         const auto key = std::type_index(typeid(Interface));
         EnsureRegistrationAllowedLocked(typeid(Interface).name());
-        if (entries_.find(key) != entries_.end()) {
-            throw std::logic_error(std::string("service already registered: ") + typeid(Interface).name());
-        }
-
-        auto [entry, inserted] = entries_.emplace(key, Entry{raw, true});
+        auto [entry, inserted] = entries_.emplace(key, Entry{static_cast<Interface*>(instance), true});
         if (!inserted) {
             throw std::logic_error(std::string("service already registered: ") + typeid(Interface).name());
         }
@@ -80,6 +76,7 @@ public:
             entries_.erase(entry);
             throw;
         }
+        return *instance;
     }
 
     /// Register a non-owning pointer (for tests or externally-managed objects).

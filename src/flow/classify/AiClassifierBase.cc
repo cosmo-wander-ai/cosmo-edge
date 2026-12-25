@@ -3,6 +3,7 @@
 #include "flow/classify/AiClassifierBase.h"
 
 #include "flow/common/AlgDataRecord.h"
+#include "flow/common/FlowTaskUtil.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/model/IModelPathMapping.h"
 #include "service/system/IConfigReadService.h"
@@ -59,6 +60,166 @@ bool AiClassifierBase::AiSdkInit() {
     action_status = util::ErrorEnum::AI_INST_CREATED;
     LOG_INFO("{}[{} {} {}] Init Sdk", log_tag_, GetTaskId(), GetName(), uuid);
     return true;
+}
+
+bool AiClassifierBase::CheckDataAvailable(const AlgDataPtr& data) {
+    if (!data || !classifier_) {
+        if (++invalid_frame_cnt % 100 == 0) {
+            LOG_WARN("{}[{} {} {}] Filter {} Frames", log_tag_, GetTaskId(), GetName(), uuid,
+                     invalid_frame_cnt);
+        }
+        if (!data) {
+            action_status = util::ErrorEnum::FlowDataInvalid;
+            return false;
+        }
+        action_status = util::ErrorEnum::AI_INST_NOTCREATED;
+        if (!AiSdkInit()) {
+            return false;
+        }
+    }
+    const auto status = CheckFrame(*data);
+    if (status == util::ErrorEnum::Success) {
+        return true;
+    }
+    if (status == util::ErrorEnum::FlowDataInvalid && ++invalid_frame_cnt % 100 == 0) {
+        LOG_WARN("{}[{} {} {}] Filter {} Frames dataType:{}", log_tag_, GetTaskId(), GetName(), uuid,
+                 invalid_frame_cnt, data->dataType);
+    }
+    action_status = status;
+    return false;
+}
+
+util::ErrorEnum AiClassifierBase::CheckFrame(const AlgData& data) {
+    if (!data.chanDataDec.frame || !data.chanDataDec.frame->Active()) {
+        return util::ErrorEnum::FrameDataInvalid;
+    }
+
+    switch (data.dataType) {
+        case AlgDataType::ChannelDataDec:
+        case AlgDataType::ChannelDataDetect:
+        case AlgDataType::TaskDataTrack:
+        case AlgDataType::TaskDataPersonFace:
+        case AlgDataType::TaskDataClassify:
+        case AlgDataType::TaskDataLandmark:
+            return util::ErrorEnum::Success;
+        default:
+            return util::ErrorEnum::FlowDataInvalid;
+    }
+}
+
+DataDetTrackClassifyPtr AiClassifierBase::InitClassificationResult(const AlgData& data,
+                                                                   AlgData& output) const {
+    auto result = std::make_shared<DataDetTrackClassify>();
+    output.SetTaskResult(AlgDataType::TaskDataClassify, result);
+    if (const auto& detection = data.chanDataDetect.detRet) {
+        result->frameIndex        = detection->frameIndex;
+        result->streamIndex       = detection->streamIndex;
+        result->timestamp         = detection->timestamp;
+        result->picWidth          = detection->picWidth;
+        result->picHeight         = detection->picHeight;
+        result->bHaveArea         = detection->bHaveArea;
+        result->bHaveShieldedArea = detection->bHaveShieldedArea;
+    } else if (data.chanDataDec.frame && action_type != AlgActionType::AlgActionAiClassifyGroup) {
+        const auto& frame   = data.chanDataDec.frame;
+        result->frameIndex  = frame->GetFrameIndex();
+        result->streamIndex = frame->GetStreamIndex();
+        result->timestamp   = frame->GetTimestamp();
+        result->picWidth    = frame->GetWidth();
+        result->picHeight   = frame->GetHeight();
+    }
+    return result;
+}
+
+namespace {
+    DataDetTrackClassifyPtr ClassificationInput(const AlgData& data) {
+        switch (data.dataType) {
+            case AlgDataType::ChannelDataDetect:
+                return data.chanDataDetect.detRet;
+            case AlgDataType::TaskDataClassify:
+            case AlgDataType::TaskDataLandmark:
+                return data.GetTaskResult(data.dataType);
+            default:
+                return data.GetTaskResult(AlgDataType::TaskDataTrack);
+        }
+    }
+}  // namespace
+
+AiClassifierBase::TargetBatch AiClassifierBase::PrepareTargetBatch(const std::vector<AlgDataPtr>& frames) {
+    TargetBatch batch;
+    const bool has_upstream = FlowHasUpstreamTargetSource(action_alg, action_node.flowActionId);
+    const bool attributes   = action_type == AlgActionType::AlgActionAiClassifyAttr;
+    for (const auto& data : frames) {
+        auto output = AlgDataCopy(data);
+        if (!attributes) {
+            output->dataType      = AlgDataType::TaskDataClassify;
+            output->bHaveClassify = true;
+        }
+        auto result = InitClassificationResult(*data, *output);
+        batch.outputs.push_back(std::move(output));
+
+        const auto input = ClassificationInput(*data);
+        if (input) {
+            result->bHaveArea         = input->bHaveArea;
+            result->bHaveShieldedArea = input->bHaveShieldedArea;
+        } else if (has_upstream) {
+            continue;
+        }
+
+        batch.multi_related = input && input->targetHaveMultRelated;
+        std::vector<AiDetectRstEl> pending;
+        if (!has_upstream && (!input || input->targets.empty())) {
+            std::vector<MsgTaskArea> areas;
+            {
+                std::shared_lock<std::shared_mutex> lock(mtx);
+                areas = task_area_.areas;
+            }
+            pending           = BuildAreaFallbackTargets(areas, result->picWidth, result->picHeight);
+            result->bHaveArea = !pending.empty();
+        } else if (input) {
+            for (const auto& target : input->targets) {
+                const bool outside = input->bHaveArea && (!target.areaSign.shielded_areas.empty() ||
+                                                          target.areaSign.areas.empty());
+                if (!target.bForceClassify && (target.bFilter || outside)) {
+                    result->targets.push_back(target);
+                } else {
+                    pending.push_back(target);
+                }
+            }
+        }
+
+        if (pending.empty()) {
+            continue;
+        }
+        batch.targets.push_back(std::move(pending));
+        batch.images.push_back(data->chanDataDec.frame);
+        if (!attributes) {
+            batch.native_buffers.push_back(data->chanDataDec.native_buffer);
+        }
+        batch.results.push_back(std::move(result));
+    }
+    return batch;
+}
+
+void AiClassifierBase::TargetBatch::MergeResults() {
+    for (size_t i = 0; i < targets.size(); ++i) {
+        auto& output = results[i]->targets;
+        output.insert(output.end(), targets[i].begin(), targets[i].end());
+    }
+}
+
+void AiClassifierBase::FlushGeneratedTargets(std::vector<VideoFramePtr>& images,
+                                             std::vector<AiDetectRstEl>& targets,
+                                             std::vector<DataDetTrackClassifyPtr>& results) {
+    if (images.empty()) {
+        return;
+    }
+    action_status = classifier_->Classify(images, targets);
+    for (size_t i = 0; i < targets.size(); ++i) {
+        results[i]->targets.push_back(std::move(targets[i]));
+    }
+    images.clear();
+    targets.clear();
+    results.clear();
 }
 
 void AiClassifierBase::RecordHistory(AlgDataPtr dataPtr) {

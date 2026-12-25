@@ -124,40 +124,6 @@ Status SAM2Pipeline::Init(const PipelineConfig& config, const std::string& model
     return InitGraph(model_path, device_type, device_id, profiler, tokenizer_path);
 }
 
-Status SAM2Pipeline::Forward(std::initializer_list<std::vector<std::shared_ptr<Blob>>> inputs) {
-    RETURN_ON_FAIL(RunGraph(inputs));
-
-    auto iter = inputs.begin();
-    image_sizes_.clear();
-    for (size_t i = 0; i < iter->size(); i++) {
-        auto dims   = iter->at(i)->GetBlobDesc().dims;
-        auto layout = iter->at(i)->GetBlobDesc().data_format;
-        Size size;
-        RETURN_ON_FAIL(NetUtils::GetImageSize(dims, layout, size));
-        image_sizes_.push_back(size);
-    }
-
-    if (inputs.size() == 2) {
-        iter++;
-        rects_.clear();
-        for (size_t i = 0; i < iter->size(); i++) {
-            auto blob        = iter->at(i);
-            auto dims        = blob->GetBlobDesc().dims;
-            const int n      = dims.at(0);
-            const auto* data = static_cast<const int32_t*>(blob->GetHandle().base);
-            for (int j = 0; j < n; j++) {
-                Rect2i r;
-                r.x      = data[j * 4];
-                r.y      = data[j * 4 + 1];
-                r.width  = data[j * 4 + 2];
-                r.height = data[j * 4 + 3];
-                rects_.push_back(r);
-            }
-        }
-    }
-    return Status{COSMO_NN_OK};
-}
-
 Status DecodeSegmentationMasks(const std::vector<std::shared_ptr<Blob>>& blobs,
                                const std::vector<Size>& image_sizes,
                                std::vector<std::vector<uint8_t>>& outputs) {
@@ -212,10 +178,6 @@ Status DecodeSegmentationMasks(const std::vector<std::shared_ptr<Blob>>& blobs,
         NetUtils::MaskScale(source, width, height, resized.data(), origin.width, origin.height, 1);
     }
     return Status{COSMO_NN_OK};
-}
-
-Status SAM2Pipeline::ParseSegmentationOutput(std::vector<std::vector<uint8_t>>& outputs) {
-    return DecodeSegmentationMasks(GetGraphOutput(), image_sizes_, outputs);
 }
 
 // ========================= GroundingDINO ==================================

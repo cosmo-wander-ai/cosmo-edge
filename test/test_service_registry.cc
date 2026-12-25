@@ -397,8 +397,12 @@ TEST_CASE("ServiceRegistry: Owned interface pointers preserve base adjustment", 
     auto service                  = std::make_unique<OffsetServiceA>();
     const ITestServiceA* expected = service.get();
     REQUIRE(static_cast<const void*>(expected) != static_cast<const void*>(service.get()));
-    registry.Register<ITestServiceA>(std::move(service));
+    auto& owned = registry.Register<ITestServiceA>(std::move(service));
+    registry.Set<OffsetBase>(&owned);
+    registry.CompleteRegistration();
 
+    REQUIRE(&owned == expected);
+    REQUIRE(&registry.Get<OffsetBase>() == static_cast<OffsetBase*>(&owned));
     REQUIRE(&registry.Get<ITestServiceA>() == expected);
     REQUIRE(registry.Get<ITestServiceA>().Name() == "offset");
     REQUIRE(registry.Get<ITestServiceA>().Value() == 7);
