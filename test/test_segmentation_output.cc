@@ -22,6 +22,19 @@
 
 namespace cosmo::nn {
 
+TEST_CASE("Both segmentation pipelines retain their model identity and reject missing graph data",
+          "[segmentation-output]") {
+    const std::string type = GENERATE("SAM2", "segmentation");
+    std::unique_ptr<ModelPipeline> pipeline(ModelPipelineRegistry::Instance().Create(type));
+    REQUIRE(pipeline);
+    CHECK(pipeline->GetModelType() == type);
+    CHECK(pipeline->GetOutputCategory() == OutputCategory::SEGMENTATION);
+    CHECK_FALSE(bool(pipeline->Forward({})));
+    std::vector<std::vector<uint8_t>> masks{{42}};
+    CHECK_FALSE(bool(pipeline->ParseSegmentationOutput(masks)));
+    CHECK(masks.empty());
+}
+
 TEST_CASE("Segmentation keeps one byte per pixel for batched label maps", "[segmentation-output]") {
     BlobDesc desc;
     desc.data_type   = DATA_TYPE_UINT8;

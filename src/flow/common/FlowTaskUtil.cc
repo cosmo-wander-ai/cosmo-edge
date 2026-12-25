@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <set>
 
+#include "util/Keys.h"
+#include "util/Log.h"
+#include "util/StringUtil.h"
 #include "util/dto/ActionCodes.h"
 
 namespace cosmo {
@@ -16,6 +19,29 @@ std::string ChannelAlgIdToTaskId(std::string_view channelId, std::string_view al
     result.push_back('_');
     result.append(algId);
     return result;
+}
+
+bool ParseCustomKey(const std::string& task_id, const MsgDynamicKeyValue& param, MsgDynamicKeyValue& result) {
+    if (param.keys.empty()) {
+        LOG_WARN("ModifyParam [{}] param.keys is Empty", task_id);
+        return false;
+    }
+    if (param.keys.size() != 2) {
+        LOG_DEBUG("ModifyParam [{}] Set {} Failed. key size:{}", task_id, param.key, param.keys.size());
+        return false;
+    }
+    if (param.keys.front() != key::CUSTOM) {
+        LOG_DEBUG("ModifyParam [{}] param.keys[0] is Not {}", task_id, key::CUSTOM);
+        return false;
+    }
+
+    result.key   = param.key;
+    result.value = param.value;
+    auto values  = util::Split(param.value.ToRefString(), ",");
+    result.values.assign(values.begin(), values.end());
+    LOG_INFO("ModifyParam [{}] Set key:{} value:{} size:{}", task_id, result.key, result.value,
+             result.values.size());
+    return true;
 }
 
 namespace {

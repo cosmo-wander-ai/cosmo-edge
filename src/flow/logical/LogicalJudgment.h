@@ -43,7 +43,6 @@ public:
     void HandFrame(AlgDataPtr algData) override;
 
 private:
-    bool AnalysisCustomKey(MsgDynamicKeyValue& param, MsgDynamicKeyValue& localParamEl);
     bool AnalysisKey(MsgDynamicKeyValue& param, LogicalJudgmentLogicParam& localParamEl);
 
     LogicCalc logic_;
