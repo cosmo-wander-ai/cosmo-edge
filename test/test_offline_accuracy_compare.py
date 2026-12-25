@@ -16,7 +16,7 @@ def digest(path: Path) -> str:
 
 
 class OfflineAccuracyCompareTest(unittest.TestCase):
-    def make_workspace(self, root: Path, mismatch: bool = False) -> Path:
+    def make_workspace(self, root: Path, mismatch: bool = False, null_nms: bool = False) -> Path:
         inputs = root / "inputs"
         results = root / "results"
         inputs.mkdir()
@@ -28,7 +28,7 @@ class OfflineAccuracyCompareTest(unittest.TestCase):
         reference = [
             {"sample_id": "frame-1", "task_type": "detection", "detections": [
                 {"class_id": 0, "confidence": 0.91, "box_xyxy": [10, 10, 100, 100]}
-            ], "nms": {"pre_count": 2, "post_count": 1}},
+            ], "nms": None if null_nms else {"pre_count": 2, "post_count": 1}},
             {"sample_id": "frame-2", "task_type": "classification", "probabilities": [0.1, 0.9],
              "top1": 1},
         ]
@@ -97,6 +97,19 @@ class OfflineAccuracyCompareTest(unittest.TestCase):
             self.assertEqual(process.returncode, 1, process.stderr)
             report = json.loads((output / "accuracy-report.json").read_text())
             self.assertFalse(report["passed"])
+
+    def test_null_nms_falls_back_to_detection_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = self.make_workspace(root, null_nms=True)
+            output = root / "report"
+            process = subprocess.run(
+                [sys.executable, str(TOOL), "compare", "--manifest", str(manifest), "--output", str(output)],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(process.returncode, 0, process.stderr)
+            report = json.loads((output / "accuracy-report.json").read_text())
+            self.assertEqual(report["metrics"]["detection"]["nms_different_frames"], 0)
 
     def test_hash_mismatch_is_invalid_not_a_failed_accuracy_gate(self):
         with tempfile.TemporaryDirectory() as directory:
