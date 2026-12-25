@@ -17,6 +17,11 @@ Status DecodeOcrCtc(const float* logits, int batch, int time, int classes,
                     const std::vector<std::string>& words, const OcrCtcConfig& config,
                     std::vector<std::vector<char>>& results);
 
+// Input is a uint8 [N,H,W] label map or float [N,C,H,W] class scores.
+Status DecodeSegmentationMasks(const std::vector<std::shared_ptr<Blob>>& blobs,
+                               const std::vector<Size>& image_sizes,
+                               std::vector<std::vector<uint8_t>>& outputs);
+
 class SAM2Pipeline : public ModelPipeline {
 public:
     Status Init(const PipelineConfig& config, const std::string& model_path, DeviceType device_type,

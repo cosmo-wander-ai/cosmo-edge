@@ -53,31 +53,8 @@ void PersonRecogDao::CreateTable() {
 }
 
 bool PersonRecogDao::ClearFeature() {
-    bool ret = false;
-    {
-        // Create a new table based on old table without person_feature
-        std::string op_sql =
-            "create table t_person_feature_temp as select "
-            "person_id,person_lib_id,picture_name,modify_time,create_time from t_person_feature";
-        ret = Db().exec(op_sql) > 0;
-        LOG_INFO("Exec {} Get [{}]", op_sql, ret);
-
-        // Drop old table
-        op_sql = "drop table t_person_feature";
-        ret    = Db().exec(op_sql) > 0;
-        LOG_INFO("Exec {} Get [{}]", op_sql, ret);
-
-        // Rename table
-        op_sql = "alter table t_person_feature_temp rename to t_person_feature";
-        ret    = Db().exec(op_sql) > 0;
-        LOG_INFO("Exec {} Get [{}]", op_sql, ret);
-
-        // Re-add person_feature column
-        op_sql = "alter table t_person_feature add person_feature BLOB";
-        ret    = Db().exec(op_sql) > 0;
-        LOG_INFO("Exec {} Get [{}]", op_sql, ret);
-    }
-    return ret;
+    Db().exec("UPDATE t_person_feature SET person_feature = NULL WHERE person_feature IS NOT NULL");
+    return true;
 }
 
 PersonRecogQueryResult PersonRecogDao::QueryPersons(const PersonRecogQueryCondition& condition) const {
@@ -128,10 +105,10 @@ PersonRecogQueryResult PersonRecogDao::QueryPersons(const PersonRecogQueryCondit
         record.update_timestamp = query.getColumn(row.Step()).getInt64();
         record.create_timestamp = query.getColumn(row.Step()).getInt64();
 
-        auto col         = query.getColumn(row.Step());
-        auto feature_str = reinterpret_cast<const float*>(col.getBlob());
-        int length       = col.getBytes();
-        record.feature.assign(feature_str, feature_str + length / 4);
+        auto col = query.getColumn(row.Step());
+        if (const auto* feature = static_cast<const float*>(col.getBlob())) {
+            record.feature.assign(feature, feature + col.getBytes() / sizeof(float));
+        }
 
         result.person_list.push_back(std::move(record));
     }
@@ -206,10 +183,10 @@ std::vector<float> PersonRecogDao::QueryPersonFeature(const std::string& person_
     SQLite::Statement query(Db(), "SELECT person_feature FROM t_person_feature WHERE person_id=?");
     query.bind(1, person_id);
     if (query.executeStep()) {
-        auto col         = query.getColumn(0);
-        auto feature_str = reinterpret_cast<const float*>(col.getBlob());
-        int length       = col.getBytes();
-        result.assign(feature_str, feature_str + length / 4);
+        auto col = query.getColumn(0);
+        if (const auto* feature = static_cast<const float*>(col.getBlob())) {
+            result.assign(feature, feature + col.getBytes() / sizeof(float));
+        }
     }
 
     return result;

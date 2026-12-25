@@ -113,9 +113,13 @@ def identifiers(value):
     return [s.strip() for s in re.split(r'[;；,，、\n]+', str(value)) if s.strip()]
 
 
-def compile_workbook(path):
-    source_hash = sha256(path)
-    book = workbook_cells(path)
+def read_casebook(path):
+    """Take the source hash before parsing so compilation can detect concurrent edits."""
+    return sha256(path), workbook_cells(path)
+
+
+def compile_workbook(path, *, snapshot=None):
+    source_hash, book = snapshot if snapshot is not None else read_casebook(path)
     overview = book.get('评审总览', {})
     settings = {cells.get(1, {}).get('value'): cells.get(2, {}).get('value', '') for cells in overview.values()}
     for row in overview.values():

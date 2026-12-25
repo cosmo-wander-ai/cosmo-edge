@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <string_view>
 
@@ -157,49 +158,64 @@ Status SAM2Pipeline::Forward(std::initializer_list<std::vector<std::shared_ptr<B
     return Status{COSMO_NN_OK};
 }
 
-Status SAM2Pipeline::ParseSegmentationOutput(std::vector<std::vector<uint8_t>>& outputs) {
+Status DecodeSegmentationMasks(const std::vector<std::shared_ptr<Blob>>& blobs,
+                               const std::vector<Size>& image_sizes,
+                               std::vector<std::vector<uint8_t>>& outputs) {
     outputs.clear();
-    auto output_blobs = GetGraphOutput();
-    if (output_blobs.size() != 1)
-        return Status{COSMO_NN_OK};
+    if (blobs.size() != 1 || !blobs.front()) {
+        return Status(COSMO_NN_ERR_NET, "Expected one segmentation output");
+    }
 
-    auto blob       = output_blobs.at(0);
-    auto desc       = blob->GetBlobDesc();
-    auto dims       = desc.dims;
-    auto handle     = blob->GetHandle();
-    const int batch = dims.at(0);
+    const auto& desc  = blobs.front()->GetBlobDesc();
+    const auto& dims  = desc.dims;
+    const bool scores = dims.size() == 4 && desc.data_type == DATA_TYPE_FLOAT;
+    const bool labels = dims.size() == 3 && desc.data_type == DATA_TYPE_UINT8;
+    if ((!scores && !labels) || std::any_of(dims.begin(), dims.end(), [](int d) { return d <= 0; }) ||
+        static_cast<size_t>(dims.front()) != image_sizes.size() ||
+        std::any_of(image_sizes.begin(), image_sizes.end(),
+                    [](Size s) { return s.width <= 0 || s.height <= 0; })) {
+        return Status(COSMO_NN_ERR_NET, "Invalid segmentation shape, type or image sizes");
+    }
 
-    if (dims.size() == 3) {
-        int h = dims[1], w = dims[2];
-        uint8_t* data = reinterpret_cast<uint8_t*>(handle.base);
-        for (int b = 0; b < batch; b++) {
-            auto origin = image_sizes_.at(b);
-            std::vector<uint8_t> resized(origin.width * origin.height);
-            NetUtils::MaskScale(data + b * h * w, w, h, resized.data(), origin.width, origin.height, 1);
-            outputs.push_back(resized);
-        }
-    } else if (dims.size() == 4) {
-        float* data  = reinterpret_cast<float*>(handle.base);
-        size_t plane = dims[1] * dims[2] * dims[3];
-        size_t hw    = dims[2] * dims[3];
-        for (int b = 0; b < batch; b++) {
-            float* cur = data + b * plane;
-            std::vector<uint8_t> mask;
-            for (size_t i = 0; i < hw; i++) {
-                std::vector<float> tmp;
-                for (size_t c = 0; c < static_cast<size_t>(dims[1]); c++)
-                    tmp.push_back(cur[c * hw + i]);
-                mask.push_back(static_cast<uint8_t>(
-                    std::distance(tmp.begin(), std::max_element(tmp.begin(), tmp.end()))));
+    const size_t channels = scores ? dims[1] : 1;
+    const size_t height   = dims[dims.size() - 2];
+    const size_t width    = dims.back();
+    const size_t pixels   = height * width;
+    const auto handle     = blobs.front()->GetHandle();
+    if (!handle.base || channels > 256 ||
+        pixels > std::numeric_limits<size_t>::max() / image_sizes.size() / channels /
+                     (scores ? sizeof(float) : 1)) {
+        return Status(COSMO_NN_ERR_NET, "Invalid segmentation buffer or class count");
+    }
+
+    std::vector<uint8_t> mask(scores ? pixels : 0);
+    for (size_t b = 0; b < image_sizes.size(); ++b) {
+        auto* source = mask.data();
+        if (scores) {
+            const auto* batch = static_cast<const float*>(handle.base) + b * channels * pixels;
+            for (size_t i = 0; i < pixels; ++i) {
+                size_t best = 0;
+                for (size_t c = 1; c < channels; ++c) {
+                    if (batch[c * pixels + i] > batch[best * pixels + i]) {
+                        best = c;
+                    }
+                }
+                mask[i] = static_cast<uint8_t>(best);
             }
-            auto origin = image_sizes_.at(b);
-            std::vector<uint8_t> resized(origin.width * origin.height * dims[1]);
-            NetUtils::MaskScale(mask.data(), dims[3], dims[2], resized.data(), origin.width, origin.height,
-                                dims[1]);
-            outputs.push_back(resized);
+        } else {
+            source = static_cast<uint8_t*>(handle.base) + b * pixels;
         }
+
+        // Argmax leaves a single class index per pixel, regardless of the input channel count.
+        const auto origin = image_sizes[b];
+        auto& resized     = outputs.emplace_back(static_cast<size_t>(origin.width) * origin.height);
+        NetUtils::MaskScale(source, width, height, resized.data(), origin.width, origin.height, 1);
     }
     return Status{COSMO_NN_OK};
+}
+
+Status SAM2Pipeline::ParseSegmentationOutput(std::vector<std::vector<uint8_t>>& outputs) {
+    return DecodeSegmentationMasks(GetGraphOutput(), image_sizes_, outputs);
 }
 
 // ========================= GroundingDINO ==================================
@@ -503,48 +519,7 @@ Status SegmentationPipeline::Forward(std::initializer_list<std::vector<std::shar
 }
 
 Status SegmentationPipeline::ParseSegmentationOutput(std::vector<std::vector<uint8_t>>& outputs) {
-    outputs.clear();
-    auto output_blobs = GetGraphOutput();
-    if (output_blobs.size() != 1)
-        return Status{COSMO_NN_OK};
-
-    auto blob       = output_blobs.at(0);
-    auto desc       = blob->GetBlobDesc();
-    auto dims       = desc.dims;
-    auto handle     = blob->GetHandle();
-    const int batch = dims.at(0);
-
-    if (dims.size() == 3) {
-        int h = dims[1], w = dims[2];
-        uint8_t* data = reinterpret_cast<uint8_t*>(handle.base);
-        for (int b = 0; b < batch; b++) {
-            auto origin = image_sizes_.at(b);
-            std::vector<uint8_t> resized(origin.width * origin.height);
-            NetUtils::MaskScale(data + b * h * w, w, h, resized.data(), origin.width, origin.height, 1);
-            outputs.push_back(resized);
-        }
-    } else if (dims.size() == 4) {
-        float* data  = reinterpret_cast<float*>(handle.base);
-        size_t plane = dims[1] * dims[2] * dims[3];
-        size_t hw    = dims[2] * dims[3];
-        for (int b = 0; b < batch; b++) {
-            float* cur = data + b * plane;
-            std::vector<uint8_t> mask;
-            for (size_t i = 0; i < hw; i++) {
-                std::vector<float> tmp;
-                for (size_t c = 0; c < static_cast<size_t>(dims[1]); c++)
-                    tmp.push_back(cur[c * hw + i]);
-                mask.push_back(static_cast<uint8_t>(
-                    std::distance(tmp.begin(), std::max_element(tmp.begin(), tmp.end()))));
-            }
-            auto origin = image_sizes_.at(b);
-            std::vector<uint8_t> resized(origin.width * origin.height * dims[1]);
-            NetUtils::MaskScale(mask.data(), dims[3], dims[2], resized.data(), origin.width, origin.height,
-                                dims[1]);
-            outputs.push_back(resized);
-        }
-    }
-    return Status{COSMO_NN_OK};
+    return DecodeSegmentationMasks(GetGraphOutput(), image_sizes_, outputs);
 }
 
 // ========================= OCR ============================================

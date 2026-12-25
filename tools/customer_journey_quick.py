@@ -6,9 +6,9 @@ from pathlib import Path
 import re
 
 try:
-    from customer_journey_workbook import identifiers, sha256, table, workbook_cells
+    from customer_journey_workbook import identifiers, read_casebook, sha256, table
 except ModuleNotFoundError:
-    from tools.customer_journey_workbook import identifiers, sha256, table, workbook_cells
+    from tools.customer_journey_workbook import identifiers, read_casebook, sha256, table
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -29,10 +29,9 @@ MODEL_RESOURCES = {
 }
 
 
-def compile_quick(path=QUICK_BOOK):
+def compile_quick(path=QUICK_BOOK, *, snapshot=None):
     path = Path(path)
-    original_hash = sha256(path)
-    book = workbook_cells(path)
+    original_hash, book = snapshot if snapshot is not None else read_casebook(path)
     subtitle = book.get('评审总览', {}).get(3, {}).get(1, {}).get('value', '')
     match = re.search(r'\bv(\d+)\.(\d+)\b', subtitle)
     if not match:
