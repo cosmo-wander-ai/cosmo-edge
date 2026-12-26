@@ -29,15 +29,22 @@ void SampleDinoGrid(const float* features, const float* grid, float* output, int
             }
             const int x0 = static_cast<int>(std::floor(x)), y0 = static_cast<int>(std::floor(y));
             const float dx = x - x0, dy = y - y0;
+            // Reuse spatial indices across all channels at a grid point.
+            const auto index = [&](int row, int col) -> int64_t {
+                return row >= 0 && row < height && col >= 0 && col < width
+                           ? static_cast<int64_t>(row) * width + col
+                           : -1;
+            };
+            const auto top_left     = index(y0, x0);
+            const auto top_right    = index(y0, x0 + 1);
+            const auto bottom_left  = index(y0 + 1, x0);
+            const auto bottom_right = index(y0 + 1, x0 + 1);
             for (int c = 0; c < channels; ++c) {
                 const float* pixels = features + (first + c) * plane;
-                auto at             = [&](int row, int col) {
-                    return row >= 0 && row < height && col >= 0 && col < width
-                                           ? pixels[static_cast<size_t>(row) * width + col]
-                                           : 0.0f;
-                };
-                const float top    = (1 - dx) * at(y0, x0) + dx * at(y0, x0 + 1);
-                const float bottom = (1 - dx) * at(y0 + 1, x0) + dx * at(y0 + 1, x0 + 1);
+                const auto at       = [&](int64_t offset) { return offset >= 0 ? pixels[offset] : 0.0f; };
+                // Preserve the horizontal fused multiply-add rounding on ARM builds.
+                const float top    = dx * at(top_right) + (1 - dx) * at(top_left);
+                const float bottom = dx * at(bottom_right) + (1 - dx) * at(bottom_left);
                 output[(first + c) * points_per_image + p] = (1 - dy) * top + dy * bottom;
             }
         }
