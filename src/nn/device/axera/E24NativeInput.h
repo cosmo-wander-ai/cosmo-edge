@@ -30,7 +30,18 @@ inline constexpr AX_U32 kE24ActiveHeight   = 720;
 inline constexpr AX_U32 kE24InputBytes     = kE24ImageWidth * kE24ImageHeight * 3 / 2;
 inline constexpr AX_U32 kE24OutputElements = 300 * 10;
 
-inline bool E24NativeModelMetadata(const AX_ENGINE_IO_INFO_T& info) {
+inline bool NativeNv12ModelMetadata(const AX_ENGINE_IO_INFO_T& info, int width, int height,
+                                    const std::vector<int>& result_shape) {
+    if (width <= 0 || height <= 0 || width > 4096 || height > 4096 || width % 16 || height % 2 ||
+        result_shape.size() < 2 || result_shape.size() > 3 || result_shape.front() != 1)
+        return false;
+    std::size_t elements = 1;
+    for (const auto dim : result_shape) {
+        if (dim <= 0 ||
+            elements > static_cast<std::size_t>(std::numeric_limits<int>::max()) / sizeof(float) / dim)
+            return false;
+        elements *= dim;
+    }
     if (info.nInputSize != 1 || !info.pInputs || info.nOutputSize != 1 || !info.pOutputs)
         return false;
     const auto dense_shape = [](const AX_ENGINE_IOMETA_T& meta, const auto& expected) {
@@ -49,13 +60,16 @@ inline bool E24NativeModelMetadata(const AX_ENGINE_IO_INFO_T& info) {
     };
     const auto& input  = info.pInputs[0];
     const auto& output = info.pOutputs[0];
-    const std::array<int, 4> packed_shape{1, kE24ImageHeight * 3 / 2, kE24ImageWidth, 1};
-    const std::array<int, 3> result_shape{1, 300, 10};
+    const std::array<int, 4> packed_shape{1, height * 3 / 2, width, 1};
     return input.eDataType == AX_ENGINE_DT_UINT8 && input.eLayout == AX_ENGINE_TENSOR_LAYOUT_NHWC &&
            input.pExtraMeta && input.pExtraMeta->eColorSpace == AX_ENGINE_CS_NV12 &&
-           input.nSize == kE24InputBytes && dense_shape(input, packed_shape) &&
-           output.eDataType == AX_ENGINE_DT_FLOAT32 && output.nSize == kE24OutputElements * sizeof(float) &&
+           input.nSize == static_cast<AX_U32>(width * height * 3 / 2) && dense_shape(input, packed_shape) &&
+           output.eDataType == AX_ENGINE_DT_FLOAT32 && output.nSize == elements * sizeof(float) &&
            dense_shape(output, result_shape);
+}
+
+inline bool E24NativeModelMetadata(const AX_ENGINE_IO_INFO_T& info) {
+    return NativeNv12ModelMetadata(info, kE24ImageWidth, kE24ImageHeight, {1, 300, 10});
 }
 
 class E24NativeInputPool;
@@ -102,7 +116,19 @@ struct E24IvpsTiming {
 
 class E24NativeInputPool final {
 public:
-    explicit E24NativeInputPool(std::size_t max_slots) : max_slots_(max_slots) {}
+    explicit E24NativeInputPool(std::size_t max_slots, AX_U32 width = kE24ImageWidth,
+                                AX_U32 height = kE24ImageHeight, AX_U32 active_height = kE24ActiveHeight)
+        : max_slots_(max_slots),
+          width_(width),
+          height_(height),
+          active_height_(active_height),
+          y_bytes_(width * height),
+          pad_((height - active_height) / 2) {}
+
+    struct Crop {
+        int x, y, width, height;
+        bool stretch;
+    };
 
     // Invoke with the selected VDEC frame still leased. Only Ready and Bypass allow
     // ordinary source release. On DeviceError, the SDK may still access the source.
@@ -111,7 +137,8 @@ public:
     }
 
     E24NativePrepareResult Prepare(const media::NativeVideoBufferPtr& source,
-                                   std::shared_ptr<E24NativeInput>& result, E24IvpsTiming* timing = nullptr) {
+                                   std::shared_ptr<E24NativeInput>& result, E24IvpsTiming* timing = nullptr,
+                                   const Crop* crop = nullptr) {
         if (!source || source->memory_kind != media::NativeVideoMemoryKind::AxeraPhysical ||
             source->format != media::NativeVideoBufferFormat::NV12 || !source->Valid() ||
             !source->frame_witness || !source->frame_witness->Matches(*source) ||
@@ -129,25 +156,49 @@ public:
             result.reset();
             return E24NativePrepareResult::Bypass;
         }
-        return PrepareSource(frame, result, source, timing);
+        return PrepareSource(frame, result, source, timing, crop);
     }
 
 private:
     E24NativePrepareResult PrepareSource(const AX_VIDEO_FRAME_T& source,
                                          std::shared_ptr<E24NativeInput>& result,
                                          const media::NativeVideoBufferPtr& source_owner,
-                                         E24IvpsTiming* timing) {
+                                         E24IvpsTiming* timing, const Crop* crop = nullptr) {
         result.reset();
+        if (!width_ || !active_height_ || width_ > 4096 || height_ > 4096 || active_height_ > height_ ||
+            width_ % 16 || active_height_ % 2 || (height_ - active_height_) % 4)
+            return E24NativePrepareResult::Bypass;
         AX_VIDEO_FRAME_T active_source{};
         if (!VdecNv12(source, active_source))
             return E24NativePrepareResult::Bypass;
+        if (crop) {
+            if (crop->x < 0 || crop->y < 0 || crop->width < 1 || crop->height < 1 ||
+                crop->x > static_cast<int>(kSourceWidth) - crop->width ||
+                crop->y > static_cast<int>(kSourceHeight) - crop->height)
+                return E24NativePrepareResult::Bypass;
+            // Keep chroma pairs intact and cover the requested ROI, including
+            // the right/bottom pixel when a box ends on an odd coordinate.
+            active_source.s16CropX      = crop->x & ~1;
+            active_source.s16CropY      = crop->y & ~1;
+            active_source.s16CropWidth  = ((crop->x + crop->width + 1) & ~1) - active_source.s16CropX;
+            active_source.s16CropHeight = ((crop->y + crop->height + 1) & ~1) - active_source.s16CropY;
+        }
         auto slot = Acquire();
         if (!slot)
             return E24NativePrepareResult::Bypass;
         auto active_destination = ActiveDestination(slot->buffer_, active_source);
         AX_IVPS_ASPECT_RATIO_T aspect{};
         aspect.eMode = AX_IVPS_ASPECT_RATIO_STRETCH;
-        auto& state  = detail::NativeState();
+        if (crop && !crop->stretch) {
+            // VPP writes the active rectangle only. Previous crops can have
+            // different aspect ratios and must not leak into the next border.
+            auto* start = static_cast<std::uint8_t*>(slot->buffer_.pVirAddr);
+            std::memset(start, 114, y_bytes_);
+            std::memset(start + y_bytes_, 128, y_bytes_ / 2);
+            aspect.eMode    = AX_IVPS_ASPECT_RATIO_AUTO;
+            aspect.nBgColor = 0x727272;
+        }
+        auto& state = detail::NativeState();
         // Separate IVPS submissions from synchronous NPU execution. Both
         // engines keep their own buffers alive, with a shared poison signal.
         using Clock          = std::chrono::steady_clock;
@@ -186,8 +237,6 @@ private:
 
     static constexpr AX_U32 kSourceWidth  = 1920;
     static constexpr AX_U32 kSourceHeight = 1080;
-    static constexpr AX_U32 kYBytes       = kE24ImageWidth * kE24ImageHeight;
-    static constexpr AX_U32 kPad          = (kE24ImageHeight - kE24ActiveHeight) / 2;
 
     static bool VdecNv12(const AX_VIDEO_FRAME_T& source, AX_VIDEO_FRAME_T& active) {
         if (source.enImgFormat != AX_FORMAT_YUV420_SEMIPLANAR ||
@@ -220,23 +269,23 @@ private:
         return true;
     }
 
-    static AX_VIDEO_FRAME_T ActiveDestination(const AX_ENGINE_IO_BUFFER_T& dest,
-                                              const AX_VIDEO_FRAME_T& source) {
+    AX_VIDEO_FRAME_T ActiveDestination(const AX_ENGINE_IO_BUFFER_T& dest,
+                                       const AX_VIDEO_FRAME_T& source) const {
         AX_VIDEO_FRAME_T frame{};
-        frame.u32Width                      = kE24ImageWidth;
-        frame.u32Height                     = kE24ActiveHeight;
-        frame.u32FrameSize                  = kE24ImageWidth * kE24ActiveHeight * 3 / 2;
-        frame.u32PicStride[0]               = kE24ImageWidth;
-        frame.u32PicStride[1]               = kE24ImageWidth;
+        frame.u32Width                      = width_;
+        frame.u32Height                     = active_height_;
+        frame.u32FrameSize                  = width_ * active_height_ * 3 / 2;
+        frame.u32PicStride[0]               = width_;
+        frame.u32PicStride[1]               = width_;
         frame.enImgFormat                   = AX_FORMAT_YUV420_SEMIPLANAR;
         frame.stCompressInfo.enCompressMode = AX_COMPRESS_MODE_NONE;
         frame.stDynamicRange                = source.stDynamicRange;
         frame.stColorGamut                  = source.stColorGamut;
-        frame.u64PhyAddr[0]                 = dest.phyAddr + kPad * kE24ImageWidth;
-        frame.u64PhyAddr[1]                 = dest.phyAddr + kYBytes + kPad * kE24ImageWidth / 2;
+        frame.u64PhyAddr[0]                 = dest.phyAddr + pad_ * width_;
+        frame.u64PhyAddr[1]                 = dest.phyAddr + y_bytes_ + pad_ * width_ / 2;
         const auto address                  = reinterpret_cast<std::uintptr_t>(dest.pVirAddr);
-        frame.u64VirAddr[0]                 = address + kPad * kE24ImageWidth;
-        frame.u64VirAddr[1]                 = address + kYBytes + kPad * kE24ImageWidth / 2;
+        frame.u64VirAddr[0]                 = address + pad_ * width_;
+        frame.u64VirAddr[1]                 = address + y_bytes_ + pad_ * width_ / 2;
         return frame;
     }
 
@@ -254,7 +303,7 @@ private:
             if (slot->sys_->Acquire() != 0)
                 return {};
             auto& buffer     = slot->buffer_;
-            buffer.nSize     = kE24InputBytes;
+            buffer.nSize     = y_bytes_ * 3 / 2;
             const int status = AX_SYS_MemAlloc(&buffer.phyAddr, &buffer.pVirAddr, buffer.nSize, 4096,
                                                reinterpret_cast<const AX_S8*>("cosmo-e24-nv12"));
             if (status != 0 || !buffer.phyAddr || !buffer.pVirAddr) {
@@ -265,11 +314,11 @@ private:
                 return {};
             }
             auto* y  = static_cast<std::uint8_t*>(buffer.pVirAddr);
-            auto* uv = y + kYBytes;
-            std::memset(y, 114, kE24ImageWidth * kPad);
-            std::memset(y + kE24ImageWidth * (kE24ImageHeight - kPad), 114, kE24ImageWidth * kPad);
-            std::memset(uv, 128, kE24ImageWidth * kPad / 2);
-            std::memset(uv + kE24ImageWidth * (kE24ImageHeight - kPad) / 2, 128, kE24ImageWidth * kPad / 2);
+            auto* uv = y + y_bytes_;
+            std::memset(y, 114, width_ * pad_);
+            std::memset(y + width_ * (height_ - pad_), 114, width_ * pad_);
+            std::memset(uv, 128, width_ * pad_ / 2);
+            std::memset(uv + width_ * (height_ - pad_) / 2, 128, width_ * pad_ / 2);
             slots_.push_back(slot);
             return slot;
         } catch (const std::bad_alloc&) {
@@ -278,6 +327,7 @@ private:
     }
 
     const std::size_t max_slots_;
+    const AX_U32 width_, height_, active_height_, y_bytes_, pad_;
     std::mutex mutex_;
     std::vector<std::shared_ptr<E24NativeInput>> slots_;
     bool alloc_faulted_{false};

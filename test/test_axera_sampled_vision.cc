@@ -72,3 +72,37 @@ TEST_CASE("AX host-only stream promotes once and restores its original mode on f
     REQUIRE(history.empty());
     REQUIRE(sampled::Promote(stop, [](bool) { return false; }) == StreamMode::Failed);
 }
+
+TEST_CASE("Distinct catalog cascades share one channel with independent lifetimes", "[axera][cascade]") {
+    NativeFaceReservation r([](const std::string& scene) -> std::string {
+        if (scene == "a" || scene == "alias")
+            return "one";
+        if (scene == "b" || scene == "c")
+            return scene;
+        return {};
+    });
+    std::vector<std::string> tasks{"cam_a", "cam_b", "cam_c", "cam_alias", "cam_74470", "other_b"};
+    auto a = std::make_shared<int>(1);
+    auto b = std::make_shared<int>(2);
+    auto c = std::make_shared<int>(3);
+    REQUIRE(r.Reserve(false, tasks, a, tasks[0]));
+    CHECK_FALSE(r.CanJoin(tasks[3], true));
+    CHECK_FALSE(r.CanJoin(tasks[4], true));
+    CHECK_FALSE(r.CanJoin(tasks[5], true));
+    CHECK_FALSE(r.CanJoin(tasks[1], false));
+    REQUIRE(r.CanJoin(tasks[1], true));
+    REQUIRE(r.Reserve(true, tasks, b, tasks[1]));
+    REQUIRE(r.CanJoin(tasks[2], true));
+    REQUIRE(r.Reserve(true, tasks, c, tasks[2]));
+    REQUIRE(r.AllowsTask(tasks[2]));
+    CHECK_FALSE(r.CanJoin(tasks[2], true));
+    CHECK_FALSE(r.CanJoin("cam_unknown", true));
+    REQUIRE(r.Release(true, b));
+    REQUIRE_FALSE(r.AllowsTask(tasks[1]));
+    REQUIRE(r.AllowsTask(tasks[0]));
+    REQUIRE(r.CanJoin(tasks[1], true));
+    REQUIRE(r.Release(true, a));
+    REQUIRE_FALSE(r.Release(true, c));
+    REQUIRE(r.Release(false, c));
+    REQUIRE_FALSE(r.Active());
+}

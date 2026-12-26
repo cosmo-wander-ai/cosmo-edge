@@ -122,6 +122,17 @@ AX_S32 AX_SYS_MemAlloc(AX_U64* physical, AX_VOID** virtual_address, AX_U32 size,
     ++buffers;
     return 0;
 }
+AX_S32 AX_SYS_MemAllocCached(AX_U64* physical, AX_VOID** ptr, AX_U32 size, AX_U32 align, const AX_S8* name) {
+    return AX_SYS_MemAlloc(physical, ptr, size, align, name);
+}
+AX_S32 AX_SYS_MflushCache(AX_U64 physical, AX_VOID* ptr, AX_U32 size) {
+    assert(physical == reinterpret_cast<AX_U64>(ptr) && ptr && size > 0);
+    return 0;
+}
+AX_S32 AX_SYS_MinvalidateCache(AX_U64 physical, AX_VOID* ptr, AX_U32 size) {
+    assert(physical == reinterpret_cast<AX_U64>(ptr) && ptr && size > 0);
+    return 0;
+}
 AX_S32 AX_SYS_MemFree(AX_U64 physical, AX_VOID* virtual_address) {
     assert(physical == reinterpret_cast<AX_U64>(virtual_address));
     std::free(virtual_address);

@@ -34,4 +34,23 @@ int main() {
     output_shape[2] = 10;
     input.nSize -= 1;
     assert(!E24NativeModelMetadata(io));
+
+    input_shape[1]  = 816;
+    input_shape[2]  = 960;
+    input.nSize     = 816 * 960;
+    output_shape[1] = 10710;
+    output_shape[2] = 13;
+    output.nSize    = 10710 * 13 * sizeof(float);
+    assert(NativeNv12ModelMetadata(io, 960, 544, {1, 10710, 13}));
+    assert(!NativeNv12ModelMetadata(io, 960, 544, {1, 10710, 16}));
+    assert(!E24NativeModelMetadata(io));
+    output.nShapeSize = 2;
+    output_shape[1]   = 7;
+    output.nSize      = 7 * sizeof(float);
+    input_shape[1]    = 576;
+    input_shape[2]    = 256;
+    input.nSize       = 256 * 576;
+    assert(NativeNv12ModelMetadata(io, 256, 384, {1, 7}));
+    assert(!NativeNv12ModelMetadata(io, 384, 256, {1, 7}));
+    assert(!NativeNv12ModelMetadata(io, 256, 384, {1, 7, 1}));
 }

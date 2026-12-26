@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <limits>
 #include <set>
 
@@ -38,6 +39,12 @@ namespace {
                     dim.get<int64_t>() > std::numeric_limits<int>::max())
                     return false;
             }
+        }
+        if (variant.contains("confidence_threshold")) {
+            const auto& threshold = variant["confidence_threshold"];
+            if (!threshold.is_number() || !std::isfinite(threshold.get<double>()) || threshold < 0 ||
+                threshold > 1)
+                return false;
         }
         if (variant.contains("blend_mode") && variant["blend_mode"] != "linear" &&
             variant["blend_mode"] != "logit" && variant["blend_mode"] != "geometric")
@@ -169,6 +176,8 @@ bool SelectInferenceInputVariant(nlohmann::json& config, const std::optional<Inf
     model["file_name"]  = filename;
     model["inputs"][0]["shape"] = {1, 3, selected.height, selected.width};
     params["input_size"]        = variant["input_size"];
+    if (variant.contains("confidence_threshold"))
+        params["confidence_threshold"] = variant["confidence_threshold"];
     if (variant.contains("output_shape"))
         model["outputs"][0]["shape"] = variant["output_shape"];
     for (const auto* field : {"blend_mode", "blend_weights"}) {

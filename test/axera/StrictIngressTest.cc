@@ -29,6 +29,19 @@ int main() {
     codec.width    = 1920;
     codec.codec_id = AV_CODEC_ID_HEVC;
     assert(!NativeDemuxMetadataReady(&context, 0, true));
+    unsigned char hvcc[23]{1, 1};
+    hvcc[16]             = 1;
+    hvcc[22]             = 3;
+    codec.extradata      = hvcc;
+    codec.extradata_size = sizeof(hvcc);
+    assert(!NativeDemuxMetadataReady(&context, 0, true));
+    assert(NativeDemuxMetadataReady(&context, 0, true, true));
+    assert(!NativeDemuxMetadataReady(&context, 0, false));
+    hvcc[17] = 2;
+    assert(!NativeDemuxMetadataReady(&context, 0, true, true));
+    hvcc[17] = 0;
+    hvcc[16] = 3;
+    assert(!NativeDemuxMetadataReady(&context, 0, true, true));
     assert(!NativeDemuxMetadataReady(&context, 1, true));
 
     assert(!NativeDemuxFpsMetadataReady(&stream));

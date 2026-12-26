@@ -27,6 +27,11 @@ struct SecondaryClassifierConfig {
     float blend_min_score  = 0.0f;  // skip blending when stage-1 score < blend_min_score
     float min_output_score = 0.0f;  // target == "primary": drop boxes below this fused score
     std::unordered_map<std::string, float> blend_weights;
+    // For attached scores, one eligible label in the closed interval requests a crop.
+    // Omission preserves the lower-bound-only gate, including non-probability scores.
+    std::optional<float> max_attr_score;
+    // Opt in to continuous XYXY coordinates and nearest-even rounding for a context crop.
+    std::optional<int> crop_min_side;
 };
 
 // Reads optional "secondary_classifier" configuration from a detector config.json.
@@ -41,6 +46,10 @@ std::optional<SecondaryClassifierConfig> ParseSecondaryClassifierConfig(const nl
 // Expands a detection ROI according to crop_scale and crop_margins, clamped to [0, img_w] x [0, img_h].
 util::Box ExpandSecondaryCropBox(const util::Box& box, int img_w, int img_h,
                                  const SecondaryClassifierConfig& cfg);
+
+// Prefer unrounded detector coordinates when the model specifies a minimum context side.
+util::Box SecondaryClassifierCrop(const AiDetectRstEl& detection, int img_w, int img_h,
+                                  const SecondaryClassifierConfig& cfg);
 
 // Returns true when a detection satisfies the secondary classifier gating criteria.
 bool ShouldRunSecondaryClassifier(const AiDetectRstEl& target, const SecondaryClassifierConfig& cfg);

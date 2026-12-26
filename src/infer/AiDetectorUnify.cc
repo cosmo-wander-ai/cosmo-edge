@@ -172,8 +172,8 @@ std::shared_ptr<const NativeFaceRegistration> AiDetectorUnify::PrepareBenchmarkP
     std::shared_ptr<AlgDataQueue<AlgDataPtr>> queue, std::shared_ptr<AlgDataQueueDistributor> output,
     std::uint64_t generation, std::string scene) {
     if (detector_ || native_entry_ || person_entry_ || fire_entry_ || vehicle_entry_ || bench_entry_ ||
-        e24_runner_ || !executor || !queue || !output || !generation || atomic_code_ != "9275710" ||
-        (scene != "930927510" && scene != "930007463"))
+        cascade_ || e24_runner_ || !executor || !queue || !output || !generation ||
+        atomic_code_ != "9275710" || (scene != "930927510" && scene != "930007463"))
         return {};
     const auto lifecycle = queue->Lifecycle();
     if (!lifecycle.running || !lifecycle.generation)
@@ -329,7 +329,7 @@ util::ErrorEnum AiDetectorUnify::DetectNativeFace(
     const std::array<nn::axera::fire_binding::ClassPolicy, 2>* fire_policies,
     const std::array<nn::axera::vehicle_binding::ClassPolicy, 3>* vehicle_policies) {
     const bool bench           = static_cast<bool>(bench_entry_);
-    const bool e24             = e24_runner_ && e24_inputs_;
+    const bool e24             = (e24_runner_ && e24_inputs_) || cascade_;
     const bool face            = native_binding_ && native_capability_ && native_entry_;
     const bool person          = person_binding_ && person_capability_ && person_entry_;
     const bool fire            = fire_binding_ && fire_capability_ && fire_entry_;
@@ -376,6 +376,8 @@ util::ErrorEnum AiDetectorUnify::DetectNativeFace(
         return util::ErrorEnum::AI_FORWARD_FAILED;
     if (!queue_lease.Matches(queue.get(), registration->queue_lifecycle_))
         return util::ErrorEnum::AI_FORWARD_FAILED;
+    if (cascade_)
+        return DetectNativeCascade(source, channel_id, results);
     if (e24)
         return DetectNativeE24(source, threshold, results);
     if (fire) {
@@ -440,6 +442,7 @@ util::ErrorEnum AiDetectorUnify::DetectNativeFace(
 }
 
 void AiDetectorUnify::CloseNativeFace() {
+    cascade_.reset();
     e24_runner_.reset();
     e24_inputs_.reset();
     if (bench_entry_)
@@ -485,7 +488,8 @@ util::ErrorEnum AiDetectorUnify::Init() {
 util::ErrorEnum AiDetectorUnify::Init(std::optional<InferenceInputSize> input_size) {
     if (detector_
 #ifdef COSMO_NN_USE_AXERA_BACKEND
-        || native_entry_ || person_entry_ || fire_entry_ || vehicle_entry_ || bench_entry_ || e24_runner_
+        || native_entry_ || person_entry_ || fire_entry_ || vehicle_entry_ || bench_entry_ || cascade_ ||
+        e24_runner_
 #endif
     ) {
         LOG_WARN("{}", "Init SDK Detector Failed. Already Init");
@@ -698,8 +702,8 @@ util::ErrorEnum AiDetectorUnify::Forward(const std::vector<VideoFramePtr>& image
                 if (ShouldRunSecondaryClassifier(result[idx], *secondary_cfg_)) {
                     candidate_indices.push_back(idx);
                     AiDetectRstEl probe;
-                    probe.box = ExpandSecondaryCropBox(result[idx].box, static_cast<int>(dims.at(2)),
-                                                       static_cast<int>(dims.at(1)), *secondary_cfg_);
+                    probe.box = SecondaryClassifierCrop(result[idx], static_cast<int>(dims.at(2)),
+                                                        static_cast<int>(dims.at(1)), *secondary_cfg_);
                     probe_els.push_back(std::move(probe));
                 }
             }
@@ -751,6 +755,7 @@ util::ErrorEnum AiDetectorUnify::ConvertResults(const std::vector<nn::ObjectInfo
             el.box &= util::Box(0, 0, width - 1, height - 1);
         }
         el.oriented_corners = obj.oriented_corners;
+        el.detector_xyxy    = std::array<float, 4>{obj.x1, obj.y1, obj.x2, obj.y2};
         if (el.box.width <= 0 || el.box.height <= 0) {
             continue;
         }
@@ -786,7 +791,8 @@ util::ErrorEnum AiDetectorUnify::ConvertResults(const std::vector<nn::ObjectInfo
 
 util::ErrorEnum AiDetectorUnify::GetMaxBatchSize(size_t& value) {
 #ifdef COSMO_NN_USE_AXERA_BACKEND
-    if (native_entry_ || person_entry_ || fire_entry_ || vehicle_entry_ || bench_entry_ || e24_runner_) {
+    if (native_entry_ || person_entry_ || fire_entry_ || vehicle_entry_ || bench_entry_ || cascade_ ||
+        e24_runner_) {
         value = 1;
         return util::ErrorEnum::Success;
     }

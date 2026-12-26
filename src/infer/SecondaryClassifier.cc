@@ -156,6 +156,27 @@ std::optional<SecondaryClassifierConfig> ParseSecondaryClassifierConfig(const nl
         return std::nullopt;
     }
 
+    if (obj.contains("max_attr_score")) {
+        float upper = 0.0f;
+        if (!read_prob("max_attr_score", upper)) {
+            return std::nullopt;
+        }
+        if (upper < cfg.min_attr_score) {
+            error_out = "secondary_classifier.max_attr_score must be >= min_attr_score";
+            return std::nullopt;
+        }
+        cfg.max_attr_score = upper;
+    }
+
+    if (obj.contains("crop_min_side")) {
+        const auto& side = obj["crop_min_side"];
+        if (!side.is_number_integer() || side < 1 || side > 8192) {
+            error_out = "secondary_classifier.crop_min_side must be an integer in [1, 8192]";
+            return std::nullopt;
+        }
+        cfg.crop_min_side = side.get<int>();
+    }
+
     if (obj.contains("crop_scale")) {
         if (!obj["crop_scale"].is_number()) {
             error_out = "secondary_classifier.crop_scale must be numeric";
@@ -247,6 +268,33 @@ util::Box ExpandSecondaryCropBox(const util::Box& box, int img_w, int img_h,
     return util::Box(ix1, iy1, ix2 - ix1, iy2 - iy1);
 }
 
+util::Box SecondaryClassifierCrop(const AiDetectRstEl& detection, int img_w, int img_h,
+                                  const SecondaryClassifierConfig& cfg) {
+    if (!cfg.crop_min_side || !detection.detector_xyxy || img_w < 1 || img_h < 1)
+        return ExpandSecondaryCropBox(detection.box, img_w, img_h, cfg);
+
+    const auto& xyxy = *detection.detector_xyxy;
+    if (!std::all_of(xyxy.begin(), xyxy.end(), [](float x) { return std::isfinite(x); }) ||
+        xyxy[2] < xyxy[0] || xyxy[3] < xyxy[1])
+        return ExpandSecondaryCropBox(detection.box, img_w, img_h, cfg);
+
+    const auto edge = [](double pos, int limit) {
+        return static_cast<int>(std::nearbyint(std::clamp(pos, 0.0, static_cast<double>(limit))));
+    };
+    const double w    = std::max<double>(*cfg.crop_min_side, static_cast<double>(xyxy[2]) - xyxy[0]);
+    const double h    = std::max<double>(*cfg.crop_min_side, static_cast<double>(xyxy[3]) - xyxy[1]);
+    const double cx   = (static_cast<double>(xyxy[0]) + xyxy[2]) * 0.5;
+    const double cy   = (static_cast<double>(xyxy[1]) + xyxy[3]) * 0.5;
+    const double half = cfg.crop_scale * 0.5;
+    const int l       = edge(cx - w * (half + cfg.crop_margins[0]), img_w);
+    const int t       = edge(cy - h * (half + cfg.crop_margins[1]), img_h);
+    const int r       = edge(cx + w * (half + cfg.crop_margins[2]), img_w);
+    const int b       = edge(cy + h * (half + cfg.crop_margins[3]), img_h);
+    if (r - l <= 1 || b - t <= 1)
+        return util::Box(0, 0, img_w, img_h);
+    return util::Box(l, t, r - l, b - t);
+}
+
 bool ShouldRunSecondaryClassifier(const AiDetectRstEl& target, const SecondaryClassifierConfig& cfg) {
     if (!cfg.enabled) {
         return false;
@@ -269,7 +317,8 @@ bool ShouldRunSecondaryClassifier(const AiDetectRstEl& target, const SecondaryCl
             score.atomic_code != target.confidence.atomic_code || !std::isfinite(score.confidence)) {
             continue;
         }
-        if (score.confidence < cfg.min_attr_score) {
+        if (score.confidence < cfg.min_attr_score ||
+            (cfg.max_attr_score && score.confidence > *cfg.max_attr_score)) {
             continue;
         }
         if (cfg.target_labels.empty() || std::find(cfg.target_labels.begin(), cfg.target_labels.end(),

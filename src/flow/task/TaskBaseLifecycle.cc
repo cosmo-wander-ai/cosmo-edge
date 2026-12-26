@@ -3,6 +3,8 @@
 // Split from TaskBase.cc to reduce file size (DEBT-007).
 
 #include <algorithm>
+#include <utility>
+#include <vector>
 
 #include "flow/alarm/TaskAlarm.h"
 #include "flow/alarm/TaskFaceAlarm.h"
@@ -42,6 +44,20 @@ namespace {
 #endif
 
 bool TaskBase::TaskRegist(TaskElementPtr task) {
+    auto connect = [&](const AlgActionBasePtr& parent, AlgTaskUnit& binding) {
+        LOG_INFO("[{}-{} Create {}] Action: {} Regist To {}, Fps:{}", task->channelId, task->taskId,
+                 task->GetAlgName(), binding.actionId, parent->GetName(), binding.fps);
+        if (parent->RegistTaskQueue(binding))
+            return true;
+        LOG_ERRO("[{}-{} Create {}] Action: {} Regist To {} Failed", task->channelId, task->taskId,
+                 task->GetAlgName(), binding.actionId, parent->GetName());
+        return false;
+    };
+#ifdef COSMO_NN_USE_AXERA_BACKEND
+    // A sibling task can already have the decoder running. Publish the new
+    // input only after the detector's output and downstream queues are live.
+    std::vector<std::pair<AlgActionBasePtr, AlgTaskUnit>> native_inputs;
+#endif
     // Register task queues with parent actions
     for (auto& taNode : task->actions) {
         if (taNode.fatherAction) {
@@ -67,17 +83,14 @@ bool TaskBase::TaskRegist(TaskElementPtr task) {
 #ifdef COSMO_NN_USE_AXERA_BACKEND
             if (const auto detector = std::dynamic_pointer_cast<AiDetector>(taNode.actionInst))
                 param.native_face_registration = detector->NativeFaceRegistrationForQueue();
+            if (param.native_face_registration) {
+                native_inputs.emplace_back(taNode.fatherAction, std::move(param));
+                continue;
+            }
 #endif
             if (taNode.actionInst) {
-                LOG_INFO("[{}-{} Create {}] Action: {} Regist To {}, Fps:{}", task->channelId, task->taskId,
-                         task->GetAlgName(), taNode.action.actionId, taNode.fatherAction->GetName(),
-                         param.fps);
-                if (!taNode.fatherAction->RegistTaskQueue(param)) {
-                    LOG_ERRO("[{}-{} Create {}] Action: {} Regist To {} Failed", task->channelId,
-                             task->taskId, task->GetAlgName(), taNode.action.actionId,
-                             taNode.fatherAction->GetName());
+                if (!connect(taNode.fatherAction, param))
                     return false;
-                }
             } else {
                 LOG_ERRO("[{}-{} Create {}] Action: {} Regist To {} Failed", task->channelId, task->taskId,
                          task->GetAlgName(), taNode.action.actionId, taNode.fatherAction->GetName());
@@ -89,6 +102,11 @@ bool TaskBase::TaskRegist(TaskElementPtr task) {
                      task->taskId, task->GetAlgName(), taNode.action.actionId, taNode.action.flowActionId);
         }
     }
+#ifdef COSMO_NN_USE_AXERA_BACKEND
+    for (auto& [parent, binding] : native_inputs)
+        if (!connect(parent, binding))
+            return false;
+#endif
     return true;
 }
 

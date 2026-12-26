@@ -15,6 +15,78 @@
 namespace cosmo::nn {
 namespace {
 
+    // Match the ONNX TopK tie rule (lower original index first). Attribute
+    // models rank whole rows once. A dense two-class one-to-one detector ranks
+    // anchors by their best class, then selects the best anchor/class pairs.
+    // This preserves distinct high-scoring classes from the same anchor.
+    std::vector<float> RankCandidates(const float* src, int rows, int cols, int limit, bool attr,
+                                      float threshold, float probability_step) {
+        // Concatenating coordinates and scores under one quantization scale
+        // can round a sigmoid just above 1. Only tolerate one output bin.
+        // Never change the backing tensor or the integer class column.
+        const float ceiling = 1.f + probability_step;
+        struct Score {
+            float value;
+            size_t index;
+        };
+        auto best = [limit](std::vector<Score>& values) {
+            auto count = std::min(values.size(), static_cast<size_t>(limit));
+            std::partial_sort(values.begin(), values.begin() + count, values.end(),
+                              [](const Score& a, const Score& b) {
+                                  return a.value > b.value || (a.value == b.value && a.index < b.index);
+                              });
+            values.resize(count);
+        };
+        const auto stride = static_cast<size_t>(cols);
+        std::vector<Score> anchors;
+        anchors.reserve(std::min(rows, limit));
+        for (int i = 0; i < rows; ++i) {
+            const auto* row = src + static_cast<size_t>(i) * stride;
+            // A row below the final score cutoff cannot displace any
+            // retained row in either top-k step. Skip its coordinates
+            // and attributes before allocating or sorting anything.
+            if (row[4] < threshold && (attr || row[5] < threshold))
+                continue;
+            if (!std::all_of(row, row + 6, [](float f) { return std::isfinite(f); }) || row[4] < 0.f ||
+                row[4] > ceiling || (!attr && (row[5] < 0.f || row[5] > ceiling)))
+                continue;
+            float score = attr ? row[4] : std::max(row[4], row[5]);
+            anchors.push_back({std::min(score, 1.f), static_cast<size_t>(i)});
+        }
+        best(anchors);
+        std::vector<float> result;
+        result.reserve(anchors.size() * stride);
+        if (attr) {
+            for (const auto& a : anchors) {
+                auto row           = src + a.index * stride;
+                const size_t begin = result.size();
+                result.insert(result.end(), row, row + stride);
+                result[begin + 4] = a.value;
+                if (probability_step > 0.f) {
+                    for (size_t j = begin + 6; j < result.size(); ++j)
+                        if (result[j] > 1.f && result[j] <= ceiling)
+                            result[j] = 1.f;
+                }
+            }
+            return result;
+        }
+        std::vector<Score> pairs;
+        pairs.reserve(anchors.size() * 2);
+        for (size_t i = 0; i < anchors.size(); ++i) {
+            const auto* row = src + anchors[i].index * stride;
+            pairs.push_back({std::min(row[4], 1.f), 2 * i});
+            pairs.push_back({std::min(row[5], 1.f), 2 * i + 1});
+        }
+        best(pairs);
+        for (const auto& pair : pairs) {
+            auto row = src + anchors[pair.index / 2].index * stride;
+            result.insert(result.end(), row, row + 4);
+            result.push_back(pair.value);
+            result.push_back(static_cast<float>(pair.index % 2));
+        }
+        return result;
+    }
+
     bool ValidFloatTensor(const std::shared_ptr<Blob>& blob) {
         if (!blob || !blob->GetHandle().base || blob->GetBlobDesc().data_type != DATA_TYPE_FLOAT ||
             !UsesHostMemory(blob->GetBlobDesc().device_type))
@@ -41,18 +113,29 @@ YoloE2EDecodeNode::YoloE2EDecodeNode() : Node() {
 
 YoloE2EDecodeNode::~YoloE2EDecodeNode() {}
 
+bool YoloE2EDecodeNode::SetDenseProbabilityStep(float step) {
+    if (!valid_params_ || !topk_on_host_ || !std::isfinite(step) || step < 0.f || step > 1.f / 32.f)
+        return false;
+    probability_step_ = step;
+    return true;
+}
+
 void YoloE2EDecodeNode::LoadParam(Op* op) {
-    valid_params_ = false;
-    auto* post    = dynamic_cast<YoloPost*>(op);
+    probability_step_ = 0.f;
+    valid_params_     = false;
+    auto* post        = dynamic_cast<YoloPost*>(op);
     if (!post)
         return;
 
-    person_attributes_  = post->name == "yolo26_person_attributes_postprocess";
-    top_col             = person_attributes_ ? post->person_attribute_columns : 6;
-    top_k               = post->top_k;
-    base_conf           = post->nms_detection_conf;
-    nms_threshold_      = post->nms_threshold;
-    raw_output_         = post->raw_output;
+    person_attributes_ = post->name == "yolo26_person_attributes_postprocess";
+    top_col            = person_attributes_ ? post->person_attribute_columns : 6;
+    top_k              = post->top_k;
+    base_conf          = post->nms_detection_conf;
+    nms_threshold_     = post->nms_threshold;
+    raw_output_        = post->raw_output;
+    topk_on_host_      = post->topk_on_host;
+    if (topk_on_host_ && raw_output_)
+        return;
     auto_detect_output_ = !person_attributes_ && post->auto_detect_output;
     input_width_        = post->input_width;
     input_height_       = post->input_height;
@@ -96,6 +179,13 @@ Status YoloE2EDecodeNode::ValidateLayout(const DimsVector& dims, bool& raw_outpu
         return Status{COSMO_NN_OK};
     }
 
+    if (topk_on_host_) {
+        if (dims.size() != 3 || dims[0] <= 0 || dims[1] <= 0 || dims[2] != 6)
+            return Status(COSMO_NN_ERR_INVALID_INPUT,
+                          "Expected [B,N,6] pixel xyxy and two class probabilities");
+        raw_output = false;
+        return Status{COSMO_NN_OK};
+    }
     const auto override = auto_detect_output_ ? std::nullopt : std::optional<bool>(raw_output_);
     const auto layout   = ResolveYolo26OutputLayout(dims, override);
     if (layout == Yolo26OutputLayout::kInvalid)
@@ -162,16 +252,24 @@ Status YoloE2EDecodeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blo
         return Status{COSMO_NN_OK};
     }
 
-    int box_num = bottom_dim.at(1);
-    int box_col = bottom_dim.at(2);
+    const int input_rows = bottom_dim.at(1);
+    int box_col          = bottom_dim.at(2);
 
     for (int b = 0; b < batch; b++) {
-        const float* src = bottom_ptr + b * box_num * box_col;
-        float* dst       = top_ptr + b * top_row * top_col;
+        const float* src = bottom_ptr + static_cast<size_t>(b) * input_rows * box_col;
+        float* dst       = top_ptr + static_cast<size_t>(b) * top_row * top_col;
+        std::vector<float> ranked;
+        int box_num = input_rows;
+        if (topk_on_host_) {
+            ranked  = RankCandidates(src, input_rows, box_col, top_k, person_attributes_, base_conf,
+                                     probability_step_);
+            box_num = static_cast<int>(ranked.size() / static_cast<size_t>(box_col));
+            src     = ranked.data();
+        }
 
         // Auto-detect normalized coordinates from raw (x1,y1,x2,y2)
         bool is_normalized = false;
-        if (!person_attributes_ && input_width_ > 0 && input_height_ > 0) {
+        if (!topk_on_host_ && !person_attributes_ && input_width_ > 0 && input_height_ > 0) {
             is_normalized   = true;
             int check_count = std::min(20, box_num);
             for (int i = 0; i < check_count && is_normalized; i++) {

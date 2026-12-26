@@ -188,6 +188,30 @@ TEST_CASE("Eligible detection, classification and recognition queues share nativ
     CHECK(mixed_plan.SupportsNativeInference());
 }
 
+TEST_CASE("Joining and leaving a shared decoder invalidates only the previous registration",
+          "[Distributor]") {
+    AlgDataQueueDistributor dist("native_registration");
+    auto a                = makeTask("ch1", "detector-a", std::string(AADetect_Code), -1.0f);
+    auto b                = makeTask("ch1", "detector-b", std::string(AADetect_Code), -1.0f);
+    auto frame            = std::make_shared<AlgData>();
+    frame->firstTimePoint = std::chrono::steady_clock::now();
+    REQUIRE(dist.RegistProcQueue(a));
+    const auto one = dist.PrepareFrameDistribution(frame);
+    REQUIRE(one.registration_authority);
+    CHECK(static_cast<bool>(one.registration_authority->Acquire(one.registration_generation)));
+    REQUIRE(dist.RegistProcQueue(b));
+    CHECK_FALSE(static_cast<bool>(one.registration_authority->Acquire(one.registration_generation)));
+    const auto both = dist.PrepareFrameDistribution(frame);
+    REQUIRE(both.registration_authority);
+    CHECK(static_cast<bool>(both.registration_authority->Acquire(both.registration_generation)));
+    dist.RemoveProcQueue(b);
+    CHECK_FALSE(static_cast<bool>(both.registration_authority->Acquire(both.registration_generation)));
+    const auto next = dist.PrepareFrameDistribution(frame);
+    REQUIRE(next.registration_authority);
+    CHECK(static_cast<bool>(next.registration_authority->Acquire(next.registration_generation)));
+    CHECK(dist.IsCurrentPlan(next));
+}
+
 TEST_CASE("Native inference descriptors are isolated across detector queues", "[Distributor]") {
     AlgDataQueueDistributor dist("native_multi_detector_dist");
     auto detector_a = makeTask("ch1", "detector-a", std::string(AADetect_Code), -1.0f);

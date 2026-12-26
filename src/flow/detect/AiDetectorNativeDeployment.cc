@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -29,6 +30,7 @@
 #include "flow/detect/NativeVehicleSelector.h"
 #include "flow/detect/PersonTemplateContract.h"
 #include "flow/detect/PersonTemplateGraph.h"
+#include "infer/AxeraCascadeModel.h"
 #include "nn/device/axera/axera_face_deployment.h"
 #include "nn/device/axera/axera_face_model_sdk_loader.h"
 #include "nn/device/axera/axera_fire_deployment.h"
@@ -52,12 +54,13 @@ namespace {
 
     constexpr off_t kNativeModelSizeLimit = 32 * 1024 * 1024;
 
-    std::shared_ptr<const std::vector<std::uint8_t>> ReadVerifiedE24Model() {
-        const auto& directory       = nn::axera::route_identity::Lookup("person_attributes.model_directory");
-        const auto& expected_digest = nn::axera::route_identity::Digest("person_attributes.sha256");
-        if (directory.empty() || expected_digest.empty())
+    AxeraCascadeModel::Bytes ReadVerifiedResource(const std::string& root, const std::string& directory,
+                                                  const std::string& name, const std::string& expected_digest,
+                                                  off_t limit = kNativeModelSizeLimit) {
+        using namespace nn::axera::route_identity;
+        if (!SafeComponent(directory) || !SafeComponent(name) || !ValidDigest(expected_digest))
             return {};
-        Fd models{OpenTrustedAbsoluteDirectory(path::GetModelPath())};
+        Fd models{OpenTrustedAbsoluteDirectory(root)};
         struct stat models_stat {};
         if (models.value < 0 || ::fstat(models.value, &models_stat) != 0)
             return {};
@@ -65,11 +68,11 @@ namespace {
         Fd model_dir{OpenDirectory(models.value, directory.c_str())};
         if (!TrustedDirectory(model_dir.value, models_stat.st_uid))
             return {};
-        Fd fd{::openat(model_dir.value, "model.axmodel", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+        Fd fd{::openat(model_dir.value, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
         struct stat model_stat {};
         if (fd.value < 0 || ::fstat(fd.value, &model_stat) != 0 || !S_ISREG(model_stat.st_mode) ||
             model_stat.st_uid != models_stat.st_uid || (model_stat.st_mode & 0022) ||
-            model_stat.st_size <= 0 || model_stat.st_size > kNativeModelSizeLimit)
+            model_stat.st_size <= 0 || model_stat.st_size > limit)
             return {};
 
         auto bytes =
@@ -96,6 +99,55 @@ namespace {
         if (hash != expected_digest)
             return {};
         return bytes;
+    }
+
+    std::shared_ptr<AxeraCascadeModel> ReadVerifiedCascade(const std::string& atomic,
+                                                           const std::optional<InferenceInputSize>& size) {
+        using namespace nn::axera::route_identity;
+        const auto prefix     = "cascade." + atomic + ".";
+        const auto root       = path::GetPresetModelPath();
+        const auto& directory = Lookup(prefix + "model_directory");
+        const auto config =
+            ReadVerifiedResource(root, directory, "config.json", Digest(prefix + "config_sha256"), 1 << 20);
+        if (!config)
+            return {};
+        auto model = std::make_shared<AxeraCascadeModel>();
+        auto& doc  = model->detector;
+        doc        = nlohmann::json::parse(config->begin(), config->end());
+        if (doc.at("algorithm_code") != atomic)
+            return {};
+        const auto variants = doc.at("models").at(0).at("params").at("input_variants");
+        std::string filename, error;
+        if (!SelectInferenceInputVariant(doc, size, filename, error) || filename.empty())
+            return {};
+        const auto variant = std::find_if(variants.begin(), variants.end(),
+                                          [&](const auto& item) { return item.at("file_name") == filename; });
+        if (variant == variants.end())
+            return {};
+        model->coordinate_scale = variant->value("coordinate_scale", 1.f);
+        model->probability_step = variant->value("output_quant_step", 0.f);
+        if (!std::isfinite(model->coordinate_scale) || model->coordinate_scale < 1.f ||
+            model->coordinate_scale > 8192.f)
+            return {};
+        auto review = ParseSecondaryClassifierConfig(doc, root + "/" + directory + "/config.json", error);
+        if (!review)
+            return {};
+        const auto& spec = doc.at("secondary_classifier");
+        const auto secondary_config =
+            ReadVerifiedResource(root, directory, spec.at("config_file").get<std::string>(),
+                                 spec.at("config_sha256").get<std::string>(), 1 << 20);
+        if (!secondary_config)
+            return {};
+        model->classifier = nlohmann::json::parse(secondary_config->begin(), secondary_config->end());
+        model->review     = std::move(*review);
+        model->primary =
+            ReadVerifiedResource(root, directory, filename, variant->at("sha256").get<std::string>());
+        model->secondary = ReadVerifiedResource(root, directory, spec.at("model_file").get<std::string>(),
+                                                spec.at("model_sha256").get<std::string>());
+        if (!model->primary || !model->secondary ||
+            model->classifier.at("models").at(0).at("file_name") != spec.at("model_file"))
+            return {};
+        return model;
     }
 
     std::uint64_t NextNativeGeneration() {
@@ -276,10 +328,28 @@ AiDetector::NativeProvisionStatus AiDetector::PrepareProvisionedNativeFace(const
             return ready ? Status::Ready : Status::Failed;
         }
 #endif
+        if (nn::axera::route_identity::IsCascadeModel(alg_code_)) {
+            if (nn::axera::route_identity::CascadeForScene(task_scene) != alg_code_)
+                return Status::Failed;
+            auto model            = ReadVerifiedCascade(alg_code_, input_size_);
+            const auto generation = NextNativeGeneration();
+            if (!model || !generation) {
+                LOG_WARN("AX cascade resources could not be verified for scene {}", task_scene);
+                return Status::Failed;
+            }
+            const bool ready = native_worker_init_.Request(
+                [this, model = std::move(model), generation, task_scene] {
+                    return PrepareCascadeOnWorker(*model, generation, task_scene);
+                },
+                std::chrono::seconds(30));
+            return ready ? Status::Ready : Status::Failed;
+        }
         if (nn::axera::route_identity::IsPersonAttributesModel(alg_code_)) {
             if (!nn::axera::route_identity::MatchesPersonAttributesRoute(alg_code_, task_scene))
                 return Status::Failed;
-            auto bytes = ReadVerifiedE24Model();
+            auto bytes = ReadVerifiedResource(
+                path::GetModelPath(), nn::axera::route_identity::Lookup("person_attributes.model_directory"),
+                "model.axmodel", nn::axera::route_identity::Digest("person_attributes.sha256"));
             if (!bytes) {
                 LOG_WARN("AX E24 native model could not be verified for scene {}", task_scene);
                 return Status::Failed;

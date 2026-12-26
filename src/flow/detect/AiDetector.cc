@@ -13,6 +13,7 @@
 #include "flow/detect/NativeRubbishSelector.h"
 #include "flow/detect/NativeVehicleSelector.h"
 #include "flow/detect/PersonTemplateContract.h"
+#include "infer/AxeraCascadeModel.h"
 #include "nn/device/axera/axera_route_identity.h"
 #ifdef COSMO_NN_USE_AXERA_BACKEND
 #include "flow/detect/NativeFaceInputGuard.h"
@@ -377,7 +378,8 @@ AiDetector::AiDetector(ActionNode& action)
     max_reuse_count_ = LookupMaxReuseCount(alg_code_);
 #ifdef COSMO_NN_USE_AXERA_BACKEND
     // A native person-attribute registration owns one channel's decoder and output queue.
-    if (nn::axera::route_identity::IsPersonAttributesModel(alg_code_) &&
+    if ((nn::axera::route_identity::IsPersonAttributesModel(alg_code_) ||
+         nn::axera::route_identity::IsCascadeModel(alg_code_)) &&
         NativeFaceSelection() == NativeSelection::Selected)
         max_reuse_count_ = 1;
 #endif
@@ -474,6 +476,21 @@ std::unique_ptr<NativeFaceWorkerInit::Prepared> AiDetector::PrepareNativeFaceOnW
         return nullptr;
     return std::make_unique<NativePrepared>(*this, std::move(candidate), std::move(registration),
                                             std::move(queue), std::move(scene_id), scene_threshold, capacity);
+}
+
+std::unique_ptr<NativeFaceWorkerInit::Prepared> AiDetector::PrepareCascadeOnWorker(
+    const AxeraCascadeModel& model, std::uint64_t generation, std::string scene) {
+    if (detector_ || !data_queue)
+        return {};
+    auto queue        = data_queue;
+    auto candidate    = std::make_shared<AiDetectorUnify>(alg_code_, "", "");
+    auto registration = candidate->PrepareNativeCascade(model, queue, distributor, generation, scene);
+    if (!registration)
+        return {};
+    const auto& params = model.detector.at("models").at(0).at("params");
+    return std::make_unique<NativePrepared>(
+        *this, std::move(candidate), std::move(registration), std::move(queue), std::move(scene),
+        params.at("confidence_threshold").get<float>(), params.at("top_k").get<int>());
 }
 
 std::unique_ptr<NativeFaceWorkerInit::Prepared> AiDetector::PrepareE24OnWorker(
@@ -819,9 +836,8 @@ void AiDetector::HandFrames(std::vector<AlgDataPtr> alg_datas) {
         const bool native_e24          = input_registration && input_registration->e24_;
         float selected_threshold       = 0.f;
         if (native_e24) {
-            // Attribute-specific scene thresholds are applied by the regular
-            // downstream graph; the model's person floor remains 0.25.
-            selected_threshold = .25f;
+            // Apply the selected profile's detector floor before the task graph.
+            selected_threshold = native_scene_threshold_;
         } else if (native_vehicle_policies_) {
             if (!native_vehicle::MatchesPolicies(*native_vehicle_policies_, active_confidence_)) {
                 action_status = util::ErrorEnum::AI_FORWARD_FAILED;

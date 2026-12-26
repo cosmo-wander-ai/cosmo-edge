@@ -183,6 +183,9 @@ private:
         std::shared_ptr<nn::axera::face_binding::Binding> binding,
         std::shared_ptr<const nn::axera::face_binding::Capability> capability, std::uint64_t task_generation,
         std::string scene_id, float scene_threshold);
+    std::unique_ptr<NativeFaceWorkerInit::Prepared> PrepareCascadeOnWorker(const AxeraCascadeModel& model,
+                                                                           std::uint64_t generation,
+                                                                           std::string scene);
     std::unique_ptr<NativeFaceWorkerInit::Prepared> PrepareE24OnWorker(
         std::shared_ptr<const std::vector<std::uint8_t>> bytes, std::uint64_t generation, std::string scene);
     std::unique_ptr<NativeFaceWorkerInit::Prepared> PrepareBenchmarkPersonOnWorker(

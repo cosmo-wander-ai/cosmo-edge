@@ -19,7 +19,8 @@ ffmpeg_root="$repo_root/prebuild/ffmpeg/$arch"
     -I"$sdk_root/include" -I"$ffmpeg_root/include" \
     "$repo_root/test/catch_amalgamated.cpp" "$repo_root/test/axera/test_axera_vdec_mock.cc" \
     "$repo_root/src/media/VideoDecoder.cc" "$repo_root/src/media/VideoDecoderAxera.cc" \
-    "$repo_root/src/media/H264AnnexBColorParser.cc" "$repo_root/src/media/VideoPacketColorWitness.cc" \
+    "$repo_root/src/media/H264AnnexBColorParser.cc" "$repo_root/src/media/H265AnnexBColorParser.cc" \
+    "$repo_root/src/media/VideoPacketColorWitness.cc" \
     -L"$ffmpeg_root/lib" -lavutil -o "$scratch_dir/vdec"
 LD_LIBRARY_PATH="$ffmpeg_root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     "$scratch_dir/vdec" '[media][axera][mock]'

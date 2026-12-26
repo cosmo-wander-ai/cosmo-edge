@@ -17,6 +17,8 @@
 
 namespace cosmo {
 #ifdef COSMO_NN_USE_AXERA_BACKEND
+struct AxeraCascadeModel;
+struct AxeraCascade;
 namespace nn::axera {
     class E24NativeInputPool;
     class E24NativeRunner;
@@ -143,6 +145,11 @@ private:
         std::shared_ptr<const nn::axera::face_binding::Capability> capability,
         std::shared_ptr<AlgDataQueue<AlgDataPtr>> queue, std::shared_ptr<AlgDataQueueDistributor> output,
         std::uint64_t task_generation, std::string scene_id);
+    std::shared_ptr<const NativeFaceRegistration> PrepareNativeCascade(
+        const AxeraCascadeModel& model, std::shared_ptr<AlgDataQueue<AlgDataPtr>> queue,
+        std::shared_ptr<AlgDataQueueDistributor> output, std::uint64_t generation, const std::string& scene);
+    util::ErrorEnum DetectNativeCascade(const media::NativeVideoBufferPtr& source, const std::string& channel,
+                                        std::vector<AiDetectRstEl>& results);
     std::shared_ptr<const NativeFaceRegistration> PrepareNativeE24(
         std::shared_ptr<const std::vector<std::uint8_t>> bytes,
         std::shared_ptr<AlgDataQueue<AlgDataPtr>> queue, std::shared_ptr<AlgDataQueueDistributor> output,
@@ -176,6 +183,7 @@ private:
         const std::array<nn::axera::fire_binding::ClassPolicy, 2>* fire_policies       = nullptr,
         const std::array<nn::axera::vehicle_binding::ClassPolicy, 3>* vehicle_policies = nullptr);
     void CloseNativeFace();
+    std::shared_ptr<AxeraCascade> cascade_;
     std::unique_ptr<nn::axera::E24NativeInputPool> e24_inputs_;
     std::unique_ptr<nn::axera::E24NativeRunner> e24_runner_;
     std::shared_ptr<nn::axera::face_binding::Binding> native_binding_;

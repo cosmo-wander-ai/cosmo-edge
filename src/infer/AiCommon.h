@@ -1,6 +1,7 @@
 // AiCommon.h — Common AI detection/tracking/classification data types.
 #pragma once
 
+#include <array>
 #include <optional>
 
 #include "media/VideoFrame.h"
@@ -73,6 +74,8 @@ struct AiDetectRstEl {
     AiMask mask;  // Segmentation result
 
     AiDetectMatchHighScoreInfo matchInfo;  // Highest-score match info during comparison
+    // Before integer conversion. Only for generating a verifier crop at detection time.
+    std::optional<std::array<float, 4>> detector_xyxy;
 };
 
 using AiDetectRstElPtr = std::shared_ptr<AiDetectRstEl>;

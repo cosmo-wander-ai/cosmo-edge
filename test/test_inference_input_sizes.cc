@@ -36,9 +36,11 @@ nlohmann::json FixedVariants() {
                                                      {"file_name", size.ToString() + ".onnx"},
                                                      {"output_shape", {1, anchors, 13}}});
     }
-    auto& large            = model["params"]["input_variants"][0];
-    large["blend_mode"]    = "linear";
-    large["blend_weights"] = {{"smoking", 0.70}};
+    auto& large                             = model["params"]["input_variants"][0];
+    model["params"]["confidence_threshold"] = 0.25;
+    large["confidence_threshold"]           = 0.20;
+    large["blend_mode"]                     = "linear";
+    large["blend_weights"]                  = {{"smoking", 0.70}};
     return config;
 }
 }  // namespace
@@ -62,6 +64,7 @@ TEST_CASE("Fixed YOLO26 weights resolve to one static graph and its own verifier
         CHECK(graph.input_sizes.default_size == size);
         CHECK(graph.models[0].inputs[0].shape == std::vector<int>{1, 3, size.height, size.width});
         CHECK(graph.models[0].outputs[0].shape[1] == size.height / 32 * (size.width / 32) * 21);
+        CHECK(instance["models"][0]["params"]["confidence_threshold"] == (size.width == 1280 ? 0.20 : 0.25));
         const auto& s2 = instance["secondary_classifier"];
         CHECK(s2["blend_mode"] == (size.width == 1280 ? "linear" : "logit"));
         CHECK(s2["blend_weights"]["smoking"] == (size.width == 1280 ? 0.70 : 0.75));
@@ -92,6 +95,10 @@ TEST_CASE("Reject conflicting or unsafe fixed weight declarations", "[nn][input-
     }
     SECTION("invalid output") {
         variants[0]["output_shape"] = {1, -1, 13};
+    }
+    SECTION("invalid detector threshold") {
+        variants[0]["confidence_threshold"] =
+            GENERATE(nlohmann::json("0.2"), nlohmann::json(-0.1), nlohmann::json(1.1));
     }
     SECTION("invalid weight") {
         variants[0]["blend_weights"]["smoking"] = 1.5;

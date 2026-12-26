@@ -32,6 +32,10 @@ public:
     virtual size_t GetBottomCount() override;
     virtual size_t GetTopCount() override;
 
+    // Optional scale of a quantized dense output, set after LoadParam.
+    // Floating-point and pre-ranked outputs retain strict probability checks.
+    bool SetDenseProbabilityStep(float step);
+
 private:
     float base_conf          = 0.25f;
     float nms_threshold_     = 0.7f;
@@ -40,6 +44,8 @@ private:
     bool auto_detect_output_ = false;
     bool person_attributes_  = false;
     bool valid_params_       = false;
+    bool topk_on_host_       = false;
+    float probability_step_  = 0.f;
     int top_col              = 6;
 
     // Net input dimensions for denormalizing coordinates

@@ -9,9 +9,8 @@
 
 namespace cosmo::media {
 
-// Experimental evidence parser; it never decodes image pixels.
-// Rejects interlaced, non-8-bit/4:2:0 and unknown
-// NAL forms. Its result is not connected to any production frame path.
+// Parse color metadata on the compressed native path without decoding pixels.
+// Reject interlaced, non-8-bit/4:2:0 and unknown NAL forms.
 class H264AnnexBColorParser {
 public:
     static bool ParseParameterSetGeometry(const uint8_t* data, size_t size, uint32_t& width,
@@ -57,7 +56,6 @@ private:
     static bool ReadPps(const std::vector<uint8_t>& rbsp, Pps& value);
     static bool ReadSlice(const std::vector<uint8_t>& rbsp, bool idr, bool reference, const Sps& sps,
                           const Pps& pps, SliceHeader& slice);
-    static bool ReadSei(const std::vector<uint8_t>& rbsp);
 
     uint64_t generation_{0};
     bool fault_{false};

@@ -425,7 +425,8 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
     if (native_face_required_) {
         // Decoding only I-frames breaks parser state and reordered VDEC tokens.
         just_need_i_frame = false;
-        if (video_frame->codec_type != media::VideoCodecType::kH264) {
+        if (video_frame->codec_type != media::VideoCodecType::kH264 &&
+            video_frame->codec_type != media::VideoCodecType::kH265) {
             action_status_ = util::ErrorEnum::DecoderFrameFailed;
             return;
         }
@@ -712,11 +713,20 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
                                           output_stream_index, native->frame_witness->Generation())
                                     : AxeraNativeDelivery::Rejected;
         if (delivery == AxeraNativeDelivery::Rejected) {
-            decoded_frame.Discard();
-            duration_stat_.EndSample();
-            action_status_ = util::ErrorEnum::DecoderFrameFailed;
-            LOG_WARN("{} AX native face handoff rejected", decoder_name_);
-            return;
+            // A sibling registration can change after frame selection. Never
+            // publish to the old plan or retry this frame on a new one. Keep
+            // the decoder and its reordered references for the next packet.
+            const bool superseded =
+                matched_witness && !incompatible_consumers && (ready || task_plan.CanDiscardNativeFrame()) &&
+                task_plan.registration_authority && task_plan.registration_generation &&
+                !task_plan.registration_authority->Acquire(task_plan.registration_generation);
+            if (!superseded) {
+                decoded_frame.Discard();
+                duration_stat_.EndSample();
+                action_status_ = util::ErrorEnum::DecoderFrameFailed;
+                LOG_WARN("{} AX native face handoff rejected", decoder_name_);
+                return;
+            }
         }
         decoded_frame.Discard();
         duration_stat_.EndSample();

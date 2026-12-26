@@ -38,6 +38,7 @@ if(COSMO_NN_USE_CPU_BACKEND)
 endif()
 
 if(COSMO_NN_USE_AXERA_BACKEND)
+    target_sources(cosmo_infer PRIVATE AxeraCascade.cc AxeraCascadeModel.h)
     target_link_libraries(cosmo_infer PRIVATE axera_sys axera_engine)
 endif()
 

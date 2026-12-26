@@ -128,8 +128,9 @@ namespace media {
             }
         }
         if (strict_native &&
-            !NativeDemuxMetadataReady(fmt_ctx_, video_stream_idx_,
-                                      strategy_ && strategy_->NeedsBsf(VideoCodecType::kH264))) {
+            !NativeDemuxMetadataReady(
+                fmt_ctx_, video_stream_idx_, strategy_ && strategy_->NeedsBsf(VideoCodecType::kH264),
+                strategy_ && strategy_->NeedsFpsControl() && strategy_->NeedsBsf(VideoCodecType::kH265))) {
             CloseStream();
             LOG_WARN("{}{} native stream metadata incomplete", kTag, util::RedactRtspUrl(filename_));
             return util::ErrorEnum::DemuxFindStreamFail;

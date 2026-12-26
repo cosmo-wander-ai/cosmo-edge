@@ -5,11 +5,18 @@
 #include <string>
 #include <vector>
 
+#ifdef COSMO_NN_USE_AXERA_BACKEND
+#include "nn/device/axera/axera_route_identity.h"
+#endif
+
 namespace cosmo {
-// Access is serialized by the owning channel mutex. Only the detector pair
-// below may share native buffers. A sampled host consumer never owns a token.
+// Access is serialized by the owning channel mutex. A sampled host consumer
+// never owns a token. Legacy pairs and catalog-bound cascades stay separate.
 class NativeFaceReservation {
 public:
+    using CascadeResolver   = std::string (*)(const std::string&);
+    NativeFaceReservation() = default;
+    explicit NativeFaceReservation(CascadeResolver resolver) : resolve_(resolver) {}
     static int PairFamily(const std::string& task) {
         const auto split = task.rfind('_');
         if (split == std::string::npos || split == 0)
@@ -33,6 +40,14 @@ public:
     bool CanAttachTask(const std::string& task) const {
         if (reservations_.empty())
             return true;
+        const auto model = Cascade(task);
+        if (!model.empty()) {
+            return std::all_of(reservations_.begin(), reservations_.end(), [&](const auto& item) {
+                const auto other = Cascade(item.task);
+                return !other.empty() && model != other &&
+                       task.substr(0, task.rfind('_')) == item.task.substr(0, item.task.rfind('_'));
+            });
+        }
         return reservations_.size() == 1 && CompatiblePairTasks(task, reservations_[0].task);
     }
     bool CanDetachTask(const std::string& task) const {
@@ -48,8 +63,8 @@ public:
                  const std::shared_ptr<const void>& token, const std::string& expected_task,
                  const std::string& camera_task = {}) {
         if (!token || expected_task.empty() || expected_task == camera_task ||
-            std::count(tasks.begin(), tasks.end(), expected_task) != 1 || reservations_.size() >= 2 ||
-            (!Active() && started) || (Active() && (!started || !CanAttachTask(expected_task))))
+            std::count(tasks.begin(), tasks.end(), expected_task) != 1 || (!Active() && started) ||
+            (Active() && (!started || !CanAttachTask(expected_task))))
             return false;
         // tasks contains all configured bindings, including stopped tasks. A
         // stopped binding owns no frame queue or reservation and must not block
@@ -111,6 +126,17 @@ public:
     }
 
 private:
+    std::string Cascade(const std::string& task) const {
+        const auto split = task.rfind('_');
+        if (!resolve_ || !split || split == std::string::npos || IsSupportedPairTask(task))
+            return {};
+        return resolve_(task.substr(split + 1));
+    }
+#ifdef COSMO_NN_USE_AXERA_BACKEND
+    CascadeResolver resolve_ = nn::axera::route_identity::CascadeForScene;
+#else
+    CascadeResolver resolve_ = nullptr;
+#endif
     struct Entry {
         std::shared_ptr<const void> token;
         std::string task;

@@ -12,6 +12,7 @@
 #include "infer/SecondaryClassifier.h"
 #include "nn/core/blob.h"
 #include "nn/node/yolo_e2e_decode_node.h"
+#include "nn/pipeline/classify_pipeline.h"
 #include "nn/utils/op.h"
 #include "util/UuidUtil.h"
 
@@ -216,6 +217,126 @@ TEST_CASE("SecondaryClassifier secondary-target gating enforces score and label 
     REQUIRE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.8f, {{"other", 0.10f}}), cfg));
 }
 
+TEST_CASE("SecondaryClassifier uses an inclusive band on each selected attribute",
+          "[secondary_classifier][attribute_band]") {
+    SecondaryClassifierConfig cfg;
+    cfg.enabled        = true;
+    cfg.min_score      = 0.20f;
+    cfg.min_attr_score = 0.10f;
+    cfg.target_labels  = {"a", "b"};
+    auto gate          = [&](float a, float b) {
+        return ShouldRunSecondaryClassifier(
+            MakeSecondaryTarget(0.85f, {{"a", a}, {"b", b}, {"unselected", 0.50f}}), cfg);
+    };
+    REQUIRE(gate(0.98f, 0.99f));
+    cfg.max_attr_score = 0.90f;
+    REQUIRE_FALSE(gate(0.98f, 0.99f));
+    REQUIRE_FALSE(gate(0.09f, 0.91f));
+    REQUIRE_FALSE(gate(0.09f, 0.05f));
+    REQUIRE(gate(0.10f, 0.99f));
+    REQUIRE(gate(0.99f, 0.90f));
+    REQUIRE(gate(0.99f, 0.11f));
+    REQUIRE_FALSE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.19f, {{"a", 0.50f}}), cfg));
+    REQUIRE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.20f, {{"b", 0.60f}}), cfg));
+
+    auto unrelated                       = MakeSecondaryTarget(0.90f, {{"b", 0.50f}});
+    unrelated.classifyRst[0].atomic_code = "other";
+    REQUIRE_FALSE(ShouldRunSecondaryClassifier(unrelated, cfg));
+    cfg.target_labels.clear();
+    REQUIRE(gate(0.09f, 0.91f));  // The third label is now eligible.
+    cfg.target = "primary";
+    REQUIRE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.99f, {}), cfg));
+}
+
+TEST_CASE("SecondaryClassifier validates the optional attribute upper bound",
+          "[secondary_classifier][attribute_band]") {
+    ModelDirectory directory;
+    const auto cfg_file = directory.path / "config.json";
+    std::ofstream(directory.path / "secondary_config.cfg") << "{}";
+    std::ofstream(directory.path / "secondary.cenn") << "CENN";
+    std::string error;
+    auto load = [&](const std::string& bounds) {
+        std::ofstream(cfg_file) << R"({"secondary_classifier":{)" << bounds << "}}";
+        return LoadSecondaryClassifierConfig(cfg_file.string(), error);
+    };
+    auto parsed = load(R"("min_attr_score":0.1)");
+    REQUIRE(parsed.has_value());
+    REQUIRE_FALSE(parsed->max_attr_score.has_value());
+    for (const auto& bad : {"-0.1", "1.1", "0.09", "null", "true", R"("0.5")"}) {
+        CAPTURE(bad);
+        REQUIRE_FALSE(load(std::string(R"("min_attr_score":0.1,"max_attr_score":)") + bad).has_value());
+        REQUIRE(error.find("max_attr_score") != std::string::npos);
+    }
+    parsed = load(R"("min_attr_score":0.1,"max_attr_score":0.9)");
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->max_attr_score.has_value());
+    REQUIRE(*parsed->max_attr_score == Catch::Approx(0.90f));
+    REQUIRE(error.empty());
+    REQUIRE(load(R"("min_attr_score":0.1,"max_attr_score":0.1)").has_value());
+    REQUIRE(load(R"("max_attr_score":0)").has_value());
+    REQUIRE(load(R"("max_attr_score":1)").has_value());
+}
+
+TEST_CASE("Secondary context crops use original coordinates only on request",
+          "[secondary_classifier][context_crop]") {
+    ModelDirectory directory;
+    const auto path = directory.path / "config.json";
+    std::ofstream(directory.path / "secondary_config.cfg") << "{}";
+    std::ofstream(directory.path / "secondary.cenn") << "CENN";
+    std::string error;
+    auto get = [&](const std::string& side) {
+        std::ofstream(path) << R"({"secondary_classifier":{"crop_scale":2.0,"crop_min_side":)" << side
+                            << "}}";
+        return LoadSecondaryClassifierConfig(path.string(), error);
+    };
+    for (const auto& bad : {"-1", "0", "8193", "16.1", "true", "null", R"("16")", "18446744073709551615"}) {
+        CAPTURE(bad);
+        REQUIRE_FALSE(get(bad).has_value());
+        REQUIRE(error.find("crop_min_side") != std::string::npos);
+    }
+    auto cfg = get("16");
+    REQUIRE(cfg.has_value());
+    AiDetectRstEl item;
+    item.box   = util::Box(96, 47, 10, 8);
+    auto check = [&](int x, int y, int w, int h) {
+        const auto box = SecondaryClassifierCrop(item, 200, 100, *cfg);
+        REQUIRE(box.x == x);
+        REQUIRE(box.y == y);
+        REQUIRE(box.width == w);
+        REQUIRE(box.height == h);
+    };
+    check(91, 43, 20, 16);
+    item.detector_xyxy = std::array<float, 4>{96.25f, 47.25f, 104.75f, 55.75f};
+    check(84, 36, 32, 32);
+    item.detector_xyxy = std::array<float, 4>{10.25f, 67.25f, 90.75f, 99.75f};
+    check(0, 51, 131, 49);
+    item.detector_xyxy = std::array<float, 4>{199.f, 0.f, 200.f, 1.f};
+    check(184, 0, 16, 16);
+    item.detector_xyxy = std::array<float, 4>{1.f, 1.f, 0.f, 1.f};
+    check(91, 43, 20, 16);
+    item.detector_xyxy = std::array<float, 4>{70.f, 40.f, 105.f, 83.f};
+    cfg->crop_min_side.reset();
+    check(91, 43, 20, 16);
+}
+
+TEST_CASE("Classifiers reject unsupported explicit resampling before creating a graph",
+          "[secondary_classifier][context_crop]") {
+    nn::PipelineConfig cfg;
+    cfg.force_classification_crop = true;
+    cfg.models.emplace_back();
+    for (const auto& p :
+         {R"({"gravity":1,"crop_interpolation":"area_cubic"})",
+          R"({"gravity":1,"crop_interpolation":"linear"})", R"({"gravity":1,"crop_interpolation":"bad"})",
+          R"({"gravity":0,"crop_interpolation":"linear"})", R"({"gravity":1,"crop_interpolation":false})"}) {
+        CAPTURE(p);
+        nn::ClassifyPipeline pipeline;
+        cfg.models.front().params_json = p;
+        auto status                    = pipeline.Init(cfg, "", nn::DEVICE_CPU, 0, nullptr, "", "");
+        REQUIRE_FALSE(bool(status));
+        REQUIRE(std::string(status.description()).find("crop_interpolation") != std::string::npos);
+    }
+}
+
 TEST_CASE("SecondaryClassifier blends secondary scores linearly with blend_min_score gate",
           "[secondary_classifier]") {
     SecondaryClassifierConfig cfg;
@@ -378,6 +499,104 @@ TEST_CASE("LoadSecondaryClassifierConfig parses optional block and rejects trave
         REQUIRE_FALSE(LoadSecondaryClassifierConfig(det_cfg.string(), err).has_value());
         REQUIRE_FALSE(err.empty());
     }
+}
+
+TEST_CASE("YOLO26 dense candidates preserve both ranking stages and batch isolation",
+          "[secondary_classifier][candidate_topk]") {
+    using namespace cosmo::nn;
+    YoloE2EDecodeNode node;
+    YoloPost op("yolo_e2e_postprocess");
+    op.top_k              = 3;
+    op.nms_detection_conf = 0.25f;
+    op.raw_output         = false;
+    op.topk_on_host       = true;
+    node.LoadParam(&op);
+    node.SetMaxBatch(2);
+    REQUIRE_FALSE(bool(node.InferTopShapesWithBottoms({{2, 4, 7}}, {DATA_TYPE_FLOAT})));
+    REQUIRE(bool(node.InferTopShapesWithBottoms({{2, 4, 6}}, {DATA_TYPE_FLOAT})));
+    BlobDesc desc;
+    desc.device_type = DEVICE_CPU;
+    desc.data_type   = DATA_TYPE_FLOAT;
+    desc.dims        = {2, 4, 6};
+    std::vector<float> data{1,  2,  9,  10, 0.39f, 0.44f, 11, 12, 19, 20, 0.97f, 0.86f,
+                            21, 22, 29, 30, 0.11f, 0.86f, 31, 32, 39, 40, 0.8f,  0.15f,
+                            1,  2,  9,  10, 0.12f, 0.15f, 11, 12, 19, 20, 0.1f,  0.17f,
+                            21, 22, 29, 30, 0.21f, 0.91f, 31, 32, 39, 40, 0.0f,  0.23f};
+    BlobHandle in;
+    in.base = data.data();
+    std::vector<std::shared_ptr<Blob>> bottoms{std::make_shared<Blob>(desc, in)};
+    desc.dims = {2, 3, 6};
+    std::vector<float> result(36, -9);
+    BlobHandle out;
+    out.base = result.data();
+    std::vector<std::shared_ptr<Blob>> tops{std::make_shared<Blob>(desc, out)};
+    REQUIRE(bool(node.Forward(bottoms, tops)));
+    REQUIRE(result == std::vector<float>{15, 16, 8, 8, 0.97f, 0, 15, 16, 8, 8, 0.86f, 1,
+                                         25, 26, 8, 8, 0.86f, 1, 25, 26, 8, 8, 0.91f, 1,
+                                         0,  0,  0, 0, 0,     0, 0,  0,  0, 0, 0,     0});
+    op.raw_output = true;
+    node.LoadParam(&op);
+    REQUIRE_FALSE(bool(node.InferTopShapes()));
+}
+
+TEST_CASE("YOLO26 attribute ranking runs before NMS and preserves the full winning row",
+          "[secondary_classifier][candidate_topk]") {
+    using namespace cosmo::nn;
+    YoloPost op("yolo26_person_attributes_postprocess");
+    op.nms_detection_conf       = 0.25f;
+    op.top_k                    = 2;
+    op.raw_output               = false;
+    op.nms_threshold            = 0.5f;
+    op.person_attribute_columns = 8;
+    op.topk_on_host             = true;
+    YoloE2EDecodeNode node;
+    node.LoadParam(&op);
+    node.SetMaxBatch(1);
+    BlobDesc desc;
+    desc.device_type = DEVICE_CPU;
+    desc.data_type   = DATA_TYPE_FLOAT;
+    desc.dims        = {1, 3, 8};
+    std::vector<float> data{80,    80, 100,  100,  0.7f, 0,  0.4f, 0.2f, 11,    11, 51,   51,
+                            0.85f, 0,  0.7f, 0.3f, 10,   10, 50,   50,   0.95f, 0,  0.8f, 0.1f};
+    BlobHandle in;
+    in.base = data.data();
+    std::vector<std::shared_ptr<Blob>> bottoms{std::make_shared<Blob>(desc, in)};
+    desc.dims = {1, 2, 8};
+    std::vector<float> result(16, -9);
+    BlobHandle out;
+    out.base = result.data();
+    std::vector<std::shared_ptr<Blob>> tops{std::make_shared<Blob>(desc, out)};
+    REQUIRE(bool(node.Forward(bottoms, tops)));
+    REQUIRE(result == std::vector<float>{30, 30, 40, 40, 0.95f, 0, 0.8f, 0.1f, 0, 0, 0, 0, 0, 0, 0, 0});
+    data[4]  = 0.25f;
+    data[12] = 0.02f;
+    data[20] = 0.24999f;
+    REQUIRE(bool(node.Forward(bottoms, tops)));
+    CHECK(result[4] == 0.25f);
+    CHECK(result[12] == 0.f);
+
+    // Use an exactly representable synthetic bin to exercise the tolerance
+    // without changing the cached device output or the strict default.
+    constexpr float step = 1.f / 64.f;
+    data[6]              = 1.f + step / 2.f;
+    REQUIRE(bool(node.Forward(bottoms, tops)));
+    CHECK(result[4] == 0.f);
+    REQUIRE_FALSE(node.SetDenseProbabilityStep(0.15f));
+    REQUIRE(node.SetDenseProbabilityStep(step));
+    REQUIRE(bool(node.Forward(bottoms, tops)));
+    CHECK(result[4] == 0.25f);
+    CHECK(result[6] == 1.f);
+    CHECK(data[6] == 1.f + step / 2.f);
+    data[4] = 1.f + step;
+    REQUIRE(bool(node.Forward(bottoms, tops)));
+    CHECK(result[4] == 1.f);
+    data[6] = 1.f + 2.f * step;
+    REQUIRE(bool(node.Forward(bottoms, tops)));
+    CHECK(result[4] == 0.f);
+    data[6] = 1.f + step / 2.f;
+    node.LoadParam(&op);
+    REQUIRE(bool(node.Forward(bottoms, tops)));
+    CHECK(result[4] == 0.f);
 }
 
 TEST_CASE("YoloE2EDecodeNode applies optional IoU NMS for multi-column decode", "[secondary_classifier]") {

@@ -73,8 +73,10 @@ class NativeFaceRegistration {
           output_distributor_(output_distributor) {}
     struct E24 {};
     NativeFaceRegistration(E24, std::shared_ptr<const void> detector_identity, std::shared_ptr<Queue> queue,
-                           std::shared_ptr<AlgDataQueueDistributor> output_distributor)
+                           std::shared_ptr<AlgDataQueueDistributor> output_distributor,
+                           std::string cascade_scene = {})
         : e24_(true),
+          cascade_scene_(std::move(cascade_scene)),
           detector_identity_(std::move(detector_identity)),
           queue_(queue),
           queue_lifecycle_(queue->Lifecycle()),
@@ -83,6 +85,7 @@ class NativeFaceRegistration {
         return e24_ || latest_streaming_frame_;
     }
     const bool e24_{false};
+    const std::string cascade_scene_;
     const bool latest_streaming_frame_{false};
     const std::weak_ptr<nn::axera::FaceNativeEntry> entry_;
     const std::optional<nn::axera::FaceNativeEntry::Ticket> ticket_;

@@ -24,6 +24,7 @@
 #include "media/AxeraStreamBufferPolicy.h"
 #include "media/AxeraVideoFrameCopy.h"
 #include "media/H264AnnexBColorParser.h"
+#include "media/H265AnnexBColorParser.h"
 #include "media/NativeFrameLeasePool.h"
 #include "media/VideoColorProvenance.h"
 #include "media/VideoPacketColorWitness.h"
@@ -182,6 +183,7 @@ struct AxeraDecoderState {
     bool awaiting_first_idr{true};
     bool color_resolution_logged{false};
     H264AnnexBColorParser color_parser;
+    H265AnnexBColorParser hevc_parser;
     VideoColorProvenance color_provenance;
     std::thread::id native_owner_thread{};
     AX_VIDEO_FRAME_INFO_T held_frame{};
@@ -531,7 +533,10 @@ bool VideoDecoderAxera::SendPacketImpl(const uint8_t* packet, size_t size, int64
         color_generation = static_cast<uint64_t>(color_packet->stream_idx);
         if (color_generation != state_->color_generation) {
             if (!state_->pending_inputs.empty() || state_->held_frame_valid ||
-                state_->NativeOutstanding() != 0 || !state_->color_parser.BeginGeneration(color_generation) ||
+                state_->NativeOutstanding() != 0 ||
+                !(codec_type_ == VideoCodecType::kH265
+                      ? state_->hevc_parser.BeginGeneration(color_generation)
+                      : state_->color_parser.BeginGeneration(color_generation)) ||
                 !state_->color_provenance.BeginGeneration(color_generation)) {
                 trace(4, "generation_transition");
                 state_->color_provenance.Invalidate();
@@ -541,14 +546,16 @@ bool VideoDecoderAxera::SendPacketImpl(const uint8_t* packet, size_t size, int64
             state_->awaiting_first_idr      = true;
             state_->color_resolution_logged = false;
         }
-        if (state_->color_provenance.Faulted() || color_packet->codec_type != VideoCodecType::kH264 ||
+        const bool matching_codec =
+            color_packet->codec_type == codec_type_ &&
+            (codec_type_ == VideoCodecType::kH264 || codec_type_ == VideoCodecType::kH265);
+        if (state_->color_provenance.Faulted() || !matching_codec ||
             !color_packet->color_packet_pts_correlated || color_packet->color_parameter_change) {
             if (state_->diag_counts[5] < 3 && ++state_->diag_counts[5] > 0)
                 LOG_WARN(
-                    "{} AX VDEC diag color precondition: fault={} h264={} pts_correlated={} "
+                    "{} AX VDEC diag color precondition: fault={} matching_codec={} pts_correlated={} "
                     "parameter_change={}",
-                    idx_name_, state_->color_provenance.Faulted(),
-                    color_packet->codec_type == VideoCodecType::kH264,
+                    idx_name_, state_->color_provenance.Faulted(), matching_codec,
                     color_packet->color_packet_pts_correlated, color_packet->color_parameter_change);
             state_->color_provenance.Invalidate();
             return false;
@@ -653,14 +660,17 @@ bool VideoDecoderAxera::SendPacketImpl(const uint8_t* packet, size_t size, int64
         // potentially mutable view of the original compressed packet.
         const auto trace_parser_start =
             state_->trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        const bool parser_valid = state_->color_parser.ParseAccessUnit(
-            color_generation, static_cast<const uint8_t*>(input->virtual_address), size, evidence);
+        const auto* retained = static_cast<const uint8_t*>(input->virtual_address);
+        const bool parser_valid =
+            codec_type_ == VideoCodecType::kH265
+                ? state_->hevc_parser.ParseAccessUnit(color_generation, retained, size, evidence)
+                : state_->color_parser.ParseAccessUnit(color_generation, retained, size, evidence);
         if (state_->trace)
             state_->trace_parser_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
                                            std::chrono::steady_clock::now() - trace_parser_start)
                                            .count();
         if (!parser_valid) {
-            trace(8, "h264_color_parser");
+            trace(8, codec_type_ == VideoCodecType::kH265 ? "hevc_color_parser" : "h264_color_parser");
             state_->color_provenance.Invalidate();
             return false;
         }

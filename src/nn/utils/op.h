@@ -108,6 +108,7 @@ public:
 
     // Internal YOLO26 pipeline flag; never serialized into model params.
     bool auto_detect_output = false;
+    bool topk_on_host       = false;
 
     // Decoded person-attribute row width, including the six detection columns.
     int person_attribute_columns = 10;

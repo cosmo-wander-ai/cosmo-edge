@@ -112,6 +112,20 @@ inline bool MatchesPersonAttributesRoute(std::string_view atomic, std::string_vi
     return IsPersonAttributesModel(atomic) && !configured_scene.empty() && scene == configured_scene;
 }
 
+// A cascade is enabled by the service-owned catalog, never by an untrusted
+// model type or scene parameter. The config digest also binds every variant.
+inline bool IsCascadeModel(const std::string& atomic) {
+    return SafeComponent(atomic) && !Digest("cascade." + atomic + ".config_sha256").empty() &&
+           !Lookup("cascade." + atomic + ".model_directory").empty();
+}
+
+inline std::string CascadeForScene(const std::string& scene) {
+    if (!SafeComponent(scene))
+        return {};
+    const auto& atomic = Lookup("cascade_scene." + scene);
+    return IsCascadeModel(atomic) ? atomic : std::string{};
+}
+
 }  // namespace cosmo::nn::axera::route_identity
 
 #else

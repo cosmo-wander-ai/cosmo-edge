@@ -23,6 +23,7 @@ cd "$root"
     -DFMT_HEADER_ONLY -DCOSMO_NN_USE_AXERA_BACKEND -I src -I "$AXERA_SDK_INCLUDE" \
     -I 3rd/include -I 3rd/fmt-7.1.2/include \
     test/axera/AxeraNetNodeTest.cc src/infer/BmodelTool.cc src/nn/device/axera/axera_net_node.cc \
+    src/nn/device/axera/axera_dino_executor.cc \
     src/nn/core/blob.cc src/nn/core/blob_impl.cc src/nn/core/abstract_device.cc \
     src/nn/core/status.cc src/nn/core/inference_pipeline_metrics.cc src/nn/node/node.cc \
     src/nn/node/net_node.cc src/nn/utils/timer.cc -o "$build_dir/net-node-test"

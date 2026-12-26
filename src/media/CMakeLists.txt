@@ -4,7 +4,9 @@ set(MEDIA_COMMON_SRC
     DecoderParameterSets.cc      DecoderParameterSets.h
     EncodedImageInfo.cc           EncodedImageInfo.h
     FileDemuxStrategy.cc         FileDemuxStrategy.h
+    AnnexBReader.h
     H264AnnexBColorParser.cc     H264AnnexBColorParser.h
+    H265AnnexBColorParser.cc     H265AnnexBColorParser.h
     IDemuxStrategy.h
     NetworkDemuxStrategy.cc      NetworkDemuxStrategy.h
     IOsdTextRenderer.h

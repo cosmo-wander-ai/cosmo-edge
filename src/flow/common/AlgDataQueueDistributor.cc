@@ -18,6 +18,7 @@
 #include "flow/channel/SampledVision.h"
 #include "flow/common/NativeFacePairPolicy.h"
 #include "flow/detect/NativeFaceRoute.h"
+#include "nn/device/axera/axera_route_identity.h"
 #endif
 
 namespace cosmo {
@@ -800,7 +801,7 @@ AxeraNativeDelivery AlgDataQueueDistributor::TryDistributorPreparedAxeraFaceFram
     const AlgFrameDistributionPlan& plan, AlgDataPtr frame, media::NativeVideoBufferPtr native,
     int64_t timestamp, int64_t stream_index, std::uint64_t stream_generation) {
     std::shared_lock<std::shared_mutex> lock(task_mtx_);
-    if (!IsCurrentPlanLocked(plan) || !plan.SupportsNativeInference() || plan.queues.size() > 2 ||
+    if (!IsCurrentPlanLocked(plan) || !plan.SupportsNativeInference() ||
         plan.native_destinations.size() != plan.queues.size() || !plan.registration_authority || !frame ||
         frame->channelId.empty() || !native || !native->Valid() ||
         native->memory_kind != media::NativeVideoMemoryKind::AxeraPhysical ||
@@ -819,7 +820,28 @@ AxeraNativeDelivery AlgDataQueueDistributor::TryDistributorPreparedAxeraFaceFram
         if (!IsMetadataOnlyGroup(group))
             groups.push_back(&group);
     }
-    if (groups.empty() || groups.size() > 2)
+    if (groups.empty())
+        return AxeraNativeDelivery::Rejected;
+    // Validate all registered detectors, including those skipped by this
+    // frame's FPS selection. Each cascade must own its own queue and scene.
+    std::vector<std::string> cascades;
+    for (const auto* group : groups) {
+        if (group->tasks.empty())
+            return AxeraNativeDelivery::Rejected;
+        const auto& task = group->tasks.front();
+        const auto& reg  = task.native_face_registration;
+        if (!reg || reg->cascade_scene_.empty())
+            continue;
+        const auto atomic = nn::axera::route_identity::CascadeForScene(reg->cascade_scene_);
+        if (atomic.empty() || !reg->e24_ || !group->que || group->tasks.size() != 1 ||
+            group->que != reg->queue_.lock() || task.channel_id != frame->channelId ||
+            task.task_id != frame->channelId + "_" + reg->cascade_scene_ ||
+            task.actionId != AADetect_Code.data() ||
+            std::find(cascades.begin(), cascades.end(), atomic) != cascades.end())
+            return AxeraNativeDelivery::Rejected;
+        cascades.push_back(atomic);
+    }
+    if (cascades.empty() ? groups.size() > 2 : cascades.size() != groups.size())
         return AxeraNativeDelivery::Rejected;
         // A shared benchmark detector appears as one group with two task bindings.
         // The two-group production pair check below does not cover this shape.
@@ -845,7 +867,7 @@ AxeraNativeDelivery AlgDataQueueDistributor::TryDistributorPreparedAxeraFaceFram
 #endif
     // Permit only the explicit production pair and the benchmark pair.
     // Each benchmark scene owns a separate detector, registration and output.
-    if (groups.size() == 2) {
+    if (groups.size() == 2 && cascades.empty()) {
         std::array<NativePairMember, 2> members{};
         std::size_t index = 0;
         for (const auto* group : groups) {

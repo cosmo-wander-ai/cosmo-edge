@@ -18,6 +18,10 @@ Status ClassifyPipeline::Init(const PipelineConfig& config, const std::string& m
 
     for (const auto& mc : config.models) {
         nlohmann::json p = pipeline_utils::ParseJsonObject(mc.params_json);
+        // The generic crop node has no selectable interpolation kernel. A
+        // backend-specific request must not silently run the default filter.
+        if (p.contains("crop_interpolation"))
+            return Status(COSMO_NN_ERR_PARAM, "crop_interpolation is not supported by this backend");
 
         ModelInfo model;
         model.name      = mc.name;
