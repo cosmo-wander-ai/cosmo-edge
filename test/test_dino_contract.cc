@@ -69,9 +69,10 @@ TEST_CASE("GroundingDINO CPU tokenizer handles phrases and WordPiece", "[dino][t
 
 TEST_CASE("GroundingDINO CPU preprocessing honors RGB model order", "[dino][preprocess]") {
     TemporaryVocab vocab;
+    const bool upsample = GENERATE(false, true);
     cosmo::nn::DinoEncoder operation;
-    operation.dst_width  = 1;
-    operation.dst_height = 1;
+    operation.dst_width  = upsample ? 4 : 1;
+    operation.dst_height = upsample ? 4 : 1;
     operation.is_bgr     = false;
     operation.mean       = {0.0f, 0.0f, 0.0f};
     operation.std        = {1.0f, 1.0f, 1.0f};
@@ -91,12 +92,14 @@ TEST_CASE("GroundingDINO CPU preprocessing honors RGB model order", "[dino][prep
     image_desc.data_format  = cosmo::nn::DATA_FORMAT_NHWC;
     image_desc.image_format = cosmo::nn::IMAGE_BGR;
     image_desc.device_type  = cosmo::nn::DEVICE_NAIVE;
-    image_desc.dims         = {1, 1, 1, 3};
+    const int source_size   = upsample ? 2 : 1;
+    image_desc.dims         = {1, source_size, source_size, 3};
     auto image              = std::make_shared<cosmo::nn::Blob>(image_desc, true);
     auto* pixel             = static_cast<std::uint8_t*>(image->GetHandle().base);
-    pixel[0]                = 10;
-    pixel[1]                = 20;
-    pixel[2]                = 30;
+    const std::vector<uint8_t> pixels =
+        upsample ? std::vector<uint8_t>{10, 20, 30, 50, 60, 70, 90, 100, 110, 130, 140, 150}
+                 : std::vector<uint8_t>{10, 20, 30};
+    std::copy(pixels.begin(), pixels.end(), pixel);
 
     cosmo::nn::BlobDesc prompt_desc;
     prompt_desc.data_type   = cosmo::nn::DATA_TYPE_UINT8;
@@ -116,9 +119,14 @@ TEST_CASE("GroundingDINO CPU preprocessing honors RGB model order", "[dino][prep
     REQUIRE(status == cosmo::nn::COSMO_NN_OK);
 
     const auto* samples = static_cast<const float*>(tops[0]->GetHandle().base);
-    REQUIRE(samples[0] == Catch::Approx(30.0f / 255.0f));
-    REQUIRE(samples[1] == Catch::Approx(20.0f / 255.0f));
-    REQUIRE(samples[2] == Catch::Approx(10.0f / 255.0f));
+    const std::vector<int> red =
+        upsample ? std::vector<int>{30, 40, 60, 70, 50, 60, 80, 90, 90, 100, 120, 130, 110, 120, 140, 150}
+                 : std::vector<int>{30};
+    for (int c = 0; c < 3; ++c) {
+        for (size_t i = 0; i < red.size(); ++i) {
+            CHECK(samples[c * red.size() + i] == Catch::Approx((red[i] - 10 * c) / 255.0f));
+        }
+    }
 }
 
 TEST_CASE("GroundingDINO parsing composes phrases and respects per-call thresholds", "[dino][postprocess]") {

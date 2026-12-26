@@ -433,6 +433,28 @@ Status CpuDinoEncodeNode::Forward(std::vector<std::shared_ptr<Blob>>& images,
     {
         const float x_ratio = static_cast<float>(src_w) / dst_width;
         const float y_ratio = static_cast<float>(src_h) / dst_height;
+
+        struct HorizontalSample {
+            int left;
+            int right;
+            float fraction;
+        };
+        std::vector<HorizontalSample> columns;
+        columns.reserve(dst_width);
+        for (int dx = 0; dx < dst_width; dx++) {
+            float fx     = (dx + 0.5f) * x_ratio - 0.5f;
+            int sx       = static_cast<int>(std::floor(fx));
+            float frac_x = fx - static_cast<float>(sx);
+            if (sx < 0) {
+                sx     = 0;
+                frac_x = 0.0f;
+            } else if (sx >= src_w - 1) {
+                sx     = src_w - 1;
+                frac_x = 0.0f;
+            }
+            columns.push_back({sx, std::min(sx + 1, src_w - 1), frac_x});
+        }
+
         for (int dy = 0; dy < dst_height; dy++) {
             float fy     = (dy + 0.5f) * y_ratio - 0.5f;
             int sy       = static_cast<int>(std::floor(fy));
@@ -446,17 +468,7 @@ Status CpuDinoEncodeNode::Forward(std::vector<std::shared_ptr<Blob>>& images,
             }
             int sy1 = std::min(sy + 1, src_h - 1);
             for (int dx = 0; dx < dst_width; dx++) {
-                float fx     = (dx + 0.5f) * x_ratio - 0.5f;
-                int sx       = static_cast<int>(std::floor(fx));
-                float frac_x = fx - static_cast<float>(sx);
-                if (sx < 0) {
-                    sx     = 0;
-                    frac_x = 0.0f;
-                } else if (sx >= src_w - 1) {
-                    sx     = src_w - 1;
-                    frac_x = 0.0f;
-                }
-                int sx1 = std::min(sx + 1, src_w - 1);
+                const auto& [sx, sx1, frac_x] = columns[dx];
                 for (int c = 0; c < channels; c++) {
                     float v00 = src_data[(sy * src_w + sx) * channels + c];
                     float v01 = src_data[(sy * src_w + sx1) * channels + c];
