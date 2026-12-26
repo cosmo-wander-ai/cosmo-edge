@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <string>
@@ -71,6 +72,21 @@ TEST_CASE("DINO grid samples retain heads and channels with zero padding", "[nn]
     cosmo::nn::SampleDinoGrid(input.data(), grid.data(), output.data(), 2, 2, 2, 2, 4);
     const std::array<float, 16> expected{2.5f, 1,     0.25f, 0, 6.5f, 5,     1.25f, 0,
                                          12,   10.5f, 3,     0, 16,   14.5f, 4,     0};
+    CHECK(output == expected);
+}
+
+TEST_CASE("DINO grid samples retain zero padding on rectangular features", "[nn][rknn][dino-grid]") {
+    const std::array<float, 12> input{1, 2, 3, 4, 5, 6, 10, 20, 30, 40, 50, 60};
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const std::array<float, 22> grid{
+        0, 0, -1, 0, 1, 0, 0, -1, 0, 1, -1, 1, 1, -1, 2, 0, nan, 0, 0, inf, -inf, 0,
+    };
+    std::array<float, 22> output{};
+    cosmo::nn::SampleDinoGrid(input.data(), grid.data(), output.data(), 1, 2, 2, 3, grid.size() / 2);
+    const std::array<float, 22> expected{
+        3.5f, 1.25f, 2.25f, 1, 2.5f, 1, 0.75f, 0, 0, 0, 0, 35, 12.5f, 22.5f, 10, 25, 10, 7.5f, 0, 0, 0, 0,
+    };
     CHECK(output == expected);
 }
 
