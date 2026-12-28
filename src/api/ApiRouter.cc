@@ -130,7 +130,7 @@ ApiRouter::ApiRouter(MessageFromType from)
 }
 
 void ApiRouter::RegisterCoreRoutes() {
-    // ── Core API (No Auth, /v1/cwai/aihost/) ──────────────────────────
+    // ── Core API (/v1/cwai/aihost/) ───────────────────────────────────
     // Probe is the only anonymous Core endpoint. MQTT requests are authenticated
     // by the broker connection before they reach this router.
     ROUTE_CORE("/v1/cwai/aihost/", kAuth, InterfaceTest);
@@ -154,22 +154,9 @@ void ApiRouter::RegisterCoreRoutes() {
     ROUTE_CORE("/v1/cwai/aihost/", kAuth, QueryLogs);
 
     // ── Core API compatible route (unified /gtw/cwai/ prefix for frontend) ────────────
-    url_map_[util::ToLower("/gtw/cwai/aihost/PTaskCreate")] = {
-        kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<MsgPTaskCreateRecv>(GetMessageFrom(), *handler_, jsonStr, errc);
-        }};
-    url_map_[util::ToLower("/gtw/cwai/aihost/PTaskCancle")] = {
-        kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<MsgPTaskCancleRecv>(GetMessageFrom(), *handler_, jsonStr, errc);
-        }};
-    url_map_[util::ToLower("/gtw/cwai/aihost/PTaskDetectPic")] = {
-        kAuth,
-        {},
-        [this](const RequestDispatchContext& context, const std::string& jsonStr,
-               std::error_condition& errc) {
-            return detail::DispatchJsonWithContext<MsgPTaskDetectPicRecv>(GetMessageFrom(), *handler_,
-                                                                          context, jsonStr, errc);
-        }};
+    ROUTE_CORE("/gtw/cwai/aihost/", kAuth, PTaskCreate);
+    ROUTE_CORE("/gtw/cwai/aihost/", kAuth, PTaskCancle);
+    ROUTE_CORE_CONTEXT("/gtw/cwai/aihost/", kAuth, PTaskDetectPic);
 
     // ── Login (No Auth) ─────────────────────────────────────────────────
     ROUTE("/gtw/cwai/login/", kNoAuth, auth_handler_, Auth, DoLogin);

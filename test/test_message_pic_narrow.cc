@@ -1,20 +1,64 @@
 // Image handlers exercise real task behavior with only narrow service registrations.
+#include <fstream>
 #include <future>
 
 #include "api/MessageHandler.h"
 #include "catch_amalgamated.hpp"
+#include "mock/MockActionService.h"
 #include "mock/MockAlgorithmService.h"
+#include "mock/MockAppInfoService.h"
 #include "mock/MockTaskService.h"
 #include "mock/MockVideoFrameCodec.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/media/impl/PicTaskServiceImpl.h"
 #include "support/ScopedServiceOverride.h"
 #include "util/Keys.h"
+#include "util/PathUtil.h"
 
 using namespace cosmo;
 using namespace cosmo::service;
 using namespace cosmo::test;
 using trompeloeil::_;
+
+TEST_CASE("MessageHandler: only video actions with a filename read the local file",
+          "[MessageHandler][action-service]") {
+    const bool picture = GENERATE(false, true);
+    const bool file    = GENERATE(false, true);
+    const bool success = GENERATE(false, true);
+    CAPTURE(picture, file, success);
+    MockActionService actions;
+    MockAppInfoService app;
+    ScopedServiceOverride<IActionService> action_service{actions};
+    ScopedServiceOverride<IAppInfoService> app_info{app};
+    MsgLoadLocalAlgorithmActionRecv request;
+    request.action.algorithmCode = "inline";
+    if (file) {
+        request.fileName = "/action.json";
+    }
+    std::error_condition error;
+    MessageHandler handler;
+    if (picture) {
+        request.taskActionType = MsgTaskActionType::MsgTaskActionTypePicture;
+        FORBID_CALL(app, UserDataPath());
+        REQUIRE_CALL(actions, UpdatePicActionAlg2(_)).WITH(_1.algorithmCode == "inline").RETURN(success);
+        handler.Handle(std::move(request), error);
+    } else if (file) {
+        const auto root = path::GetBaseDir();
+        std::ofstream(root + request.fileName) << R"({"algorithmCode":"file"})";
+        REQUIRE_CALL(app, UserDataPath()).RETURN(root);
+        REQUIRE_CALL(actions, UpdateActionAlg1(_)).WITH(_1 == R"({"algorithmCode":"file"})").RETURN(success);
+        handler.Handle(std::move(request), error);
+    } else {
+        FORBID_CALL(app, UserDataPath());
+        REQUIRE_CALL(actions, UpdateActionAlg2(_)).WITH(_1.algorithmCode == "inline").RETURN(success);
+        handler.Handle(std::move(request), error);
+    }
+    if (success) {
+        CHECK_FALSE(error);
+    } else {
+        CHECK(error == util::ErrorEnum::ActionAlgLoadFailed);
+    }
+}
 
 TEST_CASE("MessageHandler: narrow picture detect creates and cancels a real empty task",
           "[MessageHandler][PicNarrow]") {
