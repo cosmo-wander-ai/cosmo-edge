@@ -74,14 +74,9 @@ using AlgDataPtr = std::shared_ptr<AlgData>;
 
 AlgDataPtr AlgDataCopy(AlgDataPtr input);
 
-void TargetSignAreas(DataDetTrackClassifyPtr detRet, const std::vector<MsgTaskArea>& inAreas,
-                     const std::vector<MsgTaskArea>& inShieldedAreas, std::vector<AiLabelParam>& labelPos);
-
 std::vector<std::pair<util::Point, util::Point>> GetAreaOsdLines(MsgTaskArea area, int width, int height);
 
 std::vector<std::pair<util::Point, util::Point>> GetAreasOsdLines(const std::vector<MsgTaskArea>& areas,
                                                                   int width, int height);
-
-void ShowAiDetectData(AlgChannelDataDetect& channelDet);
 
 }  // namespace cosmo
