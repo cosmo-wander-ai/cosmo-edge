@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import importlib.util
 import io
@@ -17,14 +16,20 @@ import unittest
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[1]
 SOPHON_SDK = REPOSITORY / "prebuild/model-guard-v2"
+SOPHON_RELEASE_MANIFEST_PATH = SOPHON_SDK / "SDK-MANIFEST.json"
 SOPHON_MANIFEST_FILE = "share/cosmo-model-guard/SDK-MANIFEST.json"
 SOPHON_HEADER_FILE = "share/cosmo-model-guard/cosmo_model_guard_v2.h"
-spec = importlib.util.spec_from_file_location(
-    "package_verifier", REPOSITORY / "scripts/verify_package_contents.py"
-)
-assert spec and spec.loader
-verifier = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(verifier)
+
+
+def load_verifier(script: pathlib.Path):
+    spec = importlib.util.spec_from_file_location("package_verifier", script)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+verifier = load_verifier(REPOSITORY / "scripts/verify_package_contents.py")
 
 
 class PackageProfileTests(unittest.TestCase):
@@ -159,7 +164,7 @@ class PackageProfileTests(unittest.TestCase):
                         },
                     }).encode()
                 elif sophon_production and name == SOPHON_MANIFEST_FILE:
-                    data = json.dumps(verifier.SOPHON_RELEASE_MANIFEST).encode()
+                    data = SOPHON_RELEASE_MANIFEST_PATH.read_bytes()
                 elif sophon_production and name == SOPHON_HEADER_FILE:
                     data = (SOPHON_SDK / "include/cosmo_model_guard_v2.h").read_bytes()
                 elif sophon_production and name == "bin/cosmo-model-provision":
@@ -662,9 +667,32 @@ class PackageProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(verifier.PackageAuditError, "controlled secret"):
                 verifier.verify_package(negative, "production-release", "bm1688")
 
+    def test_only_sophon_guard_requires_the_repository_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = pathlib.Path(tmp) / "scripts/verify_package_contents.py"
+            script.parent.mkdir()
+            shutil.copyfile(verifier.__file__, script)
+            isolated = load_verifier(script)
+
+            rockchip = self.make_package(
+                "production-release", b"CEMCfixture", target_chip="rk3576",
+                platform_chip="rk3576", model_file_name="model.rknn",
+            )
+            isolated.verify_package(rockchip, "production-release", "rk3576")
+            open_package = self.make_package("public-runtime", target_chip="bm1688")
+            isolated.verify_package(open_package, "public-runtime", "bm1688")
+
+            for profile, model in (("public-runtime", b"plain"), ("production-release", b"CEMCfixture")):
+                with self.subTest(profile=profile):
+                    package = self.make_package(
+                        profile, model, target_chip="bm1688", include_model_guard=True,
+                    )
+                    with self.assertRaisesRegex(isolated.PackageAuditError, "SDK-MANIFEST.json"):
+                        isolated.verify_package(package, profile, "bm1688")
+
     def test_sophon_production_manifest_formatting_and_identity(self):
         package = self.protected_fixture("bm1688")
-        manifest = copy.deepcopy(verifier.SOPHON_RELEASE_MANIFEST)
+        manifest = json.loads(SOPHON_RELEASE_MANIFEST_PATH.read_bytes())
         equivalent = json.dumps(manifest, indent=4, sort_keys=True).encode()
         verifier.verify_package(
             self.mutate_package(package, {SOPHON_MANIFEST_FILE: equivalent}),
@@ -706,7 +734,7 @@ class PackageProfileTests(unittest.TestCase):
 
     def test_sophon_rejects_self_consistent_unapproved_sdk(self):
         package = self.protected_fixture("bm1688")
-        manifest = copy.deepcopy(verifier.SOPHON_RELEASE_MANIFEST)
+        manifest = json.loads(SOPHON_RELEASE_MANIFEST_PATH.read_bytes())
         payload = b"unapproved-provisioner"
         manifest["components"]["bin/cosmo-model-provision"] = hashlib.sha256(payload).hexdigest()
         negative = self.mutate_package(package, {
