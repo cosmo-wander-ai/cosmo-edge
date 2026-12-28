@@ -86,25 +86,26 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          packages=("build_output/${CHIP}"/cosmo-*.tar.gz)
-          if (( ${#packages[@]} != 1 )) || [[ ! -f "${packages[0]:-}" || -L "${packages[0]:-}" ]]; then
+          output_dir="build_output/${CHIP}"
+          packages=("$output_dir"/*.tar.gz)
+          package="${packages[0]:-}"
+          package_name="${package##*/}"
+          if (( ${#packages[@]} != 1 )) || [[ "$package_name" != cosmo-* || ! -f "$package" || -L "$package" ]]; then
             echo "Expected exactly one regular ${CHIP} package artifact." >&2
             exit 1
           fi
-          package="${packages[0]}"
-          package_name="${package##*/}"
-          digest="$(sha256sum -- "$package")"
-          digest="${digest%% *}"
-          printf '%s  %s\n' "$digest" "$package_name" | tee "${CHIP}-package.sha256"
-          cmp -s <(printf '%s\n' "$CHIP") "build_output/${CHIP}/TARGET_CHIP"
-          (cd "build_output/${CHIP}" && sha256sum -c SHA256SUMS)
+          cmp "$output_dir/TARGET_CHIP" - <<< "$CHIP"
+          # Recompute the exporter's single checksum line once, including the archive basename.
+          checksum="$(cd "$output_dir" && sha256sum -- "$package_name")"
+          cmp "$output_dir/SHA256SUMS" - <<< "$checksum"
           for binary in build_rknn/cosmo-tests build_rknn/cosmo-rknn-backend-smoke build_rknn/cosmo-rknn-fastpath-qualify; do
             binary_info="$(file "$binary")"
             printf '%s\n' "$binary_info"
             grep -Fq 'ARM aarch64' <<< "$binary_info"
           done
+          tee "${CHIP}-package.sha256" <<< "$checksum"
           printf "## %s candidate\n\n- Package: \`%s\`\n- SHA-256: \`%s\`\n" \
-            "$CHIP" "$package_name" "$digest" >> "$GITHUB_STEP_SUMMARY"
+            "$CHIP" "$package_name" "${checksum%% *}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload target candidate
         uses: actions/upload-artifact@v7
