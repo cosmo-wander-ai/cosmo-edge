@@ -1,0 +1,22 @@
+{
+  "algorithmId": "980010",
+  "algorithmCode": 980010,
+  "algorithmCategory": 2,
+  "algorithmUsage": 1,
+  "algorithmName": "视频诊断",
+  "algorithmProcessdata": "[{\"actionId\": \"BA_00001\", \"actionName\": \"Channel\", \"preFlowActionId\": \"-1\", \"flowActionId\": \"source\", \"configObject\": {\"params\": []}}, {\"actionId\": \"AA_00010\", \"actionName\": \"VideoHealth\", \"preFlowActionId\": \"source\", \"flowActionId\": \"health\", \"configObject\": {\"params\": []}}]",
+  "algorithmMetadata": "{\"params\":[{\"key\":\"param.healthSensitivity\",\"name\":\"诊断灵敏度（1 稳健、2 标准、3 灵敏）\",\"type\":\"number\",\"min\":1,\"max\":3,\"step\":1,\"value\":\"2\",\"defaultValue\":\"2\",\"channelEditable\":true,\"senior\":1},{\"key\":\"param.healthMaskTop\",\"name\":\"忽略顶部高度（%）\",\"type\":\"number\",\"min\":0,\"max\":30,\"step\":1,\"value\":\"0\",\"defaultValue\":\"0\",\"channelEditable\":true,\"senior\":1},{\"key\":\"param.healthMaskBottom\",\"name\":\"忽略底部高度（%）\",\"type\":\"number\",\"min\":0,\"max\":30,\"step\":1,\"value\":\"0\",\"defaultValue\":\"0\",\"channelEditable\":true,\"senior\":1},{\"key\":\"param.healthReference\",\"name\":\"模糊和遮挡诊断\",\"type\":\"switch\",\"value\":\"0\",\"defaultValue\":\"0\",\"channelEditable\":true,\"senior\":1,\"offValue\":0,\"onValue\":1}],\"scheduleSupport\":true}",
+  "atomicList": "[]",
+  "confVersionId": "health3",
+  "configVersionList": [
+    {
+      "id": "health2",
+      "algorithmUpdateTime": 1798358400000
+    },
+    {
+      "id": "health3",
+      "algorithmUpdateTime": 1798444800000
+    }
+  ],
+  "description": "诊断视频流中断、解码停滞、黑白屏、曝光异常和疑似冻结，固定机位可开启模糊和遮挡诊断。"
+}

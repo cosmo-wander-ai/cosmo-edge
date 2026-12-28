@@ -4,7 +4,7 @@
       <div v-if="visible" class="content-body">
         <div class="info-item">
           <span class="info-item-title">{{ t('event.alarmType') }}{{ localeColon }}</span>
-          <span class="info-item-content">{{ resolveResourceAlgorithmName(detailData) }}</span>
+          <span class="info-item-content">{{ property.videoHealth ? t('videoHealth.title') : resolveResourceAlgorithmName(detailData) }}</span>
         </div>
 
         <!-- 所属通道 -->
@@ -13,8 +13,23 @@
           <span class="info-item-content">{{ detailData.channelName }}</span>
         </div>
 
-        <!-- 区域名称 -->
-        <div class="info-item">
+        <template v-if="property.videoHealth">
+          <div class="info-item">
+            <span class="info-item-title">{{ t('videoHealth.reason') }}{{ localeColon }}</span>
+            <span class="info-item-content">{{ summaryText(detailData) }}</span>
+          </div>
+          <template v-if="property.videoHealth.lostTextureFraction != null">
+            <div v-for="(label, key) in { detailRatio: 'detail', highFrequencyRatio: 'frequency', lostTextureFraction: 'lost' }" :key="key" class="info-item">
+              <span class="info-item-title">{{ t('videoHealth.' + label) }}{{ localeColon }}</span>
+              <span class="info-item-content">{{ ratio(property.videoHealth[key]) }}</span>
+            </div>
+          </template>
+          <div class="info-item">
+            <span class="info-item-title">{{ t('videoHealth.since') }}{{ localeColon }}</span>
+            <span class="info-item-content">{{ formatEventTime(property.videoHealth.startedAtMs) }}</span>
+          </div>
+        </template>
+        <div v-else class="info-item">
           <span class="info-item-title">{{ t('event.areaName') }}{{ localeColon }}</span>
           <span class="info-item-content">{{ detailData.areaName }}</span>
         </div>
@@ -155,6 +170,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { ratio, summaryText } from '../../videoAccess/diagnostics'
 import { eventProperty, formatEventTime, hasFields } from '../eventDisplay'
 import ImageLoader from '@/components/ImageLoader.vue'
 import VlmResults from '@/components/VlmResults.vue'

@@ -429,7 +429,18 @@ void to_json(nlohmann::json& j, const MsgHwInfo& v) {
     j["netinfo"]    = v.netinfo;
 }
 
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(VideoHealthStatus, stream, picture, candidate, streamIndex,
+                                                lastSampleMs, packets, decodeInputs, decoded, samples,
+                                                sampleErrors, replaced, meanLuma, darkFraction,
+                                                brightFraction, laplacianVariance, changedFraction,
+                                                referenceState, detailRatio, highFrequencyRatio,
+                                                lostTextureFraction, transitions, changedAtMs, previousStream,
+                                                previousPicture, previousDurationMs)
+
 void from_json(const nlohmann::json& j, ActionStatus& v) {
+    v.videoHealth.reset();
+    if (auto it = j.find("videoHealth"); it != j.end() && it->is_object())
+        v.videoHealth = std::make_shared<VideoHealthStatus>(it->get<VideoHealthStatus>());
     JSON_OPT(j, v, statusCode);
     JSON_OPT(j, v, statusDesc);
     JSON_OPT(j, v, statusDescKey);
@@ -447,6 +458,8 @@ void from_json(const nlohmann::json& j, ActionStatus& v) {
 }
 
 void to_json(nlohmann::json& j, const ActionStatus& v) {
+    if (v.videoHealth)
+        j["videoHealth"] = *v.videoHealth;
     j["statusCode"] = v.statusCode;
     j["statusDesc"] = v.statusDesc;
     if (!v.statusDescKey.empty())

@@ -102,6 +102,7 @@ TaskEventsResult TaskEventDao::Query(const QueryTaskEventCondition& condition, i
     // Build parameterized conditions
     ConditionBuilder cb;
     cb.AddEqual("area_id", condition.area_id);
+    cb.AddEqual("camera_id", condition.camera_id);
     cb.AddEqual("camera_name", condition.camera_name);
     cb.AddGreaterOrEqual("create_time", condition.time_begin);
     cb.AddLessThan("create_time", condition.time_end);

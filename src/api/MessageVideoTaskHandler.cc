@@ -325,6 +325,7 @@ namespace {
         for (auto& queue_status : src.queStatus) {
             ActionStatus action;
             action.actionId           = queue_status.actionId;
+            action.videoHealth        = queue_status.videoHealth;
             action.name               = queue_status.queueStatus.name;
             std::error_condition qerr = queue_status.actionStatus;
             action.statusCode         = std::to_string(qerr.value());
@@ -357,7 +358,9 @@ VideoTask::MsgRunningDetailSend MessageVideoTaskHandler::Handle(VideoTask::MsgRu
     auto task_statuses = task_query_.GetTaskStatus(data.tasks, kRunningDetailDurationSec);
     for (auto& status_el : task_statuses) {
         auto task_status = ConvertTaskStatus(status_el);
-        if (task_status.actionStatus.size() > kMinActionStatusCount) {
+        if (task_status.actionStatus.size() > kMinActionStatusCount ||
+            std::any_of(task_status.actionStatus.begin(), task_status.actionStatus.end(),
+                        [](const auto& action) { return action.videoHealth != nullptr; })) {
             // Only fetch short-window timings for explicit task selections:
             // unfiltered discovery and existing callers must remain cheap.
             if (data.includeActionDurations &&

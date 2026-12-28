@@ -20,6 +20,7 @@
 #include "util/PathUtil.h"
 #include "util/SafeParse.h"
 #include "util/TimeUtil.h"
+#include "util/VideoHealthOptions.h"
 
 namespace cosmo {
 namespace {
@@ -62,14 +63,15 @@ namespace {
 }  // namespace
 
 CameraTaskUnit::CameraTaskUnit(const std::string& cameraCfgPath, const std::string& cameraId,
-                               const std::string& algorithmCode, std::vector<ModelInfo> models)
+                               const std::string& algorithmCode, std::vector<ModelInfo> models,
+                               const std::string& channelName)
     : conf_file_path_((std::filesystem::path(cameraCfgPath) / algorithmCode).string()),
       channel_id_(cameraId),
       algorithm_code_(algorithmCode),
       models_(std::move(models)) {
     // set taskId
     task_id_ = channel_id_ + "_" + algorithm_code_;
-    LoadConfig();
+    LoadConfig(channelName);
     LOG_INFO("[{}_{}] CameraTaskUnit Init ModelCount:{}", channel_id_, algorithm_code_, models_.size());
 }
 
@@ -120,7 +122,7 @@ void CameraTaskUnit::SaveLibPara() {
     }
 }
 
-void CameraTaskUnit::LoadConfig() {
+void CameraTaskUnit::LoadConfig(const std::string& channelName) {
     auto areaPath =
         (std::filesystem::path(cosmo::path::GetCfgPath(conf_file_path_)) / conf_area_file_).string();
     if (!util::LoadStructFromJsonFile(areaPath, conf_area_)) {
@@ -257,7 +259,7 @@ void CameraTaskUnit::LoadConfig() {
     }
 
     auto ret = service::ServiceRegistry::Instance().Get<cosmo::service::ITaskLifecycle>().TaskCreate(
-        channel_id_, channel_id_, task_id_, algData);
+        channel_id_, channelName.empty() ? channel_id_ : channelName, task_id_, algData);
     if (util::ErrorEnum::Success != ret) {
         task_status_ = util::ErrorEnum::TaskCreateFailed;
         return;
@@ -521,7 +523,8 @@ util::ErrorEnum CameraTaskUnit::SetParams(const MsgTaskConfig& params) {
 }
 
 util::ErrorEnum CameraTaskUnit::SetChannelParams(const MsgTaskConfig& params) {
-    if (!util::ValidateAlarmImagePrivacyParams(params.params)) {
+    if (!util::ValidateAlarmImagePrivacyParams(params.params) ||
+        (algorithm_code_ == "980010" && !video_health::Options{}.Apply(params.params))) {
         return util::ErrorEnum::InvalidParam;
     }
     if (HasDuplicateParamKeys(params.params)) {
@@ -584,7 +587,8 @@ util::ErrorEnum CameraTaskUnit::SetParams(std::vector<MsgDynamicKeyValue> params
 }
 
 util::ErrorEnum CameraTaskUnit::SetChannelParams(std::vector<MsgDynamicKeyValue> params) {
-    if (!util::ValidateAlarmImagePrivacyParams(params)) {
+    if (!util::ValidateAlarmImagePrivacyParams(params) ||
+        (algorithm_code_ == "980010" && !video_health::Options{}.Apply(params))) {
         return util::ErrorEnum::InvalidParam;
     }
     if (HasDuplicateParamKeys(params)) {

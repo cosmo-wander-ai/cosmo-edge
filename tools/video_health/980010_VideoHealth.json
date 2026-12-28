@@ -1,0 +1,17 @@
+{
+  "algorithmId": "980010",
+  "algorithmCode": 980010,
+  "algorithmCategory": 2,
+  "algorithmUsage": 1,
+  "algorithmName": "Video Health",
+  "algorithmProcessdata": "[{\"actionId\": \"BA_00001\", \"actionName\": \"Channel\", \"preFlowActionId\": \"-1\", \"flowActionId\": \"source\", \"configObject\": {\"params\": []}}, {\"actionId\": \"AA_00010\", \"actionName\": \"VideoHealth\", \"preFlowActionId\": \"source\", \"flowActionId\": \"health\", \"configObject\": {\"params\": []}}]",
+  "algorithmMetadata": "{\"params\":[]}",
+  "atomicList": "[]",
+  "confVersionId": "health1",
+  "configVersionList": [
+    {
+      "id": "health1",
+      "algorithmUpdateTime": 1798358400000
+    }
+  ]
+}

@@ -92,8 +92,8 @@ void TaskBase::RegisterActionHandlers() {
 
     // Video diagnosis (special: DeleteInst requires taskId)
     action_handlers_[AAVideoDiagnosis_Code] = {
-        [this](const std::string&, const std::string& tId, ActionNode& action) -> AlgActionBasePtr {
-            return ai_video_quality_mng_.GetInst(tId, action);
+        [this](const std::string& chId, const std::string& tId, ActionNode& action) -> AlgActionBasePtr {
+            return ai_video_quality_mng_.GetInst(tId, action, chId);
         },
         [this](AlgActionBasePtr inst, const std::string&, const std::string& tId) -> bool {
             return ai_video_quality_mng_.DeleteInst(std::dynamic_pointer_cast<AiVideoQuality>(inst), tId);
@@ -290,6 +290,21 @@ TaskElementPtr TaskBase::TaskCreate(const std::string& channelId, const std::str
         }
     }
 
+    for (const auto& node : task->actions) {
+        if (auto health = std::dynamic_pointer_cast<AiVideoQuality>(node.actionInst))
+            health->SetChannelName(channelName);
+        if (node.fatherAction &&
+            node.fatherAction->GetActionType() == AlgActionType::AlgActionAiVideoQuality) {
+            LOG_WARN("[{}-{}] video diagnosis is a terminal status node", channelId, taskId);
+            return nullptr;
+        }
+        if (node.action.actionId == AAVideoDiagnosis_Code &&
+            (!node.fatherAction ||
+             node.fatherAction->GetActionType() != AlgActionType::AlgActionChannelData)) {
+            LOG_WARN("[{}-{}] video diagnosis requires a stream channel parent", channelId, taskId);
+            return nullptr;
+        }
+    }
     LOG_INFO("[{}-{} Create {}] Ok", channelId, taskId, actionAlg->algorithmName);
     rollback.committed = true;
     return task;

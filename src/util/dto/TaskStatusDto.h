@@ -65,6 +65,7 @@ struct AlgActionDataQueueStatusDto {
     util::ErrorEnum actionStatus{util::ErrorEnum::Success};
     AlgDataQueueInfoDto queueStatus;
     std::vector<util::DurationStatInfo> durationInfos;
+    VideoHealthStatusPtr videoHealth;
 
     AlgActionDataQueueStatusDto() = default;
     explicit AlgActionDataQueueStatusDto(const AlgActionDataQueueStatus& info)
@@ -74,7 +75,8 @@ struct AlgActionDataQueueStatusDto {
           alarmCount(info.alarmCount),
           actionStatus(info.actionStatus),
           queueStatus(AlgDataQueueInfoDto(info.queueStatus)),
-          durationInfos(info.durationInfos) {}
+          durationInfos(info.durationInfos),
+          videoHealth(info.videoHealth) {}
 };
 
 // Extracted from flow/action/AlgActionBase.h (pure POD)

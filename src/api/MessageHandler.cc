@@ -293,6 +293,7 @@ MsgQueryTaskStatusSend MessageHandler::Handle(MsgQueryTaskStatusRecv&& data, std
         for (auto& queStatus : taskStatusEl.queStatus) {
             ActionStatus status;
             status.actionId         = queStatus.actionId;
+            status.videoHealth      = queStatus.videoHealth;
             status.name             = queStatus.queueStatus.name;
             std::error_condition ec = queStatus.actionStatus;
             status.statusCode       = std::to_string(ec.value());

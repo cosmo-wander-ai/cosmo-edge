@@ -8,6 +8,9 @@
       <el-tab-pane :label="t('boxOther.videoChannel')" name="first">
         <camera-management v-if="activeName === 'first'" />
       </el-tab-pane>
+      <el-tab-pane v-if="available" :label="t('videoHealth.title')" name="diagnostics">
+        <VideoDiagnostics v-if="activeName === 'diagnostics'" />
+      </el-tab-pane>
       <el-tab-pane :label="t('boxOther.timeTemplate')" name="second">
         <time-template v-if="activeName === 'second'" />
       </el-tab-pane>
@@ -16,12 +19,47 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { getCurrentInstance, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import VideoDiagnostics from './VideoDiagnostics.vue'
+import { diagnosisId } from './diagnostics'
 import CameraManagement from '@/views/gam/taskManager/index.vue'
 import TimeTemplate from './timeTemplate/index.vue'
 import { t } from '@/i18n'
 
+const route = useRoute()
+const router = useRouter()
+const { proxy } = getCurrentInstance()
 const activeName = ref('first')
+const available = ref(false)
+
+onMounted(async () => {
+  try {
+    const res = await proxy.$API.algorithmInquire({ algorithmId: diagnosisId, algorithmUsage: '1', pageNum: 1, pageSize: 10 })
+    available.value = res.resData.rows.some(row => String(row.algorithmId) === diagnosisId)
+  } catch {
+    // The regular channel and schedule editors remain available if discovery fails.
+    return
+  }
+  if (route.query.tab === 'diagnostics') {
+    if (available.value) activeName.value = 'diagnostics'
+    else proxy.$message.warning(t('videoHealth.unavailable'))
+  }
+})
+
+watch(activeName, name => {
+  const query = { ...route.query }
+  if (name === 'diagnostics') query.tab = name
+  else if (query.tab === 'diagnostics') {
+    delete query.tab
+    delete query.channel
+  }
+  router.replace({ query })
+})
+watch(() => route.query.tab, tab => {
+  if (tab === 'diagnostics' && available.value) activeName.value = tab
+  else if (!tab && activeName.value === 'diagnostics') activeName.value = 'first'
+})
 </script>
 
 <style scoped lang="scss">

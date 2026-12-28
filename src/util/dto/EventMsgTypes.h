@@ -24,6 +24,7 @@ struct MsgConditionDuration {
 struct MsgConditionEvent : public MsgConditionPage, public MsgConditionDuration {
     std::vector<std::string> algorithmCodes;
     std::vector<std::string> categorys;
+    std::string videoChannelId;
     std::string videoChannelName;  // Channel name
     std::string personName;        // Personnel name
     std::string personCode;        // Personnel code

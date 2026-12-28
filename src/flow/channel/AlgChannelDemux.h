@@ -22,10 +22,14 @@
 #include "util/dto/CosmoFwd.h"
 
 namespace cosmo {
+namespace video_health {
+    class ChannelHealth;
+}
 
 class AlgChannelDemux : public AlgDataQueueDistributor, public util::Thread {
 public:
-    explicit AlgChannelDemux(const std::string& channelId, const std::string& url = "");
+    explicit AlgChannelDemux(const std::string& channelId, const std::string& url = "",
+                             video_health::ChannelHealth* health = nullptr);
     ~AlgChannelDemux();
 
     void ActionInfo(std::vector<ActionRuntimeInfo>& actionInfo);
@@ -100,6 +104,7 @@ private:
 private:
     mutable std::mutex lifecycle_mtx_;
     mutable std::shared_mutex demux_mtx_;
+    video_health::ChannelHealth* const health_;
     std::string channel_id_;
     std::string poll_channel_id_;  // Polling channel ID
     std::string url_;

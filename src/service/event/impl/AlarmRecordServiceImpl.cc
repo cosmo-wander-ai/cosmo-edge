@@ -245,7 +245,10 @@ bool AlarmRecordServiceImpl::Insert(cosmo::AlarmRecordUnit& unit) {
             LOG_WARN("Insert:{} catch error:{}", unit.id, e.what());
         }
     }
-    if (inserted && on_alarm_recorded_ && (unit.category == "2" || unit.category == "3")) {
+    const bool quiet = property.contains("videoHealth") && property["videoHealth"].is_object() &&
+                       property["videoHealth"].contains("phase") &&
+                       property["videoHealth"]["phase"] != "raised";
+    if (inserted && !quiet && on_alarm_recorded_ && (unit.category == "2" || unit.category == "3")) {
         try {
             on_alarm_recorded_();
         } catch (const std::exception& e) {
@@ -276,6 +279,7 @@ std::vector<cosmo::MsgEventUnit> AlarmRecordServiceImpl::QueryEvents(cosmo::MsgC
     condition_db.time_end        = condition.timeEnd;
     condition_db.algorithm_codes = condition.algorithmCodes;
     condition_db.categories      = condition.categorys;
+    condition_db.camera_id       = condition.videoChannelId;
     condition_db.camera_name     = condition.videoChannelName;
     condition_db.page_num        = condition.pageNum;
     condition_db.page_size       = condition.pageSize;

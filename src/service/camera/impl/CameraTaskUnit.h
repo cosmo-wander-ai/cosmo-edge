@@ -62,7 +62,8 @@ public:
     };
 
     CameraTaskUnit(const std::string& cameraCfgPath, const std::string& cameraId,
-                   const std::string& algorithmCode, std::vector<ModelInfo> models);
+                   const std::string& algorithmCode, std::vector<ModelInfo> models,
+                   const std::string& channelName = {});
     ~CameraTaskUnit();
 
     util::ErrorEnum SetArea(const std::vector<MsgTaskArea>& areas,
@@ -85,7 +86,7 @@ private:
     [[nodiscard]] bool SaveParam();
     [[nodiscard]] bool SaveArea();
     void SaveLibPara();
-    void LoadConfig();
+    void LoadConfig(const std::string& channelName);
     void EnableParamConfidences(MsgTaskConfig& param, const std::vector<ModelInfo>& models);
     size_t MergeChannelParamsLocked(std::vector<MsgDynamicKeyValue> params);
     void EnableParamConfidences(MsgTaskConfig& param, std::vector<std::string> labelsNeedConfidence,

@@ -67,6 +67,10 @@ void from_json(const nlohmann::json& j, CMsgOnEventsPropertyMachineMaterial& m) 
 }
 
 void to_json(nlohmann::json& j, const CMsgOnEventsProperty& p) {
+    if (p.videoHealth.is_object()) {
+        j = {{"videoHealth", p.videoHealth}};
+        return;
+    }
     if (OnEventsPropertyType::Face == p.type) {
         j["face"]        = p.face;
         j["recognition"] = p.recognition;
@@ -103,6 +107,7 @@ void to_json(nlohmann::json& j, const CMsgOnEventsProperty& p) {
 }
 
 void from_json(const nlohmann::json& j, CMsgOnEventsProperty& p) {
+    JSON_OPT(j, p, videoHealth);
     JSON_OPT(j, p, face);
     JSON_OPT(j, p, recognition);
     JSON_OPT(j, p, body);

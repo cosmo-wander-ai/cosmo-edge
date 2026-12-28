@@ -165,6 +165,9 @@ protected:
     // across task switch ON/OFF cycles (e.g. track history, alarm state).
     virtual void ResetStateOnRestart() {}
 
+    // Called on the consumer thread even when no frame arrived.
+    virtual void OnTick() {}
+
     // Subclasses override run
     virtual void run() override;
 

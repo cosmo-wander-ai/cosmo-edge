@@ -11,6 +11,7 @@
 #include "flow/action/AlgActionBase.h"
 #include "flow/channel/AlgChannelDecode.h"
 #include "flow/channel/AlgChannelDemux.h"
+#include "flow/video/ChannelHealth.h"
 #include "util/dto/CosmoFwd.h"
 
 namespace cosmo {
@@ -85,6 +86,10 @@ public:
     void Quit();
 
 private:
+    friend class AlgChannelDecode;
+    void OnTick() override {
+        health_.Tick();
+    }
     mutable std::shared_mutex mtx_;
 
     std::string sub_channel_id_;  // Actual channel ID for polling tasks
@@ -92,6 +97,7 @@ private:
     bool is_started_{false};
     std::vector<std::string> tasks_;
     AlgTaskUnit regist_task_;
+    video_health::ChannelHealth health_;
     AlgChannelDemux demuxer_;   // FFmpeg demux
     AlgChannelDecode decoder_;  // Video decode
 };
