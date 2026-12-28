@@ -2,14 +2,9 @@
 
 #include "flow/common/AlgDataUnit.h"
 
-#include <algorithm>
+#include <memory>
 
 #include "flow/common/AreaLineUtil.h"
-#include "util/GeometricPos.h"
-#include "util/Log.h"
-#include "util/MsgBaseTypes.h"
-#include "util/dto/FilterTypes.h"
-#include "util/dto/OverviewTypes.h"
 #include "util/dto/TaskAreaTypes.h"
 
 namespace cosmo {
@@ -85,116 +80,6 @@ AlgDataPtr AlgDataCopy(AlgDataPtr input) {
     return algData;
 }
 
-TargetPosition GetLabelPos(std::string& label, std::vector<AiLabelParam>& labelParams) {
-    auto it = std::find_if(labelParams.begin(), labelParams.end(),
-                           [&label](const auto& labelEl) { return labelEl.label == label; });
-    if (it != labelParams.end()) {
-        return it->pos;
-    }
-
-    return TargetPosition::kBottom;  // Default
-}
-
-void TargetAddAreas(AiDetectRstEl& target, int picWidth, int picHeight, TargetPosition pos,
-                    TargetAreaType type, const MsgTaskArea& area, bool bAssociatedArea,
-                    const std::string& mainAreaId) {
-    if ((picWidth <= 0) || (picHeight <= 0)) {
-        return;
-    }
-    if (BoxInArea(target.box, pos, target.point, area.points, picWidth, picHeight)) {
-        TargetAreaUnit targetArea;
-        targetArea.area_id            = area.areaId;
-        targetArea.area_name          = area.name;
-        targetArea.is_associated_area = bAssociatedArea;
-        targetArea.main_area_id       = mainAreaId;
-        targetArea.position           = pos;
-        targetArea.type               = type;
-        target.targetPos              = pos;
-        if (TargetAreaType::kNormal == type) {
-            target.areaSign.areas.push_back(targetArea);
-        } else {
-            target.areaSign.shielded_areas.push_back(targetArea);
-        }
-    }
-    return;
-}
-
-void TargetAddLines(AiDetectRstEl& target, int picWidth, int picHeight, TargetPosition pos,
-                    const MsgTaskArea& area, bool bAssociatedArea, const std::string& mainAreaId) {
-    if ((picWidth <= 0) || (picHeight <= 0)) {
-        return;
-    }
-    TargetLineUnit targetonLineUnit;
-    targetonLineUnit.area_id            = area.areaId;
-    targetonLineUnit.area_name          = area.name;
-    targetonLineUnit.is_associated_area = bAssociatedArea;
-    targetonLineUnit.main_area_id       = mainAreaId;
-    targetonLineUnit.position           = pos;
-    targetonLineUnit.type = BoxOnLinePos(target.box, pos, target.point, area.linePoints, picWidth, picHeight);
-    target.targetPos      = pos;
-    target.areaSign.lines.push_back(targetonLineUnit);
-
-    return;
-}
-
-void TargetSignAreas(DataDetTrackClassifyPtr detRet, const std::vector<MsgTaskArea>& inAreas,
-                     const std::vector<MsgTaskArea>& inShieldedAreas, std::vector<AiLabelParam>& labelPos) {
-    if (!detRet) {
-        return;
-    }
-
-    if (inAreas.size()) {
-        detRet->bHaveArea = true;
-    }
-    if (inShieldedAreas.size()) {
-        detRet->bHaveShieldedArea = true;
-    }
-
-    for (auto& target : detRet->targets) {
-        auto pos = GetLabelPos(target.confidence.label, labelPos);
-        for (const auto& area : inAreas) {
-            if (!area.points.empty()) {
-                TargetAddAreas(target, detRet->picWidth, detRet->picHeight, pos, TargetAreaType::kNormal,
-                               area, false, "");
-            }
-            if (!area.linePoints.empty()) {
-                TargetAddLines(target, detRet->picWidth, detRet->picHeight, pos, area, false, "");
-            }
-            // Associated area
-            for (const auto& assArea : area.associatedAreas) {
-                if (!assArea.points.empty()) {
-                    TargetAddAreas(target, detRet->picWidth, detRet->picHeight, pos, TargetAreaType::kNormal,
-                                   assArea, true, area.areaId);
-                }
-                if (!assArea.linePoints.empty()) {
-                    TargetAddLines(target, detRet->picWidth, detRet->picHeight, pos, assArea, true,
-                                   area.areaId);
-                }
-            }
-        }
-
-        for (const auto& shieldedArea : inShieldedAreas) {
-            if (!shieldedArea.points.empty()) {
-                TargetAddAreas(target, detRet->picWidth, detRet->picHeight, pos, TargetAreaType::kShield,
-                               shieldedArea, false, "");
-            }
-            // Associated area
-            for (const auto& assArea : shieldedArea.associatedAreas) {
-                if (!assArea.points.empty()) {
-                    TargetAddAreas(target, detRet->picWidth, detRet->picHeight, pos, TargetAreaType::kShield,
-                                   assArea, true, shieldedArea.areaId);
-                }
-                if (!assArea.linePoints.empty()) {
-                    TargetAddLines(target, detRet->picWidth, detRet->picHeight, pos, assArea, true,
-                                   shieldedArea.areaId);
-                }
-            }
-        }
-    }
-
-    return;
-}
-
 std::vector<std::pair<util::Point, util::Point>> GetAreaOsdLines(MsgTaskArea area, int width, int height) {
     return GetAreaLines(area, width, height);
 }
@@ -209,20 +94,6 @@ std::vector<std::pair<util::Point, util::Point>> GetAreasOsdLines(const std::vec
     }
 
     return lines;
-}
-
-void ShowAiDetectData(AlgChannelDataDetect& channelDet) {
-    std::string algs = "";
-    int index        = 0;
-    for (auto alg : channelDet.atomicCodes) {
-        if (0 == index)
-            algs.append(alg);
-        else
-            algs.append(" ").append(alg);
-        index++;
-    }
-
-    LOG_INFO("atomicCodesSize:{} [{}]", channelDet.atomicCodes.size(), algs);
 }
 
 }  // namespace cosmo
