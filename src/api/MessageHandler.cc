@@ -196,38 +196,21 @@ MsgOverviewStructrueRecordSend MessageHandler::Handle(MsgOverviewStructrueRecord
 
 MsgLoadLocalAlgorithmActionSend MessageHandler::Handle(MsgLoadLocalAlgorithmActionRecv&& data,
                                                        std::error_condition& errc) {
-    MsgLoadLocalAlgorithmActionSend retData{};
-    if (data.fileName.empty()) {
-        if (data.taskActionType == MsgTaskActionType::MsgTaskActionTypePicture) {
-            if (!service::ServiceRegistry::Instance().Get<service::IActionService>().UpdatePicActionAlg(
-                    data.action)) {
-                errc = util::ErrorEnum::ActionAlgLoadFailed;
-            }
-        } else {
-            if (!service::ServiceRegistry::Instance().Get<service::IActionService>().UpdateActionAlg(
-                    data.action)) {
-                errc = util::ErrorEnum::ActionAlgLoadFailed;
-            }
-        }
+    auto& actions = service::ServiceRegistry::Instance().Get<service::IActionService>();
+    bool updated;
+    if (data.taskActionType == MsgTaskActionType::MsgTaskActionTypePicture) {
+        updated = actions.UpdatePicActionAlg(data.action);
+    } else if (data.fileName.empty()) {
+        updated = actions.UpdateActionAlg(data.action);
     } else {
-        auto fileNameAction =
-            service::ServiceRegistry::Instance().Get<service::IAppInfoService>().UserDataPath() +
-            data.fileName;
-        auto algActionJson = util::ReadFile(fileNameAction);
-        if (data.taskActionType == MsgTaskActionType::MsgTaskActionTypePicture) {
-            if (!service::ServiceRegistry::Instance().Get<service::IActionService>().UpdatePicActionAlg(
-                    data.action)) {
-                errc = util::ErrorEnum::ActionAlgLoadFailed;
-            }
-        } else {
-            if (!service::ServiceRegistry::Instance().Get<service::IActionService>().UpdateActionAlg(
-                    algActionJson)) {
-                errc = util::ErrorEnum::ActionAlgLoadFailed;
-            }
-        }
+        const auto root = service::ServiceRegistry::Instance().Get<service::IAppInfoService>().UserDataPath();
+        auto json       = util::ReadFile(root + data.fileName);
+        updated         = actions.UpdateActionAlg(json);
     }
-
-    return retData;
+    if (!updated) {
+        errc = util::ErrorEnum::ActionAlgLoadFailed;
+    }
+    return {};
 }
 
 // Logic result test
