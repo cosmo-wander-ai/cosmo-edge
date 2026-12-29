@@ -77,13 +77,6 @@ MODEL_GUARD_RKNN_SDK_MANIFEST_FILE = "share/cosmo-model-guard/SDK-MANIFEST.json"
 MODEL_GUARD_RKNN_HEADER_FILE = "share/cosmo-model-guard/cosmo_model_guard_rknn_v1.h"
 MODEL_GUARD_SDK_MANIFEST_FILE = "share/cosmo-model-guard/SDK-MANIFEST.json"
 MODEL_GUARD_HEADER_FILE = "share/cosmo-model-guard/cosmo_model_guard_v2.h"
-SOPHON_RELEASE_MANIFEST = json.loads(
-    (pathlib.Path(__file__).resolve().parents[1]
-     / "prebuild/model-guard-v2/SDK-MANIFEST.json").read_text(encoding="utf-8")
-)
-APPROVED_MODEL_GUARD_RUNTIME_SHA256 = SOPHON_RELEASE_MANIFEST["components"][
-    MODEL_GUARD_RUNTIME_FILE
-]
 REQUIRED_FILES = {
     "bin/version.txt",
     "scripts/common.sh",
@@ -226,12 +219,28 @@ def verify_runtime_license_bundle(
         if any(marker not in rknn_terms for marker in required_rknn_terms):
             raise PackageAuditError("packaged RKNN runtime terms are invalid")
     if MODEL_GUARD_RUNTIME_FILE in contents:
+        release_path = (
+            pathlib.Path(__file__).resolve().parents[1]
+            / "prebuild/model-guard-v2/SDK-MANIFEST.json"
+        )
+        try:
+            release_manifest = json.loads(release_path.read_text(encoding="utf-8"))
+            approved_sha256 = release_manifest["components"][MODEL_GUARD_RUNTIME_FILE]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise PackageAuditError(
+                f"Sophon SDK release manifest is missing or invalid: {release_path}"
+            ) from error
+        runtime_sha256 = content_sha256(contents[MODEL_GUARD_RUNTIME_FILE])
+        if runtime_sha256 != approved_sha256:
+            raise PackageAuditError(
+                "packaged Model Guard runtime is not the approved artifact"
+            )
         model_guard_terms = contents[MODEL_GUARD_TERMS_FILE]
         required_model_guard_terms = (
             b"does not grant or alter artifact licensing or redistribution rights",
             b"cosmo-wander-ai/cosmo-edge/issues/59",
             b"cosmo-wander-ai/cosmo-edge/pull/101",
-            APPROVED_MODEL_GUARD_RUNTIME_SHA256.encode("ascii"),
+            runtime_sha256.encode("ascii"),
         )
         if any(
             marker not in model_guard_terms
@@ -239,13 +248,6 @@ def verify_runtime_license_bundle(
         ):
             raise PackageAuditError(
                 "packaged Model Guard artifact terms are invalid"
-            )
-        if (
-            content_sha256(contents[MODEL_GUARD_RUNTIME_FILE])
-            != APPROVED_MODEL_GUARD_RUNTIME_SHA256
-        ):
-            raise PackageAuditError(
-                "packaged Model Guard runtime is not the approved artifact"
             )
         if profile == "production-release":
             required = (
@@ -261,11 +263,11 @@ def verify_runtime_license_bundle(
                 manifest = json.loads(contents[MODEL_GUARD_SDK_MANIFEST_FILE].decode("utf-8"))
             except (UnicodeError, ValueError) as error:
                 raise PackageAuditError("Sophon SDK manifest is invalid") from error
-            if manifest != SOPHON_RELEASE_MANIFEST:
+            if manifest != release_manifest:
                 raise PackageAuditError("Sophon SDK manifest does not match the repository release")
             components = {
                 "include/cosmo_model_guard_v2.h": content_sha256(contents[MODEL_GUARD_HEADER_FILE]),
-                MODEL_GUARD_RUNTIME_FILE: content_sha256(contents[MODEL_GUARD_RUNTIME_FILE]),
+                MODEL_GUARD_RUNTIME_FILE: runtime_sha256,
                 "bin/cosmo-model-provision": content_sha256(contents["bin/cosmo-model-provision"]),
             }
             if manifest["components"] != components:
