@@ -399,7 +399,7 @@ Turn video AI models into deployable edge applications.
 ## 微信开发者交流群
 
 <p align="center">
-  <img src="docs/assets/community/wechat-group-6-20261224.png" width="430" alt="CosmoEdge 微信开发者交流 6 群二维码（2026 年 12 月 31 日前有效）">
+  <img src="docs/assets/community/wechat-group-6-20261230.png" width="430" alt="CosmoEdge 微信开发者交流 6 群二维码（2027 年 1 月 6 日前有效）">
 </p>
 
-二维码于 **2026 年 12 月 24 日**更新，**7 天内（2026 年 12 月 31 日前）有效**。如二维码失效，请到 [GitHub 讨论区](https://github.com/cosmo-wander-ai/cosmo-edge/discussions)反馈。
+二维码于 **2026 年 12 月 30 日**更新，**7 天内（2027 年 1 月 6 日前）有效**。如二维码失效，请到 [GitHub 讨论区](https://github.com/cosmo-wander-ai/cosmo-edge/discussions)反馈。
