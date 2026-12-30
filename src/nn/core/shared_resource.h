@@ -100,6 +100,8 @@ public:
     // Leased from SophonDevice. Concurrent graphs have distinct handles; graph
     // teardown returns this handle to a process-lifetime pool without freeing it.
     bm_handle_t m_handle = nullptr;
+    void AssignFaceCore();
+    int face_core{-1};
 #endif
 
     int current_device_id = 0;

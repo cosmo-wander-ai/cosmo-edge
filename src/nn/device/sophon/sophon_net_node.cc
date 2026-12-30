@@ -773,13 +773,19 @@ Status SophonNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
         input_tensors[i].device_mem = *src_dev_mem;
     }
 
-    bool infer_ret =
-        bmrt_launch_tensor_ex(m_bmrt, m_netinfo->name, input_tensors.data(), m_netinfo->input_num,
-                              output_tensors.data(), m_netinfo->output_num, true, false);
+    // All single-core branches of one face graph share the same launch and completion core.
+    const int core    = shared_resource ? shared_resource->face_core : -1;
+    const bool pinned = core >= 0 && m_netinfo->core_num == 1;
+    const bool infer_ret =
+        pinned ? bmrt_launch_tensor_multi_cores(m_bmrt, m_netinfo->name, input_tensors.data(),
+                                                m_netinfo->input_num, output_tensors.data(),
+                                                m_netinfo->output_num, true, false, &core, 1)
+               : bmrt_launch_tensor_ex(m_bmrt, m_netinfo->name, input_tensors.data(), m_netinfo->input_num,
+                                       output_tensors.data(), m_netinfo->output_num, true, false);
     if (!infer_ret) {
         return Status(COSMO_NN_ERR_SOPHON_INFER_ERR, "sophon infer failed");
     }
-    ret = bm_thread_sync(pbmhandle);
+    ret = pinned ? bm_thread_sync_from_core(pbmhandle, core) : bm_thread_sync(pbmhandle);
     if (ret != BM_SUCCESS) {
         return Status(COSMO_NN_ERR_SOPHON_INFER_ERR, "sophon thread sync failed");
     }
