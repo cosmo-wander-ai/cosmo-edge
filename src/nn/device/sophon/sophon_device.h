@@ -37,6 +37,9 @@ public:
     // are recycled instead of calling bm_dev_free during active media work.
     [[nodiscard]] bm_handle_t AcquireRuntimeHandle(int device_id);
 
+    // Assign one core for the lifetime of this graph's handle lease.
+    [[nodiscard]] int AssignFaceCore(bm_handle_t handle);
+
     void ReleaseRuntimeHandle(bm_handle_t handle) noexcept;
 
 private:
@@ -44,6 +47,7 @@ private:
         bm_handle_t handle{nullptr};
         int device_id{0};
         bool in_use{false};
+        int face_core{-1};
     };
 
     bm_handle_t bm_handle = nullptr;

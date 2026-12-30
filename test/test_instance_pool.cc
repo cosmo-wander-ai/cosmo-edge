@@ -19,6 +19,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef COSMO_NN_USE_SOPHON_BACKEND
+#include "nn/core/shared_resource.h"
+#include "service/management/ManagedDeviceChip.h"
+#endif
 #include "util/ErrorCode.h"
 #include "util/Exec.h"
 #include "util/InstancePool.h"
@@ -44,6 +48,59 @@ public:
 };
 
 using MockTaskInstancePtr = std::shared_ptr<MockTaskInstance>;
+
+#ifdef COSMO_NN_USE_SOPHON_BACKEND
+TEST_CASE("BM1688: face graphs balance cores and release placement with the lease", "[instance-pool]") {
+    if (service::detail::ReadSophonManagementChip() != "bm1688")
+        SKIP("Requires a BM1688 device");
+
+    nn::SharedResource first;
+    REQUIRE(first.face_core == -1);
+    first.AssignFaceCore();
+    REQUIRE(first.face_core == 0);
+    {
+        nn::SharedResource second;
+        second.AssignFaceCore();
+        REQUIRE(second.face_core == 1);
+        second.AssignFaceCore();
+        REQUIRE(second.face_core == 1);
+    }
+    nn::SharedResource replacement;
+    REQUIRE(replacement.face_core == -1);
+    replacement.AssignFaceCore();
+    REQUIRE(replacement.face_core == 1);
+}
+#endif
+
+TEST_CASE("InstancePool: concurrent frame workers follow task count up to the limit", "[instance-pool]") {
+    InstancePool<MockTaskInstance, MockTaskInstancePtr> pool("FacePool", 1);
+    const auto acquire = [&] { return pool.GetInst("code", "cfg", "model", 0); };
+
+    std::vector<MockTaskInstancePtr> held;
+    for (size_t i = 0; i < 4; ++i) {
+        pool.CreateTask("code", "cfg", "model");
+        auto next = acquire();
+        REQUIRE(next);
+        REQUIRE(std::find(held.begin(), held.end(), next) == held.end());
+        held.push_back(next);
+        REQUIRE_FALSE(acquire());
+    }
+    pool.CreateTask("code", "cfg", "model");
+    REQUIRE_FALSE(acquire());
+
+    pool.DeleteTask();
+    while (held.size() > 1) {
+        pool.DeleteTask();
+        pool.ReturnInst(held.back());
+        held.pop_back();
+        REQUIRE_FALSE(acquire());
+    }
+    auto first = held.front();
+    pool.ReturnInst(first);
+    REQUIRE(acquire() == first);
+    pool.ReturnInst(first);
+    pool.DeleteTask();
+}
 
 TEST_CASE("InstancePool: Basic Lifecycle", "[instance-pool]") {
     InstancePool<MockTaskInstance, MockTaskInstancePtr> pool("TestPool", 2, 2);

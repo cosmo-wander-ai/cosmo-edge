@@ -27,6 +27,12 @@ SharedResource::SharedResource(int id) {
 #endif
 }
 
+#ifdef COSMO_NN_USE_SOPHON_BACKEND
+void SharedResource::AssignFaceCore() {
+    face_core = sophon_device_owner_->AssignFaceCore(m_handle);
+}
+#endif
+
 SharedResource::~SharedResource() {
 #ifdef COSMO_NN_USE_SOPHON_BACKEND
     if (sophon_device_owner_ != nullptr && m_handle != nullptr) {

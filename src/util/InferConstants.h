@@ -6,6 +6,8 @@
 
 namespace cosmo {
 
+inline constexpr char kFaceRecognitionCode[] = "1000005";
+
 // Sentinel value indicating "no valid distance computed" in group-target analysis.
 constexpr int kNoDistanceSentinel = std::numeric_limits<int>::max();
 
