@@ -1,6 +1,6 @@
 // TaskAlarmEventBuilder.cc — Alarm event construction and dispatch.
 // Refactored from a single 208-line FillAlarmData() into focused helpers:
-// ShouldFilter*Alarm()  — area/batch and per-target filtering
+// ShouldFilterTargetAlarm() — per-target filtering within an area batch
 // BuildBaseEventData()  — base event field population
 // AttachAlarmMedia()    — recording + picture attachment
 // FillEventProperty()   — property type dispatch
@@ -33,26 +33,10 @@ static constexpr const char* kTag = "TaskAlarm ";
 
 namespace cosmo {
 
-// ---------------------------------------------------------------------------
-// Area-level filtering is evaluated once for a same-frame alarm batch.
-// ---------------------------------------------------------------------------
-bool TaskAlarm::ShouldFilterAreaAlarm(const chrono::steady_clock::time_point& now, const AreaIdData& areaData,
-                                      MsgRecAlarm& recAlarmData) {
-    if (m_alarmCount > 0) {
-        if ((areaData.haveReport) && (m_param.alarmInterval > 0) &&
-            (now - areaData.lastAlarmTime < chrono::milliseconds(m_param.alarmInterval * 1000))) {
-            recAlarmData.filterAlarmInterval = true;
-            m_overviewRecInst.OverviewRecordFrame(recAlarmData);
-            return true;
-        }
-    }
-    return false;
-}
-
 // Target-level filtering remains independent inside a batch.
 bool TaskAlarm::ShouldFilterTargetAlarm(const AlgDataPtr& algData, const DataAlarmUnit& alarmUnit,
-                                        const chrono::steady_clock::time_point& now, AlarmIdData& idData,
-                                        MsgRecAlarm& recAlarmData, TaskAlarmSuppression* stagedSuppression) {
+                                        AlarmIdData& idData, MsgRecAlarm& recAlarmData,
+                                        bool withinTargetInterval, TaskAlarmSuppression* stagedSuppression) {
     if (!service::VisualRunsActive(alarm::VisualRuns(alarmUnit)))
         return true;
     auto recordFilter = [&] {
@@ -68,14 +52,10 @@ bool TaskAlarm::ShouldFilterTargetAlarm(const AlgDataPtr& algData, const DataAla
         return true;
     }
 
-    // Per-target alarm interval
-    if (idData.alarmCount > 0) {
-        if ((alarmUnit.trackId >= 0) && (m_param.targetAlarmInterval > 0) &&
-            (now - idData.lastAlarmTime < chrono::milliseconds(m_param.targetAlarmInterval * 1000))) {
-            recAlarmData.filterTargetAlarmInterval = true;
-            recordFilter();
-            return true;
-        }
+    if (withinTargetInterval) {
+        recAlarmData.filterTargetAlarmInterval = true;
+        recordFilter();
+        return true;
     }
 
     // Position-based suppression
@@ -368,45 +348,61 @@ bool TaskAlarm::FillAlarmData(AlgDataPtr algData) {
             continue;
         }
 
-        const auto now           = chrono::steady_clock::now();
+        const auto now           = m_now();
         const auto& first        = alarmData->alarms[batch.front()];
         const auto visualRuns    = alarm::VisualRuns(first);
         const bool hasVisualRuns = !visualRuns.empty();
         if (!service::VisualRunsActive(visualRuns))
             continue;
-        auto& areaData               = m_mapAreaIdStatus[first.areaId];
-        auto areaRecAlarmData        = makeRecAlarmData(first);
-        areaRecAlarmData.targetCount = 0;
-        for (const auto index : batch) {
-            areaRecAlarmData.targetCount += alarmData->alarms[index].boxs.size();
-        }
-        bool areaFiltered = false;
-        auto filterArea   = [&] { areaFiltered = ShouldFilterAreaAlarm(now, areaData, areaRecAlarmData); };
-        if (hasVisualRuns) {
-            if (!service::CommitVisualRuns(visualRuns, filterArea))
-                continue;
-        } else
-            filterArea();
-        if (areaFiltered) {
+        auto& areaData            = m_mapAreaIdStatus[first.areaId];
+        const bool withinInterval = areaData.WithinInterval(now, m_param.alarmInterval);
+        const bool trackedArea    = m_trackAreaTargets && m_param.alarmInterval > 0 &&
+                                 alarmData->type == AlarmDataType::AlarmDataTypeTrack &&
+                                 alarm::IsBatchable(first, m_propertyType, alarmData->multiAlarms);
+        // TrackAdd also sees unreported candidates. Only committed targets in this
+        // area are old, even when a track already raised an event in another area.
+        const auto newInArea = [&](size_t index) {
+            const auto& unit = alarmData->alarms[index];
+            if (!trackedArea || unit.trackId < 0)
+                return false;
+            const auto& state = m_mapAlarmIdStatus.at(unit.trackId);
+            return state.IsReused(unit.strTrackId) || !state.LastReportIn(unit.areaId);
+        };
+        const auto areaBlocks = [&](const alarm::AlarmBatchIndices& indices) {
+            return withinInterval && std::none_of(indices.begin(), indices.end(), newInArea);
+        };
+        const auto recordAreaFilter = [&] {
+            auto record                = makeRecAlarmData(first);
+            record.filterAlarmInterval = true;
+            record.targetCount         = 0;
+            for (const auto index : batch)
+                record.targetCount += alarmData->alarms[index].boxs.size();
+            m_overviewRecInst.OverviewRecordFrame(record);
+        };
+        if (areaBlocks(batch)) {
+            service::CommitVisualRuns(visualRuns, recordAreaFilter);
             continue;
         }
 
-        // A visual result can become stale during media preparation. Stage all
-        // suppression/count changes, and commit them with the actual event.
+        // A new target may be rejected or a visual result may become stale.
+        // In either case a provisional batch must not consume suppression state.
+        const bool stageState                  = hasVisualRuns || withinInterval;
         TaskAlarmSuppression stagedSuppression = *this;
         std::map<unsigned, AlarmIdData> stagedTargets;
         std::vector<MsgRecAlarm> stagedFilters;
         auto targetState = [&](int trackId) -> AlarmIdData& {
-            if (!hasVisualRuns)
+            if (!stageState)
                 return m_mapAlarmIdStatus[trackId];
             return stagedTargets.try_emplace(trackId, m_mapAlarmIdStatus[trackId]).first->second;
         };
-        auto commitStaged = [&] {
-            if (!hasVisualRuns)
+        auto finishStaged = [&](bool published) {
+            if (!stageState)
                 return;
-            static_cast<TaskAlarmSuppression&>(*this) = stagedSuppression;
-            for (const auto& [id, state] : stagedTargets)
-                m_mapAlarmIdStatus[id] = state;
+            if (published || !withinInterval) {
+                static_cast<TaskAlarmSuppression&>(*this) = stagedSuppression;
+                for (const auto& [id, state] : stagedTargets)
+                    m_mapAlarmIdStatus[id] = state;
+            }
             for (auto& filtered : stagedFilters)
                 m_overviewRecInst.OverviewRecordFrame(filtered);
         };
@@ -417,15 +413,30 @@ bool TaskAlarm::FillAlarmData(AlgDataPtr algData) {
             const auto& alarmUnit = alarmData->alarms[index];
             auto recAlarmData     = makeRecAlarmData(alarmUnit);
             auto& idData          = targetState(alarmUnit.trackId);
-            if (!ShouldFilterTargetAlarm(algData, alarmUnit, now, idData, recAlarmData,
-                                         hasVisualRuns ? &stagedSuppression : nullptr)) {
+            if (trackedArea && alarmUnit.trackId >= 0 && idData.IsReused(alarmUnit.strTrackId)) {
+                idData         = {};
+                idData.trackId = alarmUnit.trackId;
+            }
+            // A new arrival brings eligible companions into the same early event.
+            // For periodic events a different area's clock must not delay this one.
+            const auto lastReport =
+                trackedArea ? idData.LastReportIn(alarmUnit.areaId) : idData.lastAlarmTime;
+            const bool withinTargetInterval =
+                !withinInterval && alarmUnit.trackId >= 0 && lastReport && m_param.targetAlarmInterval > 0 &&
+                now - *lastReport < chrono::seconds(m_param.targetAlarmInterval);
+            if (!ShouldFilterTargetAlarm(algData, alarmUnit, idData, recAlarmData, withinTargetInterval,
+                                         stageState ? &stagedSuppression : nullptr)) {
                 acceptedIndices.push_back(index);
-            } else if (hasVisualRuns)
+            } else if (stageState)
                 stagedFilters.push_back(recAlarmData);
         }
-        if (acceptedIndices.empty()) {
-            if (hasVisualRuns)
-                service::CommitVisualRuns(visualRuns, commitStaged);
+        if (acceptedIndices.empty() || areaBlocks(acceptedIndices)) {
+            if (stageState)
+                service::CommitVisualRuns(visualRuns, [&] {
+                    finishStaged(false);
+                    if (!acceptedIndices.empty())
+                        recordAreaFilter();
+                });
             continue;
         }
 
@@ -433,11 +444,28 @@ bool TaskAlarm::FillAlarmData(AlgDataPtr algData) {
 
         const auto originalTargetCount = alarmUnit.targets.size();
         auto eventData                 = BuildBaseEventData(algData, alarmUnit);
-        if (!ReviewVisualAlarmEvent(eventData, alarmUnit, algData->chanDataDec.frame)) {
+        const auto keep     = ReviewVisualAlarmEvent(eventData, alarmUnit, algData->chanDataDec.frame);
+        const bool retained = alarm::RetainVisualTargets(alarmUnit, keep);
+        if (retained && alarmUnit.targets.size() < originalTargetCount) {
+            // MergeAlarmBatch appends each primary followed by its subtargets.
+            // Use the actual review decision even when track UUIDs are absent.
+            size_t offset = 0;
+            alarm::AlarmBatchIndices reviewed;
+            for (const auto index : acceptedIndices) {
+                const auto& original = alarmData->alarms[index];
+                if (!original.targets.empty() && keep[offset])
+                    reviewed.push_back(index);
+                offset += original.targets.size();
+            }
+            acceptedIndices.swap(reviewed);
+        }
+        // A partial review retaining only old companions cannot reopen the area.
+        if (!retained || areaBlocks(acceptedIndices)) {
             auto filtered = [&] {
-                commitStaged();
-                auto record            = makeRecAlarmData(alarmUnit);
-                record.filterLlmReview = true;
+                finishStaged(false);
+                auto record                = makeRecAlarmData(alarmUnit);
+                record.filterLlmReview     = !retained;
+                record.filterAlarmInterval = retained;
                 m_overviewRecInst.OverviewRecordFrame(record);
                 for (const auto& lease : alarmUnit.visualAuditLeases)
                     if (lease)
@@ -459,8 +487,7 @@ bool TaskAlarm::FillAlarmData(AlgDataPtr algData) {
         }
 
         // A retained target can replace the original representative after review.
-        eventData.recordId               = alarmUnit.strTrackId;
-        const bool visualTargetsFiltered = alarmUnit.targets.size() < originalTargetCount;
+        eventData.recordId = alarmUnit.strTrackId;
         // Build event
         eventData.targets = alarmUnit.targets;
         AttachAlarmMedia(eventData, algData, alarmUnit);
@@ -498,26 +525,28 @@ bool TaskAlarm::FillAlarmData(AlgDataPtr algData) {
         };
         bool eventStored = false;
         auto commitState = [&] {
+            const auto reportedAt = trackedArea ? m_now() : now;
             std::unordered_set<int> updatedTrackIds;
             for (const auto index : acceptedIndices) {
                 const auto& original = alarmData->alarms[index];
                 const int trackId    = original.trackId;
-                if (visualTargetsFiltered &&
-                    std::none_of(alarmUnit.targets.begin(), alarmUnit.targets.end(),
-                                 [&](const auto& target) { return target.trackId == original.strTrackId; }))
-                    continue;
                 if (trackId < 0 || !updatedTrackIds.insert(trackId).second)
                     continue;
                 auto& state = targetState(trackId);
                 state.alarmCount += 1;
-                state.lastAlarmTime = now;
+                state.lastAlarmTime = reportedAt;
+                if (trackedArea) {
+                    state.areasInfo[original.areaId].lastReport = reportedAt;
+                    if (!original.strTrackId.empty())
+                        state.trackUuid = original.strTrackId;
+                }
             }
-            commitStaged();
-            areaData.lastAlarmTime = now;
+            finishStaged(true);
+            areaData.lastAlarmTime = reportedAt;
             areaData.haveReport    = true;
             action_status          = util::ErrorEnum::Success;
             ++m_alarmCount;
-            m_lastAlarmTime = now;
+            m_lastAlarmTime = reportedAt;
             m_overviewRecInst.OverviewRecordFrame(recAlarmData);
         };
         auto recordEvent = [&] {

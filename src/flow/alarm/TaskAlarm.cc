@@ -4,6 +4,7 @@
 
 #include <sstream>
 #include <string_view>
+#include <utility>
 
 #include "flow/alarm/TaskAlarmInternalTypes.h"
 #include "flow/common/AlgDataRecord.h"
@@ -22,8 +23,6 @@
 #include "util/TimeUtil.h"
 #include "util/UuidUtil.h"
 #include "util/dto/ClientMsgEvent.h"
-
-namespace chrono = std::chrono;
 
 // #define DURATION_LOG
 
@@ -117,7 +116,7 @@ void TaskAlarm::ResetStateOnRestart() {
     m_mapAlarmIdStatus.clear();
     m_mapAreaIdStatus.clear();
     m_alarmCount    = 0;
-    m_lastAlarmTime = chrono::steady_clock::now();
+    m_lastAlarmTime = m_now();
     m_handleFrames  = 0;
     m_filterFrames  = 0;
     ResetSuppressionState();
@@ -127,17 +126,22 @@ void TaskAlarm::ResetStateOnRestart() {
         kTag, task_id);
 }
 
-TaskAlarm::TaskAlarm(const std::string& channelId, const std::string& taskId, ActionNode& action)
+TaskAlarm::TaskAlarm(const std::string& channelId, const std::string& taskId, ActionNode& action,
+                     NowFunction now)
     : AlgActionBase(AlgActionType::AlgActionBATaskAlarm, action, channelId, taskId),
       TaskAlarmSuppression(taskId),
-      m_lastAlarmTime(chrono::steady_clock::now()),
+      m_now(std::move(now)),
+      m_lastAlarmTime(m_now()),
       m_overviewRecInst(taskId, "alarm") {
     m_layaShadowRun = std::make_shared<LayaShadowRun>(util::GenerateUUID());
     action_status   = util::ErrorEnum::ActionReady;
     data_queue->SetMaxSize(3);
 
     for (auto& el : action.configObject.params) {
-        if (key::alarm::PROPERTY == el.key.ToString()) {
+        if (el.key.ToString() == "custParam.alarmType") {
+            // BA_00004 can explicitly select area-only suppression even with an upstream tracker.
+            m_trackAreaTargets = el.value.ToString() == "2";
+        } else if (key::alarm::PROPERTY == el.key.ToString()) {
             int value      = util::ParseInt(el.value);
             m_propertyType = static_cast<OnEventsPropertyType>(value);
             LOG_INFO("{}Task:{} Init {} Set To {}", kTag, task_id, el.key, el.value);

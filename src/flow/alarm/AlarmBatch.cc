@@ -7,13 +7,13 @@
 #include "flow/alarm/AlarmVisualState.h"
 
 namespace cosmo::alarm {
+
+bool IsBatchable(const DataAlarmUnit& unit, OnEventsPropertyType propertyType, unsigned int multiAlarms) {
+    return propertyType == OnEventsPropertyType::None && multiAlarms == 1 &&
+           unit.reportType == OnEventsReportType::Trigger && !unit.targets.empty();
+}
+
 namespace {
-
-    bool IsBatchable(const DataAlarmUnit& unit, OnEventsPropertyType propertyType, unsigned int multiAlarms) {
-        return propertyType == OnEventsPropertyType::None && multiAlarms == 1 &&
-               unit.reportType == OnEventsReportType::Trigger && !unit.targets.empty();
-    }
-
     bool HasSameBatchKey(const DataAlarmUnit& left, const DataAlarmUnit& right) {
         return left.flowActionId == right.flowActionId && left.areaId == right.areaId &&
                left.assoAreaId == right.assoAreaId && left.reportType == right.reportType &&

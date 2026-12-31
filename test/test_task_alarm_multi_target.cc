@@ -3,7 +3,9 @@
 #include "catch2/trompeloeil.hpp"
 // clang-format on
 
+#include <chrono>
 #include <future>
+#include <initializer_list>
 #include <memory>
 #include <set>
 #include <string>
@@ -11,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "flow/alarm/AreaAlarm.h"
 #include "flow/alarm/TaskAlarm.h"
 #include "flow/alarm/TaskAlarmMng.h"
 #include "mock/MockAlarmRecordService.h"
@@ -519,6 +522,7 @@ public:
 class AlarmDecisions final : public cosmo::service::IVisualDecisionService {
 public:
     int calls{0};
+    std::set<int> rejectedCalls;
     std::function<void()> onDecide;
     std::vector<cosmo::service::VisualDecisionRequest> requests;
     bool Available() const override {
@@ -553,6 +557,9 @@ public:
             item["status"] = "completed";
             item["top1"]   = "false";
         }
+        if (rejectedCalls.count(calls))
+            response["decision"] = {
+                {"business_qualified", true}, {"filter_applied", true}, {"retain", false}};
         return {identity, response};
     }
 };
@@ -573,7 +580,328 @@ struct AlarmVisualDependencies {
     cosmo::test::ScopedServiceOverride<cosmo::service::IVisualQuestionService> q{questions};
     cosmo::test::ScopedServiceOverride<cosmo::service::IVisualDecisionService> d{decisions};
 };
+
+cosmo::AlgDataPtr AreaFrame(std::initializer_list<int> ids, const std::string& area = "first") {
+    auto data           = std::make_shared<cosmo::AlgData>();
+    auto& alarms        = data->taskDataAlarm.alarmData;
+    alarms              = std::make_shared<cosmo::DataAlarm>();
+    alarms->multiAlarms = 1;
+    for (int id : ids) {
+        auto unit   = MakeTaskAlarmUnit(id, id < 0 ? "" : std::to_string(id), {100 + 80 * id, 50, 60, 150});
+        unit.areaId = area;
+        alarms->alarms.push_back(std::move(unit));
+    }
+    return data;
+}
+
+cosmo::ActionNode AreaReportAction(const std::string& mode) {
+    cosmo::ActionNode action;
+    if (!mode.empty()) {
+        auto& param = action.configObject.params.emplace_back();
+        param.key   = "custParam.alarmType";
+        param.value = mode;
+    }
+    return action;
+}
+
+struct AreaIntervalScenario {
+    TaskAlarmDependencies mocks;
+    CapturingEventNotifier notifier;
+    cosmo::test::ScopedServiceOverride<cosmo::service::IEventNotifier> registration{notifier};
+    std::chrono::steady_clock::time_point now{};
+    cosmo::ActionNode action;
+    cosmo::TaskAlarm alarm;
+    std::vector<cosmo::AlarmRecordUnit> writes;
+
+    explicit AreaIntervalScenario(const std::string& mode = "2")
+        : action(AreaReportAction(mode)), alarm("channel", "task", action, [this] { return now; }) {
+        mocks.expectations.push_back(
+            NAMED_ALLOW_CALL(mocks.cameraSvc, GetChannelName("channel")).RETURN("Camera"));
+        mocks.expectations.push_back(NAMED_ALLOW_CALL(mocks.configReadSvc, IsNetworkModel()).RETURN(true));
+        mocks.expectations.push_back(NAMED_ALLOW_CALL(mocks.alarmRecordSvc, Insert(trompeloeil::_))
+                                         .LR_SIDE_EFFECT(writes.push_back(_1))
+                                         .RETURN(true));
+        Configure({AlarmParameter("alarmInterval", "60"), AlarmParameter("targetAlarmInterval", "30")});
+    }
+
+    void Configure(std::vector<cosmo::MsgDynamicKeyValue> params) {
+        REQUIRE(alarm.ModifyParam("channel", "task", params));
+    }
+
+    // Each frame must produce exactly the expected single event, or none at all.
+    void At(std::chrono::milliseconds elapsed, const cosmo::AlgDataPtr& frame,
+            const std::vector<std::string>& expected = {}) {
+        CAPTURE(elapsed.count(), expected);
+        now              = std::chrono::steady_clock::time_point{} + elapsed;
+        const auto count = notifier.httpEvents.size() + (expected.empty() ? 0 : 1);
+        alarm.HandFrame(frame);
+        REQUIRE(writes.size() == count);
+        REQUIRE(notifier.httpEvents.size() == count);
+        REQUIRE(notifier.websocketEvents.size() == count);
+        if (expected.empty())
+            return;
+        const auto& stored = writes.back();
+        CHECK(stored.areaId == frame->taskDataAlarm.alarmData->alarms.front().areaId);
+        for (const auto* event : {&notifier.httpEvents.back(), &notifier.websocketEvents.back()}) {
+            CHECK(event->areaId == stored.areaId);
+            CHECK(event->messageId == stored.id);
+            CHECK(event->recordId == stored.trackId);
+            CHECK(nlohmann::json(event->targets) == nlohmann::json::parse(stored.targets));
+            std::vector<std::string> tracks;
+            for (const auto& target : event->targets)
+                tracks.push_back(target.trackId);
+            CHECK(tracks == expected);
+        }
+    }
+};
 }  // namespace
+
+TEST_CASE("A new tracked target reports the whole eligible area and restarts its interval",
+          "[alarm][batch][area-interval]") {
+    using namespace std::chrono_literals;
+    AreaIntervalScenario scenario(GENERATE("2", ""));
+    scenario.At(0s, AreaFrame({1}), {"1"});
+    scenario.At(9s, AreaFrame({1}));
+    // Target 1 is still inside its 30-second interval, but belongs in target 2's event.
+    scenario.At(10s, AreaFrame({2, 1}), {"1", "2"});
+    scenario.At(11s, AreaFrame({2}));
+    scenario.At(40s, AreaFrame({1, 2}));
+    scenario.At(60s, AreaFrame({2, 1}));
+    scenario.At(69999ms, AreaFrame({1, 2}));
+    scenario.At(70s, AreaFrame({2, 1}), {"1", "2"});
+    scenario.At(129999ms, AreaFrame({1}));
+    scenario.At(130s, AreaFrame({1}), {"1"});
+    scenario.At(190s, AreaFrame({}));
+    // A new arrival at the next eligible frame still produces just one batch.
+    scenario.At(191s, AreaFrame({1, 3}), {"1", "3"});
+    scenario.At(250s, AreaFrame({1, 3}));
+    scenario.At(251s, AreaFrame({3, 4}), {"3", "4"});
+}
+
+TEST_CASE("Area arrivals use track identity, not target count or the last event alone",
+          "[alarm][batch][area-interval]") {
+    using namespace std::chrono_literals;
+    AreaIntervalScenario scenario;
+    scenario.At(0s, AreaFrame({4, 2}), {"2", "4"});
+    scenario.At(1s, AreaFrame({2, 5}), {"2", "5"});
+    scenario.At(2s, AreaFrame({4, 2, 5}));
+    scenario.At(3s, AreaFrame({6, 5, 3}), {"3", "5", "6"});
+    scenario.At(4s, AreaFrame({5, 3, 6}));
+    scenario.At(62s, AreaFrame({6}));
+    scenario.At(63s, AreaFrame({6}), {"6"});
+}
+
+TEST_CASE("Area presence reports a track when it first qualifies inside the region",
+          "[AreaAlarm][alarm][area-interval]") {
+    using namespace std::chrono_literals;
+    AreaIntervalScenario scenario;
+    cosmo::ActionNode action;
+    auto& areaType = action.configObject.params.emplace_back();
+    areaType.key   = "areaAlarmType";
+    areaType.value = "5";
+    cosmo::AreaAlarm presence("task", action);
+    std::vector<cosmo::MsgTaskArea> areas(1), shields;
+    areas.front().areaId = "first";
+    REQUIRE(presence.SetArea("channel", "task", areas, shields));
+
+    const auto frame = [&](bool inside, bool filtered) {
+        auto data        = std::make_shared<cosmo::AlgData>();
+        data->bHaveTrack = true;
+        data->dataType   = cosmo::AlgDataType::TaskDataTrack;
+        auto tracks      = std::make_shared<cosmo::DataDetTrackClassify>();
+        data->SetTaskResult(data->dataType, tracks);
+        for (int id : {1, 2, 3}) {
+            auto& target       = tracks->targets.emplace_back();
+            target.trackId     = id;
+            target.trackIdInfo = std::to_string(id);
+            target.box         = {100 * id, 40, 65, 150};
+            target.bFilter     = id == 2 && filtered;
+            if (id != 2 || inside)
+                target.areaSign.areas.emplace_back().area_id = "first";
+            if (id == 3)
+                target.areaSign.shielded_areas.emplace_back().area_id = "shield";
+        }
+        presence.HandFrame(data);
+        return data;
+    };
+    scenario.At(0s, frame(false, false), {"1"});
+    scenario.At(5s, frame(true, true));
+    scenario.At(10s, frame(true, false), {"1", "2"});
+    scenario.At(11s, frame(true, true));
+    scenario.At(12s, frame(true, false));
+    scenario.At(70s, frame(false, false), {"1"});
+}
+
+TEST_CASE("Tracked arrivals and deadlines belong to each area independently", "[alarm][area-interval]") {
+    using namespace std::chrono_literals;
+    AreaIntervalScenario scenario;
+    scenario.At(0s, AreaFrame({1}), {"1"});
+    scenario.At(2s, AreaFrame({2}, "second"), {"2"});
+    scenario.At(50s, AreaFrame({1, 2}, "second"), {"1", "2"});
+    scenario.At(51s, AreaFrame({1}));
+    // The report at 50s in the other area cannot postpone the first area's 60s deadline.
+    scenario.At(60s, AreaFrame({1}), {"1"});
+    scenario.At(109s, AreaFrame({2}, "second"));
+    scenario.At(110s, AreaFrame({2}, "second"), {"2"});
+}
+
+TEST_CASE("An expired, recycled or restarted track can trigger again", "[alarm][area-interval]") {
+    using namespace std::chrono_literals;
+    AreaIntervalScenario scenario;
+    scenario.Configure({AlarmParameter("targetAlarmCount", "1")});
+    scenario.At(0s, AreaFrame({0}), {"0"});
+    scenario.At(1s, AreaFrame({0}));
+    SECTION("The tracker explicitly loses track zero") {
+        auto empty = AreaFrame({});
+        empty->SetTaskResult(cosmo::AlgDataType::TaskDataTrack,
+                             std::make_shared<cosmo::DataDetTrackClassify>());
+        scenario.At(2s, empty);
+        scenario.At(3s, AreaFrame({0}), {"0"});
+    }
+    SECTION("A fresh UUID reuses the same local numeric ID") {
+        auto replacement = AreaFrame({0});
+        replacement->taskDataAlarm.alarmData->alarms.front() =
+            MakeTaskAlarmUnit(0, "fresh", {100, 50, 60, 150});
+        replacement->taskDataAlarm.alarmData->alarms.front().areaId = "first";
+        scenario.At(2s, replacement, {"fresh"});
+        scenario.At(3s, replacement);
+    }
+    SECTION("Task restart clears all prior area and target state") {
+        scenario.alarm.ResetStateOnRestart();
+        scenario.At(2s, AreaFrame({0}), {"0"});
+    }
+}
+
+TEST_CASE("Other alarm modes retain their time and count limits", "[alarm][area-interval]") {
+    using namespace std::chrono_literals;
+    SECTION("The report node explicitly uses area-only suppression") {
+        AreaIntervalScenario scenario("1");
+        scenario.At(0s, AreaFrame({1}), {"1"});
+        scenario.At(1s, AreaFrame({1, 2}));
+        scenario.At(60s, AreaFrame({2}), {"2"});
+    }
+    SECTION("Untracked detections cannot bypass the area interval") {
+        AreaIntervalScenario scenario;
+        scenario.At(0s, AreaFrame({-1}), {""});
+        scenario.At(2s, AreaFrame({-1, -1}));
+        scenario.At(60s, AreaFrame({-1, -1}), {"", ""});
+    }
+    SECTION("Realtime reports remain on their existing schedule") {
+        AreaIntervalScenario scenario;
+        const auto realtime = [](int id) {
+            auto data                                                = AreaFrame({id});
+            data->taskDataAlarm.alarmData->alarms.front().reportType = cosmo::OnEventsReportType::Realtime;
+            return data;
+        };
+        scenario.At(0s, realtime(1), {"1"});
+        scenario.At(1s, realtime(2));
+        scenario.At(60s, realtime(2), {"2"});
+    }
+    SECTION("With no area interval each track keeps its own timer") {
+        AreaIntervalScenario scenario;
+        scenario.Configure({AlarmParameter("alarmInterval", "0")});
+        scenario.At(0s, AreaFrame({1}), {"1"});
+        scenario.At(1s, AreaFrame({2, 1}), {"2"});
+        scenario.At(30s, AreaFrame({1, 2}), {"1"});
+    }
+    SECTION("An explicit per-target count remains a hard limit") {
+        AreaIntervalScenario scenario;
+        scenario.Configure({AlarmParameter("targetAlarmCount", "1")});
+        scenario.At(0s, AreaFrame({1}), {"1"});
+        scenario.At(1s, AreaFrame({1, 2}), {"2"});
+        scenario.At(61s, AreaFrame({2, 1}));
+    }
+    SECTION("A longer per-target interval still applies to periodic reports") {
+        AreaIntervalScenario scenario;
+        scenario.Configure({AlarmParameter("targetAlarmInterval", "90")});
+        scenario.At(0s, AreaFrame({1}), {"1"});
+        scenario.At(60s, AreaFrame({1}));
+        scenario.At(90s, AreaFrame({1}), {"1"});
+    }
+}
+
+TEST_CASE("A rejected new target cannot publish old companions or move the deadline",
+          "[alarm][visual-flow][area-interval]") {
+    using namespace std::chrono_literals;
+    AlarmVisualDependencies visual;
+    AreaIntervalScenario scenario;
+    scenario.Configure(TypedAlarmParameters());
+    scenario.At(0s, AreaFrame({1}), {"1"});
+    visual.decisions.rejectedCalls = {3};  // Allow the old target, reject the new one.
+    scenario.At(10s, AreaFrame({1, 2}));
+    REQUIRE(visual.decisions.calls == 3);
+    scenario.At(20s, AreaFrame({1}));
+    CHECK(visual.decisions.calls == 3);
+    SECTION("No early event was committed") {
+        scenario.At(60s, AreaFrame({1}), {"1"});
+    }
+    SECTION("A previously rejected track is still new on its first acceptance") {
+        scenario.At(21s, AreaFrame({1, 2}), {"1", "2"});
+        scenario.At(60s, AreaFrame({1, 2}));
+        scenario.At(81s, AreaFrame({1, 2}), {"1", "2"});
+    }
+    SECTION("A successful batch only marks the new tracks that passed review") {
+        visual.decisions.rejectedCalls = {5};
+        scenario.At(21s, AreaFrame({1, 2, 3}), {"1", "3"});
+        scenario.At(22s, AreaFrame({1, 3}));
+        scenario.At(23s, AreaFrame({1, 2, 3}), {"1", "2", "3"});
+        scenario.At(82s, AreaFrame({1, 2, 3}));
+        scenario.At(83s, AreaFrame({1, 2, 3}), {"1", "2", "3"});
+    }
+}
+
+TEST_CASE("Position suppression can reject the only new track in a provisional batch",
+          "[alarm][area-interval]") {
+    using namespace std::chrono_literals;
+    AreaIntervalScenario scenario;
+    scenario.Configure({AlarmParameter("restrainSwitch", "1"), AlarmParameter("overlapRate", "0.5"),
+                        AlarmParameter("restrainTime", "1")});
+    scenario.At(0s, AreaFrame({1}), {"1"});
+    auto overlap = AreaFrame({1, 2});
+    auto& units  = overlap->taskDataAlarm.alarmData->alarms;
+    // The old track moves. The new one is suppressed at that same position.
+    units[0]        = MakeTaskAlarmUnit(1, "1", units[1].box);
+    units[0].areaId = units[1].areaId;
+    scenario.At(10s, overlap);
+    // Rejecting the batch must not leave its provisional suppression rectangle behind.
+    scenario.At(11s, AreaFrame({2}), {"2"});
+}
+
+TEST_CASE("Partial review uses the numeric track even when UUIDs are missing",
+          "[alarm][visual-flow][area-interval]") {
+    using namespace std::chrono_literals;
+    AlarmVisualDependencies visual;
+    AreaIntervalScenario scenario;
+    scenario.Configure(TypedAlarmParameters());
+    const auto frame = [](std::initializer_list<int> ids) {
+        auto data = AreaFrame(ids);
+        for (auto& unit : data->taskDataAlarm.alarmData->alarms) {
+            unit.strTrackId.clear();
+            unit.targets.front().trackId.clear();
+        }
+        return data;
+    };
+    scenario.At(0s, frame({1}), {""});
+    visual.decisions.rejectedCalls = {3, 4};
+    scenario.At(5s, frame({1, 2}));        // Only the old target survived.
+    scenario.At(6s, frame({1, 2}), {""});  // Only the new target survived.
+    CHECK(scenario.notifier.httpEvents.back().targets.front().box.x == 260);
+    scenario.At(7s, frame({1, 2}));
+}
+
+TEST_CASE("The next area interval starts when the reviewed event commits", "[alarm][area-interval]") {
+    using namespace std::chrono_literals;
+    AlarmVisualDependencies visual;
+    AreaIntervalScenario scenario;
+    scenario.Configure(TypedAlarmParameters());
+    scenario.At(0s, AreaFrame({1}), {"1"});
+    visual.decisions.onDecide = [&] { scenario.now += 2s; };
+    scenario.At(10s, AreaFrame({1, 2}), {"1", "2"});
+    visual.decisions.onDecide = {};
+    scenario.At(70s, AreaFrame({1, 2}));
+    scenario.At(73999ms, AreaFrame({1, 2}));
+    scenario.At(74s, AreaFrame({1, 2}), {"1", "2"});
+}
 
 TEST_CASE("Generic Laya alarm review preserves every target and binds decisions to the real event",
           "[visual-flow][alarm-generic]") {

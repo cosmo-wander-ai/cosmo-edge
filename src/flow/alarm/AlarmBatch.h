@@ -11,6 +11,9 @@ namespace cosmo::alarm {
 
 using AlarmBatchIndices = std::vector<size_t>;
 
+// Only ordinary target triggers share a batch and its area interval.
+bool IsBatchable(const DataAlarmUnit& unit, OnEventsPropertyType propertyType, unsigned int multiAlarms);
+
 // Build same-frame batches for ordinary target alarms. Non-batchable alarms are
 // returned as single-element batches so their existing behavior is preserved.
 std::vector<AlarmBatchIndices> BuildAlarmBatches(const std::deque<DataAlarmUnit>& alarms,

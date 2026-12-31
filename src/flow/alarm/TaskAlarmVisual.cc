@@ -1,7 +1,6 @@
 #include <set>
 
 #include "flow/alarm/AlarmReviewRoi.h"
-#include "flow/alarm/AlarmVisualState.h"
 #include "flow/alarm/TaskAlarm.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/media/IVideoFrameCodec.h"
@@ -111,8 +110,8 @@ void TaskAlarm::CaptureVisualAlarmCandidates(const AlgDataPtr& data) {
     }
 }
 
-bool TaskAlarm::ReviewVisualAlarmEvent(const CMsgOnEventsReq& event, DataAlarmUnit& unit,
-                                       const VideoFramePtr& frame) {
+std::vector<bool> TaskAlarm::ReviewVisualAlarmEvent(const CMsgOnEventsReq& event, DataAlarmUnit& unit,
+                                                    const VideoFramePtr& frame) {
     std::vector<bool> keep;
     for (const auto& candidate : unit.visualCandidates) {
         struct Prepared {
@@ -191,6 +190,6 @@ bool TaskAlarm::ReviewVisualAlarmEvent(const CMsgOnEventsReq& event, DataAlarmUn
                                         {"request", std::move(result.request)},
                                         {"result", std::move(result.response)}});
     }
-    return alarm::RetainVisualTargets(unit, keep);
+    return keep;
 }
 }  // namespace cosmo
