@@ -43,6 +43,18 @@ AlgChannelDemux::AlgChannelDemux(const std::string& channel_id, const std::strin
 bool AlgChannelDemux::SetUrl(const std::string& url) {
     if (url.empty())
         return false;
+    if (url_ == url && url.rfind("onvif://", 0) == 0) {
+        // A running worker detects profile edits by revision. For a stopped
+        // channel the previous failure must not follow the replacement stream.
+        std::lock_guard<std::mutex> lock(lifecycle_mtx_);
+        if (!is_running_.load() &&
+            service::ServiceRegistry::Instance().Get<service::IOnvifService>().Revision(url_) !=
+                onvif_revision_) {
+            open_failed_count_ = 0;
+            SetStatusInfo(service::camera::AlgDemuxStatus::AlgDemuxInit);
+        }
+        return true;
+    }
     if (url_ != url) {
         LOG_INFO("{}:{} URL changed", kTag, channel_id_);
         url_              = url;
@@ -112,13 +124,13 @@ void AlgChannelDemux::Start() {
     }
     ResetDistributor();
     demuxer_.ResetCancellation();
+    action_status_ = util::ErrorEnum::ActionStart;
     if (!start()) {
         is_running_    = false;
         action_status_ = util::ErrorEnum::ActionStop;
         LOG_ERRO("{}:{} Start failed: previous thread still joinable", kTag, channel_id_);
         return;
     }
-    action_status_ = util::ErrorEnum::ActionStart;
 }
 
 void AlgChannelDemux::Stop() {
@@ -168,9 +180,23 @@ bool AlgChannelDemux::OpenStream() {
             source.Invalidate(url_);
         auto resolved = source.Resolve(url_, is_running_);
         if (resolved.mediaUrl.empty()) {
-            SetStatusInfo(resolved.error == "unauthorized"
-                              ? service::camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized
-                              : service::camera::AlgDemuxStatus::AlgDemuxOpenFailed);
+            // A scheduled backoff did not attempt another connection. Keep the
+            // actual media error visible until a new attempt or configuration.
+            const bool waiting  = resolved.error == "busy" && resolved.revision == onvif_revision_;
+            const auto previous = status_.status.load();
+            if (waiting && previous == service::camera::AlgDemuxStatus::AlgDemuxRtspServerError) {
+                action_status_ = util::ErrorEnum::RtspServerError;
+                return false;
+            }
+            const bool unauthorized =
+                resolved.error == "unauthorized" ||
+                (waiting && previous == service::camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized);
+            if (unauthorized)
+                action_status_ = util::ErrorEnum::DemuxOpenStreamUnauthorized;
+            else if (resolved.error != "busy")
+                action_status_ = util::ErrorEnum::DemuxOpenStreamFail;
+            SetStatusInfo(unauthorized ? service::camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized
+                                       : service::camera::AlgDemuxStatus::AlgDemuxOpenFailed);
             return false;
         }
         onvif_revision_ = resolved.revision;
@@ -187,6 +213,9 @@ bool AlgChannelDemux::OpenStream() {
         if (util::ErrorEnum::DemuxOpenStreamUnauthorized == ret) {
             action_status_ = util::ErrorEnum::DemuxOpenStreamUnauthorized;
             SetStatusInfo(service::camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized);
+        } else if (util::ErrorEnum::RtspServerError == ret) {
+            action_status_ = ret;
+            SetStatusInfo(service::camera::AlgDemuxStatus::AlgDemuxRtspServerError);
         } else {
             action_status_ = util::ErrorEnum::DemuxOpenStreamFail;
             SetStatusInfo(service::camera::AlgDemuxStatus::AlgDemuxOpenFailed);

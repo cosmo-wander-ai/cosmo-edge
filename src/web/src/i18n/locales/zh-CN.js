@@ -187,6 +187,9 @@ export default {
     idle: '未点播', inviting: '正在点播', waitingMedia: '等待媒体', receiving: '正在收流', streamFailed: '收流失败，等待重试', deviceStopped: '设备停止推流'
   },
   onvif: {
+    streamPending: '设备可达，待取流',
+    tryAlternative: '检测并改用同一视频源的其他码流（分辨率可能降低）',
+    noAlternative: '未找到同一视频源的其他可用码流，已保留原配置',
     manualTab: '手动添加', autoTab: '自动发现', ipAddress: 'IP 地址',
     manualTip: '填写通道和账号信息，添加时自动获取视频码流，无需填写播放地址。',
     autoTip: '直接搜索设备，再在列表中确认每台设备的账号并勾选添加。添加时自动获取码流，无需手动查询。',
@@ -2105,6 +2108,7 @@ export default {
       VideoFormatNotSupport: '视频格式不支持',
       DemuxOpenInvalidUrl: '流地址无效',
       DemuxOpenStreamFail: '取流打开流失败',
+      RtspServerError: 'RTSP 服务返回 5xx，无法打开视频流，请检查摄像机码流和连接数',
       DemuxOpenStreamUnauthorized: '取流校验失败',
       DemuxFindStreamFail: '取流查找流失败',
       DemuxFindVideoStreamFail: '取流查找视频流失败',

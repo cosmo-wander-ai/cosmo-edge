@@ -21,28 +21,13 @@ namespace {
             response.resData = {{"success", false}, {"error", "invalid_parameter"}};
         } catch (const std::exception& error) {
             // Unexpected library/filesystem errors must not expose request or credential data.
-            static const std::vector<std::string> codes{"invalid_parameter",
-                                                        "invalid_endpoint",
-                                                        "no_interface",
-                                                        "no_profiles",
-                                                        "no_profile_selected",
-                                                        "duplicate_source",
-                                                        "busy",
-                                                        "storage_error",
-                                                        "source_not_found",
-                                                        "source_limit",
-                                                        "service_unavailable",
-                                                        "soap_fault",
-                                                        "invalid_xml",
-                                                        "unauthorized",
-                                                        "timeout",
-                                                        "network_error",
-                                                        "crypto_error",
-                                                        "unsupported_stream",
-                                                        "stream_uri_failed",
-                                                        "stream_probe_failed",
-                                                        "rtsp_unauthorized",
-                                                        "channel_save_failed"};
+            static const std::vector<std::string> codes{
+                "invalid_parameter",   "invalid_endpoint",      "no_interface",       "no_profiles",
+                "no_profile_selected", "no_alternative_stream", "duplicate_source",   "busy",
+                "storage_error",       "source_not_found",      "source_limit",       "service_unavailable",
+                "soap_fault",          "invalid_xml",           "unauthorized",       "timeout",
+                "network_error",       "crypto_error",          "unsupported_stream", "stream_uri_failed",
+                "stream_probe_failed", "rtsp_unauthorized",     "rtsp_server_error",  "channel_save_failed"};
             const std::string code = error.what();
             response.resData       = {
                 {"success", false},

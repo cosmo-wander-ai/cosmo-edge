@@ -224,3 +224,64 @@ test('editing preserves stored password and original channel identity', async ()
   assert.equal(save.data.videoChannelId, 'existing'); assert.equal('password' in save.data, false)
   assert.equal(save.data.profileToken, 'main'); d.stop()
 })
+
+const failedChannel = {
+  url: 'onvif://fixture', videoChannelId: 'existing', channelName: 'Existing', statusReason: 'rtsp_server_error'
+}
+const savedConfig = {
+  source: failedChannel.url, endpoint: 'http://192.0.2.10/onvif/device_service', username: 'fixture',
+  hasPassword: true, profileToken: 'main', videoSourceToken: 'one', separateRtspCredentials: false
+}
+
+test('failed channel recovery is opt-in and saves only a verified same-source alternative', async t => {
+  const sub = { token: 'sub', videoSourceToken: 'one', codec: 'H264', width: 640, height: 360 }
+  const d = await dialog(config => config.url.endsWith('OnvifGet') ? savedConfig : {
+    profiles,
+    verifiedAlternatives: [
+      { ...profiles[0], videoSourceToken: 'one' },
+      { ...profiles[0], token: 'other-camera', videoSourceToken: 'two' },
+      sub
+    ]
+  })
+  t.after(d.stop)
+  await d.state.open(failedChannel)
+  assert.equal(d.state.manual.value.canTryAlternative, true)
+  assert.equal(d.state.manual.value.probeAlternative, false)
+  d.state.manual.value.probeAlternative = true
+  await d.state.submit()
+  assert.equal(d.calls[1].data.probeAlternative, true)
+  const save = d.calls[2].data
+  assert.equal(save.profileToken, 'sub')
+  assert.equal(save.videoSourceToken, 'one')
+  assert.equal(save.videoChannelId, 'existing')
+  assert.equal('password' in save, false)
+  assert.deepEqual(d.events, ['saved'])
+})
+
+test('a missing or failed alternate stream leaves the saved configuration untouched', async t => {
+  let result = { profiles }
+  const d = await dialog(config => config.url.endsWith('OnvifGet') ? savedConfig : result)
+  t.after(d.stop)
+  await d.state.open(failedChannel)
+  d.state.manual.value.probeAlternative = true
+  await d.state.submit()
+  assert.equal(d.state.message.value, 'onvif.noAlternative')
+  result = { success: false, error: 'rtsp_server_error' }
+  await d.state.submit()
+  assert.equal(d.state.message.value, 'api.error.RtspServerError')
+  assert.equal(d.state.manual.value.profileToken, 'main')
+  assert.equal(d.calls.some(c => c.url.endsWith('OnvifSave')), false)
+  assert.deepEqual(d.events, [])
+})
+
+test('recovery cannot send stored credentials to a changed endpoint or fall back to a normal save', async t => {
+  const d = await dialog(() => savedConfig)
+  t.after(d.stop)
+  await d.state.open(failedChannel)
+  d.state.manual.value.probeAlternative = true
+  d.state.manual.value.endpoint = 'http://192.0.2.11/onvif/device_service'
+  await d.state.submit()
+  assert.equal(d.state.message.value, 'onvif.noAlternative')
+  assert.equal(d.calls.length, 1)
+  assert.deepEqual(d.events, [])
+})

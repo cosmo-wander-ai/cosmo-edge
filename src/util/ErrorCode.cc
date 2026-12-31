@@ -172,6 +172,7 @@ std::string ErrorCategory::message(int code) const {
         CaseStr(LiveStreamPublishFailed, "实时预览推流失败");
         CaseStr(LiveStreamReadyTimeout, "实时预览首帧超时");
         CaseStr(LiveStreamStopped, "实时预览已停止");
+        CaseStr(RtspServerError, "RTSP 服务返回 5xx，无法打开视频流，请检查摄像机码流和连接数");
 
         CaseStr(ImageDecodeFailed, "图像解码失败");
         CaseStr(ImageDownloadFailed, "图像下载失败");
@@ -375,6 +376,7 @@ std::string ErrorEnumName(ErrorEnum code) {
         CaseName(LiveStreamPublishFailed);
         CaseName(LiveStreamReadyTimeout);
         CaseName(LiveStreamStopped);
+        CaseName(RtspServerError);
         CaseName(ImageDecodeFailed);
         CaseName(ImageDownloadFailed);
         CaseName(ImageResolutionInvalid);

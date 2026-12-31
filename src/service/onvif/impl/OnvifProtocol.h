@@ -48,7 +48,7 @@ class Client {
 public:
     explicit Client(Config config, const std::atomic<bool>* running = nullptr,
                     MetadataProbe metadataProbe = ProbeStreamMetadata);
-    nlohmann::json Probe();
+    nlohmann::json Probe(bool alternative = false);
     std::string StreamUri();
 
 private:
@@ -57,6 +57,7 @@ private:
     void Prepare();
     std::string PreparedStreamUri(const std::string& profileToken);
     void CompleteProfile(nlohmann::json& profile);
+    void ProbeProfileMedia(nlohmann::json& profile);
     Config config_;
     const std::atomic<bool>* running_;
     std::chrono::steady_clock::time_point deadline_;

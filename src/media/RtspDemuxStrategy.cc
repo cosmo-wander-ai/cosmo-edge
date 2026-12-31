@@ -34,6 +34,9 @@ util::ErrorEnum RtspDemuxStrategy::OpenInput(AVFormatContext*& fmt_ctx, const st
     }
     av_dict_set(&options, "max_delay", max_delay.c_str(), 0);
     av_dict_set(&options, "rtsp_transport", "tcp", 0);
+    // VideoDemuxer consumes only video. An advertised audio or metadata track
+    // can reject its own SETUP and abort an otherwise usable RTSP session.
+    av_dict_set(&options, "allowed_media_types", "video", 0);
     av_dict_set(&options, "stimeout", stimeout.c_str(), 0);
     av_dict_set(&options, "fflags", "nobuffer", 0);
 
@@ -47,7 +50,10 @@ util::ErrorEnum RtspDemuxStrategy::OpenInput(AVFormatContext*& fmt_ctx, const st
         }
         LOG_WARN("{}Open {} failed. ret:{} [{}]", kTag, util::RedactRtspUrl(normalized_url), ret,
                  GetAvErr(ret));
-        if (std::string::npos != GetAvErr(ret).find("Unauthorized")) {
+        if (ret == AVERROR_HTTP_SERVER_ERROR) {
+            return util::ErrorEnum::RtspServerError;
+        }
+        if (ret == AVERROR_HTTP_UNAUTHORIZED || ret == AVERROR_HTTP_FORBIDDEN) {
             return util::ErrorEnum::DemuxOpenStreamUnauthorized;
         }
         return util::ErrorEnum::DemuxOpenStreamFail;

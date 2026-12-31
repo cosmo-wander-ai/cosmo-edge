@@ -19,6 +19,8 @@ nlohmann::json ProbeStreamMetadata(const std::string& uri, std::chrono::steady_c
         throw std::runtime_error("timeout");
     if (opened == util::ErrorEnum::DemuxOpenStreamUnauthorized)
         throw std::runtime_error("rtsp_unauthorized");
+    if (opened == util::ErrorEnum::RtspServerError)
+        throw std::runtime_error("rtsp_server_error");
     if (opened != util::ErrorEnum::Success)
         throw std::runtime_error("stream_probe_failed");
     const auto found = demux.FindStream();

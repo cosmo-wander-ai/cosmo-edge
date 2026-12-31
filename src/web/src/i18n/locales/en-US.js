@@ -187,6 +187,9 @@ export default {
     idle: 'Not requested', inviting: 'Inviting', waitingMedia: 'Waiting for media', receiving: 'Receiving', streamFailed: 'Stream failed; retry pending', deviceStopped: 'Device stopped streaming'
   },
   onvif: {
+    streamPending: 'Device reachable, stream unverified',
+    tryAlternative: 'Test and switch to another stream from the same video source (resolution may be lower)',
+    noAlternative: 'No usable alternative stream was found for this video source. The configuration is unchanged.',
     manualTab: 'Manual setup', autoTab: 'Auto discovery', ipAddress: 'IP address',
     manualTip: 'Enter channel and account details. Adding the channel automatically retrieves its video stream; no playback URL is needed.',
     autoTip: 'Discover devices, check each device’s credentials in the list, then select devices to add. Streams are retrieved automatically when adding.',
@@ -2105,6 +2108,7 @@ export default {
       VideoFormatNotSupport: 'Video format not supported',
       DemuxOpenInvalidUrl: 'Invalid stream URL',
       DemuxOpenStreamFail: 'Failed to open stream',
+      RtspServerError: 'The RTSP server returned 5xx. Check the camera stream and connection limit.',
       DemuxOpenStreamUnauthorized: 'Stream authentication failed',
       DemuxFindStreamFail: 'Failed to find stream',
       DemuxFindVideoStreamFail: 'Failed to find video stream',
