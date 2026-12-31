@@ -11,6 +11,7 @@
 #include "flow/action/AlgActionBase.h"
 #include "flow/common/AlgDataQueueDistributor.h"
 #include "flow/overview/OverviewRecordAiRst.h"
+#include "flow/recognizer/FaceTrackScheduler.h"
 #include "flow/task/TaskBaseParam.h"
 #include "infer/AiRecognizerInterface.h"
 #include "util/DurationStat.h"
@@ -30,6 +31,7 @@ struct AiRecognizerAlgParam {
     FeatureInputType feature_input{FeatureInputType::Face};
     MatchFlagType match_flag{MatchFlagType::Match};
     float limit_score{-1.0};
+    bool UseTrackScheduling(const AlgData& frame) const;
 };
 
 struct AiRecognizerParam {
@@ -64,6 +66,7 @@ public:
 
 protected:
     void HandFrame(AlgDataPtr alg_data) override;
+    void ResetStateOnRestart() override;
 
 private:
     void HandFace(AlgDataPtr alg_data);
@@ -72,6 +75,7 @@ private:
     std::string alg_code_;
     ActionNode action_info_;
     AiRecognizerInterfacePtr inst_;
+    FaceTrackScheduler track_scheduler_;
     size_t filter_frames_{0};
     int pic_width_{0};
     int pic_height_{0};

@@ -20,6 +20,12 @@ static constexpr const char* kTag = "AI-RECOGNIZER ";
 
 namespace cosmo {
 
+bool AiRecognizerAlgParam::UseTrackScheduling(const AlgData& frame) const {
+    // Related targets can carry a body ID. A snapshot pipeline may supply only one shot.
+    return feature_input == FeatureInputType::Face && frame.bHaveTrack && !frame.bHaveRelated &&
+           !frame.GetTaskResult(AlgDataType::TaskDataFaceLogic);
+}
+
 AiRecognizer::AiRecognizer(const std::string& init_task_id, const std::string& alg_code,
                            ActionNode& action_param)
     : AlgActionBase(AlgActionType::AlgActionAiRecognizer, action_param, "", init_task_id),
@@ -177,11 +183,17 @@ bool AiRecognizer::AnalysisKey(MsgDynamicKeyValue& param) {
     return false;
 }
 
+void AiRecognizer::ResetStateOnRestart() {
+    std::lock_guard<std::shared_mutex> lock(mtx_);
+    track_scheduler_.Reset();
+}
+
 bool AiRecognizer::ModifyParam(const std::string& /*channel_id*/, const std::string& /*task_id*/,
                                std::vector<MsgDynamicKeyValue>& params) {
     std::lock_guard<std::shared_mutex> lock(mtx_);
     for (auto& p : params) {
-        AnalysisKey(p);
+        if (AnalysisKey(p))
+            track_scheduler_.Reset();
     }
     return false;
 }
@@ -190,6 +202,7 @@ bool AiRecognizer::SetParam(const std::string& /*channel_id*/, const std::string
                             std::vector<MsgDynamicKeyValue>& params) {
     std::lock_guard<std::shared_mutex> lock(mtx_);
     params_ = {};
+    track_scheduler_.Reset();
     for (auto& p : params) {
         AnalysisKey(p);
     }
@@ -199,7 +212,8 @@ bool AiRecognizer::SetParam(const std::string& /*channel_id*/, const std::string
 bool AiRecognizer::SetArea(const std::string& /*channel_id*/, const std::string& area_task_id,
                            std::vector<MsgTaskArea>& areas, std::vector<MsgTaskArea>& shielded_areas) {
     std::lock_guard<std::shared_mutex> lock(mtx_);
-    task_area_.taskId        = area_task_id;
+    task_area_.taskId = area_task_id;
+    track_scheduler_.Reset();
     task_area_.areas         = areas;
     task_area_.shieldedAreas = shielded_areas;
     for (auto& area : task_area_.areas) {
@@ -288,10 +302,27 @@ void AiRecognizer::HandFace(AlgDataPtr alg_data) {
         return;
     }
 
+    // Keep model execution outside the parameter lock.
+    bool scheduled;
+    std::vector<AiDetectRstEl> selected;
+    std::vector<std::string> face_set;
+    float limit_score;
+    {
+        std::lock_guard<std::shared_mutex> lock(mtx_);
+        face_set    = params_.face_set;
+        limit_score = alg_params_.limit_score;
+        scheduled   = !face_set.empty() && alg_params_.UseTrackScheduling(*alg_data);
+        if (scheduled) {
+            selected = track_scheduler_.Select(input->targets, input->streamIndex, alg_data->firstTimePoint);
+            if (selected.empty())
+                return;
+        }
+    }
+    auto& targets = scheduled ? selected : input->targets;
     duration_stat_.BeginSample();
-    bool use_box  = (expected_type != AlgDataType::TaskDataLandmark);
-    action_status = inst_->Recognize(alg_data->chanDataDec.frame, input->targets, use_box,
-                                     alg_data->chanDataDec.native_buffer);
+    bool use_box = (expected_type != AlgDataType::TaskDataLandmark);
+    action_status =
+        inst_->Recognize(alg_data->chanDataDec.frame, targets, use_box, alg_data->chanDataDec.native_buffer);
     duration_stat_.EndSample();
 
     alg_data->taskDataAlarm.alarmData = std::make_shared<DataAlarm>();
@@ -299,13 +330,13 @@ void AiRecognizer::HandFace(AlgDataPtr alg_data) {
         return;
     }
 
-    for (size_t index = 0; index < input->targets.size(); index++) {
+    for (auto& target : targets) {
         // Skip targets filtered by TargetFilter size/confidence filter (e.g., face smaller than minimum size)
         // Note: Only skip if filterType==TargetFilter. "Have No Label" targets still need to be processed
-        if (input->targets[index].bFilter && input->targets[index].filterType == AIFilterType::TargetFilter) {
+        if (target.bFilter && target.filterType == AIFilterType::TargetFilter) {
             continue;
         }
-        if (input->targets[index].feature.feature.empty()) {
+        if (target.feature.feature.empty()) {
             continue;
         }
 
@@ -319,35 +350,38 @@ void AiRecognizer::HandFace(AlgDataPtr alg_data) {
                 return inst_->CompareFeature(f1, f2);
             };
             matched = service::ServiceRegistry::Instance().Get<service::IBodyLibService>().BodyCompare(
-                params_.face_set, input->targets[index].feature, match_info, alg_params_.limit_score,
-                compare_fn);
+                face_set, target.feature, match_info, limit_score, compare_fn);
         } else {
             // Face uses existing FaceManager for comparison
             matched = service::ServiceRegistry::Instance().Get<service::IFaceFeature>().FaceCompare(
-                params_.face_set, input->targets[index].feature, match_info, alg_params_.limit_score);
+                face_set, target.feature, match_info, limit_score);
         }
 
-        if (!GetRecodResult(matched, params_.face_set.size(), match_info)) {
+        if (scheduled) {
+            std::lock_guard<std::shared_mutex> lock(mtx_);
+            if (!track_scheduler_.Confirm(target, match_info))
+                continue;
+        }
+        if (!GetRecodResult(matched, face_set.size(), match_info)) {
             continue;
         }
 
-        for (auto area : input->targets[index].areaSign.areas) {
+        for (const auto& area : target.areaSign.areas) {
             DataAlarmUnit unit;
             unit.flowActionId = action_node.flowActionId;
             unit.areaId       = area.area_id;
             unit.areaName     = area.area_name;
-            unit.trackId      = input->targets[index].trackId;
-            unit.strTrackId   = input->targets[index].trackIdInfo;
-            unit.box          = input->targets[index].box;
-            unit.boxs.push_back(MakeAlarmBox(input->targets[index]));
-            unit.haveRelated = input->targets[index].relatedEl.bActive;
-            unit.relatedBox  = input->targets[index].relatedEl.box;
-            unit.feature     = input->targets[index].feature;
-            unit.confidence  = unit.haveRelated ? input->targets[index].relatedEl.classifyRst
-                                                : input->targets[index].classifyRst;
+            unit.trackId      = target.trackId;
+            unit.strTrackId   = target.trackIdInfo;
+            unit.box          = target.box;
+            unit.boxs.push_back(MakeAlarmBox(target));
+            unit.haveRelated = target.relatedEl.bActive;
+            unit.relatedBox  = target.relatedEl.box;
+            unit.feature     = target.feature;
+            unit.confidence  = unit.haveRelated ? target.relatedEl.classifyRst : target.classifyRst;
             unit.reportType  = OnEventsReportType::Realtime;
             unit.matchInfo   = match_info;
-            unit.targets.push_back(MakeOnEventsTarget(input->targets[index]));
+            unit.targets.push_back(MakeOnEventsTarget(target));
             alg_data->taskDataAlarm.alarmData->alarms.push_back(unit);
         }
     }
