@@ -302,7 +302,8 @@ bool ShouldRunSecondaryClassifier(const AiDetectRstEl& target, const SecondaryCl
         }
         float lo = cfg.min_attr_score;
         float hi = cfg.max_attr_score;
-        if (const auto gate_it = cfg.attr_score_gates.find(score.label); gate_it != cfg.attr_score_gates.end()) {
+        if (const auto gate_it = cfg.attr_score_gates.find(score.label);
+            gate_it != cfg.attr_score_gates.end()) {
             lo = gate_it->second[0];
             hi = gate_it->second[1];
         }
