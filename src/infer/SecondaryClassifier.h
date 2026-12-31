@@ -19,10 +19,12 @@ struct SecondaryClassifierConfig {
     std::string blend_mode = "linear";     // "linear" | "geometric" | "logit"
     std::string config_path;
     std::string model_path;
-    float min_score      = 0.0f;             // primary detection score gate
-    float min_attr_score = 0.0f;             // secondary attribute score gate (target == "secondary")
-    std::vector<std::string> target_labels;  // empty = match all labels
-    float crop_scale = 1.0f;                 // center-preserving ROI scale (>= 1.0)
+    float min_score      = 0.0f;  // primary detection score gate
+    float min_attr_score = 0.0f;  // secondary attribute score gate lower bound (target == "secondary")
+    float max_attr_score = 1.0f;  // secondary attribute score gate upper bound (target == "secondary")
+    std::unordered_map<std::string, std::array<float, 2>> attr_score_gates;  // optional per-label [lo, hi]
+    std::vector<std::string> target_labels;                                  // empty = match all labels
+    float crop_scale = 1.0f;                                    // center-preserving ROI scale (>= 1.0)
     std::array<float, 4> crop_margins{0.0f, 0.0f, 0.0f, 0.0f};  // [left, top, right, bottom] fractional
     float blend_min_score  = 0.0f;  // skip blending when stage-1 score < blend_min_score
     float min_output_score = 0.0f;  // target == "primary": drop boxes below this fused score

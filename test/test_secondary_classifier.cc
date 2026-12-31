@@ -463,3 +463,105 @@ TEST_CASE("SecondaryClassifier blends scores in logit space", "[secondary_classi
         REQUIRE(FindScore(endpoint.classifyRst, "attr_0") == Catch::Approx(clamped).margin(1e-6f));
     }
 }
+
+TEST_CASE("SecondaryClassifier parses and validates attribute score-range gates", "[secondary_classifier]") {
+    ModelDirectory dir;
+    std::ofstream(dir.path / "secondary_config.cfg") << "{}";
+    std::ofstream(dir.path / "secondary.cenn") << "stub";
+
+    auto load_from = [&](const std::string& json_body, std::string& err) {
+        const fs::path cfg_path = dir.path / "config.json";
+        std::ofstream(cfg_path) << json_body;
+        return LoadSecondaryClassifierConfig(cfg_path.string(), err);
+    };
+
+    std::string err;
+    const auto valid = load_from(R"({
+        "secondary_classifier": {
+            "enabled": true,
+            "target": "secondary",
+            "min_score": 0.2,
+            "min_attr_score": 0.3,
+            "max_attr_score": 0.7,
+            "attr_score_gates": {
+                "attr_0": [0.3, 0.7],
+                "attr_1": [0.4, 0.6]
+            }
+        }
+    })",
+                                 err);
+    REQUIRE(valid.has_value());
+    REQUIRE(err.empty());
+    REQUIRE(valid->min_attr_score == Catch::Approx(0.3f));
+    REQUIRE(valid->max_attr_score == Catch::Approx(0.7f));
+    REQUIRE(valid->attr_score_gates.size() == 2);
+    REQUIRE(valid->attr_score_gates.at("attr_1")[0] == Catch::Approx(0.4f));
+    REQUIRE(valid->attr_score_gates.at("attr_1")[1] == Catch::Approx(0.6f));
+
+    REQUIRE_FALSE(load_from(R"({
+        "secondary_classifier": {
+            "enabled": true,
+            "min_attr_score": 0.8,
+            "max_attr_score": 0.3
+        }
+    })",
+                            err)
+                      .has_value());
+    REQUIRE_FALSE(err.empty());
+
+    REQUIRE_FALSE(load_from(R"({
+        "secondary_classifier": {
+            "enabled": true,
+            "attr_score_gates": {
+                "attr_0": [0.7, 0.3]
+            }
+        }
+    })",
+                            err)
+                      .has_value());
+    REQUIRE_FALSE(err.empty());
+
+    REQUIRE_FALSE(load_from(R"({
+        "secondary_classifier": {
+            "enabled": true,
+            "attr_score_gates": {
+                "attr_0": [0.2]
+            }
+        }
+    })",
+                            err)
+                      .has_value());
+    REQUIRE_FALSE(err.empty());
+}
+
+TEST_CASE("SecondaryClassifier gates secondary attributes by global and per-label score ranges",
+          "[secondary_classifier]") {
+    SecondaryClassifierConfig cfg;
+    cfg.enabled          = true;
+    cfg.target           = "secondary";
+    cfg.min_score        = 0.25f;
+    cfg.min_attr_score   = 0.30f;
+    cfg.max_attr_score   = 0.70f;
+    cfg.target_labels    = {"attr_0", "attr_1"};
+    cfg.attr_score_gates = {{"attr_1", {0.40f, 0.60f}}};
+
+    // Below lower bound or above upper bound -> skipped.
+    REQUIRE_FALSE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.80f, {{"attr_0", 0.29f}}), cfg));
+    REQUIRE_FALSE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.80f, {{"attr_0", 0.71f}}), cfg));
+
+    // Inside global [0.30, 0.70] -> triggered (including boundaries).
+    REQUIRE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.80f, {{"attr_0", 0.30f}}), cfg));
+    REQUIRE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.80f, {{"attr_0", 0.50f}}), cfg));
+    REQUIRE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.80f, {{"attr_0", 0.70f}}), cfg));
+
+    // Per-label override [0.40, 0.60] for attr_1 narrows the band.
+    REQUIRE_FALSE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.80f, {{"attr_1", 0.35f}}), cfg));
+    REQUIRE_FALSE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.80f, {{"attr_1", 0.65f}}), cfg));
+    REQUIRE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.80f, {{"attr_1", 0.45f}}), cfg));
+
+    // Unlisted label is still excluded by target_labels even if score is in range.
+    REQUIRE_FALSE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.80f, {{"attr_other", 0.50f}}), cfg));
+
+    // Primary detection score gate still applies.
+    REQUIRE_FALSE(ShouldRunSecondaryClassifier(MakeSecondaryTarget(0.20f, {{"attr_0", 0.50f}}), cfg));
+}

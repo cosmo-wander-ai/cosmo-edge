@@ -59,14 +59,12 @@ bool TaskAlarm::SetArea(const std::string& channelId, const std::string& taskId,
 
 void TaskAlarm::TrackAdd(AlgDataPtr algData) {
     for (const auto& alarmUnit : algData->taskDataAlarm.alarmData->alarms) {
-        auto& idData   = m_mapAlarmIdStatus[alarmUnit.trackId];
-        idData.trackId = alarmUnit.trackId;
-        idData.sign    = true;
+        m_mapAlarmIdStatus[alarmUnit.trackId].trackId = alarmUnit.trackId;
     }
 }
 
 bool TaskAlarm::TrackIsDispare(AlgDataPtr algData, int trackId) {
-    if (trackId <= 0) {
+    if (trackId < 0) {
         return false;  // May have no tracking
     }
 

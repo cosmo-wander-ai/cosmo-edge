@@ -151,9 +151,36 @@ std::optional<SecondaryClassifierConfig> ParseSecondaryClassifierConfig(const nl
     };
 
     if (!read_prob("min_score", cfg.min_score) || !read_prob("min_attr_score", cfg.min_attr_score) ||
+        !read_prob("max_attr_score", cfg.max_attr_score) ||
         !read_prob("blend_min_score", cfg.blend_min_score) ||
         !read_prob("min_output_score", cfg.min_output_score)) {
         return std::nullopt;
+    }
+
+    if (cfg.min_attr_score > cfg.max_attr_score) {
+        error_out = "secondary_classifier.min_attr_score must be <= max_attr_score";
+        return std::nullopt;
+    }
+
+    if (obj.contains("attr_score_gates")) {
+        if (!obj["attr_score_gates"].is_object()) {
+            error_out = "secondary_classifier.attr_score_gates must be an object";
+            return std::nullopt;
+        }
+        cfg.attr_score_gates.clear();
+        for (const auto& [label, val] : obj["attr_score_gates"].items()) {
+            if (!val.is_array() || val.size() != 2 || !val[0].is_number() || !val[1].is_number()) {
+                error_out = "secondary_classifier.attr_score_gates values must be [lo, hi] numeric pairs";
+                return std::nullopt;
+            }
+            const float lo = val[0].get<float>();
+            const float hi = val[1].get<float>();
+            if (!ValidProbability(lo) || !ValidProbability(hi) || lo > hi) {
+                error_out = "secondary_classifier.attr_score_gates bounds must satisfy 0 <= lo <= hi <= 1";
+                return std::nullopt;
+            }
+            cfg.attr_score_gates.emplace(label, std::array<float, 2>{lo, hi});
+        }
     }
 
     if (obj.contains("crop_scale")) {
@@ -269,11 +296,18 @@ bool ShouldRunSecondaryClassifier(const AiDetectRstEl& target, const SecondaryCl
             score.atomic_code != target.confidence.atomic_code || !std::isfinite(score.confidence)) {
             continue;
         }
-        if (score.confidence < cfg.min_attr_score) {
+        if (!cfg.target_labels.empty() && std::find(cfg.target_labels.begin(), cfg.target_labels.end(),
+                                                    score.label) == cfg.target_labels.end()) {
             continue;
         }
-        if (cfg.target_labels.empty() || std::find(cfg.target_labels.begin(), cfg.target_labels.end(),
-                                                   score.label) != cfg.target_labels.end()) {
+        float lo = cfg.min_attr_score;
+        float hi = cfg.max_attr_score;
+        if (const auto gate_it = cfg.attr_score_gates.find(score.label);
+            gate_it != cfg.attr_score_gates.end()) {
+            lo = gate_it->second[0];
+            hi = gate_it->second[1];
+        }
+        if (score.confidence >= lo && score.confidence <= hi) {
             return true;
         }
     }

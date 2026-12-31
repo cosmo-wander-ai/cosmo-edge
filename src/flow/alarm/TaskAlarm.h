@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <chrono>
+#include <functional>
 #include <list>
 #include <memory>
 #include <string>
@@ -53,7 +55,9 @@ struct TaskAlarmParam {
 // Alarm is the terminal node — pushes alarms directly, no downstream queue needed
 class TaskAlarm : public AlgActionBase, public TaskAlarmSuppression {
 public:
-    TaskAlarm(const std::string& channelId, const std::string& taskId, ActionNode& action);
+    using NowFunction = std::function<std::chrono::steady_clock::time_point()>;
+    TaskAlarm(const std::string& channelId, const std::string& taskId, ActionNode& action,
+              NowFunction now = std::chrono::steady_clock::now);
     ~TaskAlarm();
     [[nodiscard]] bool Start() override;
     void Stop() override;
@@ -100,12 +104,9 @@ private:
     bool FillAlarmData(AlgDataPtr algData);
 
     // Extracted helpers for FillAlarmData (DEBT-C08)
-    bool ShouldFilterAreaAlarm(const std::chrono::steady_clock::time_point& now, const AreaIdData& areaData,
-                               MsgRecAlarm& recAlarmData);
     bool ShouldFilterTargetAlarm(const AlgDataPtr& algData, const DataAlarmUnit& alarmUnit,
-                                 const std::chrono::steady_clock::time_point& now, AlarmIdData& idData,
-                                 MsgRecAlarm& recAlarmData,
-                                 TaskAlarmSuppression* stagedSuppression = nullptr);
+                                 AlarmIdData& idData, MsgRecAlarm& recAlarmData, bool withinTargetInterval,
+                                 TaskAlarmSuppression* stagedSuppression);
     CMsgOnEventsReq BuildBaseEventData(const AlgDataPtr& algData, const DataAlarmUnit& alarmUnit);
     void AttachAlarmMedia(CMsgOnEventsReq& eventData, const AlgDataPtr& algData, DataAlarmUnit& alarmUnit);
     void FillEventProperty(CMsgOnEventsReq& eventData, AlgDataPtr& algData, DataAlarmUnit& alarmUnit,
@@ -142,8 +143,8 @@ private:
     void InvalidateVisualAlarmPlan();
     void RebuildVisualAlarmPlan();
     void CaptureVisualAlarmCandidates(const AlgDataPtr& data);
-    bool ReviewVisualAlarmEvent(const CMsgOnEventsReq& event, DataAlarmUnit& unit,
-                                const VideoFramePtr& frame);
+    std::vector<bool> ReviewVisualAlarmEvent(const CMsgOnEventsReq& event, DataAlarmUnit& unit,
+                                             const VideoFramePtr& frame);
     bool InitLlmReviewer();
     std::string BuildLlmReviewPrompt(const DataAlarmUnit& alarmUnit);
     LlmReviewResult ParseLlmReviewResult(const std::string& text);
@@ -185,7 +186,9 @@ private:
     size_t m_filterFrames{0};
     size_t m_handleFrames{0};
     std::atomic<size_t> m_alarmCount{0};
+    NowFunction m_now;
     std::chrono::steady_clock::time_point m_lastAlarmTime;
+    bool m_trackAreaTargets{true};  // Legacy nodes without an explicit mode use the incoming track IDs.
     OnEventsPropertyType m_propertyType{OnEventsPropertyType::None};  // Property type
     TaskAlarmParam m_param;
     std::vector<std::string> m_privacyExpectedDetectors;
