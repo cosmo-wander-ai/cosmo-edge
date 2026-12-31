@@ -190,6 +190,7 @@ enum class OnEventsReportType {
 };
 
 struct CMsgOnEventsProperty {
+    nlohmann::json videoHealth;
     OnEventsPropertyType type{OnEventsPropertyType::None};
     CMsgOnEventsPropertyFace face;                        // Face detection
     CMsgOnEventsPropertyRecognition recognition;          // Face recognition

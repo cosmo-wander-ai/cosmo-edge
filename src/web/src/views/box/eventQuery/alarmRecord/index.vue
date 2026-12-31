@@ -44,7 +44,8 @@
         </el-table-column>
         <el-table-column :label="t('event.alarmType')">
           <template #default="{ row }">
-            {{ resolveResourceAlgorithmName(row) }}
+            {{ summaryText(row) ? t('videoHealth.title') : resolveResourceAlgorithmName(row) }}
+            <div v-if="summaryText(row)" class="diagnosis-text">{{ summaryText(row) }}</div>
           </template>
         </el-table-column>
         <el-table-column prop="channelName" :label="t('field.channelName')" />
@@ -64,7 +65,7 @@
         <el-table-column :label="t('field.actions')" fixed="right" :width="currentLocale === 'en-US' ? '320' : '260'">
           <template #default="{ row }">
             <div class="operation-btns">
-              <el-button link class="ui-action ui-action-view" @click="layaEventId = row.id; layaVisible = true">{{ t('visualReview.review') }}</el-button>
+              <el-button link class="ui-action ui-action-view" v-if="!summaryText(row)" @click="layaEventId = row.id; layaVisible = true">{{ t('visualReview.review') }}</el-button>
               <el-button link @click="detail = row" class="ui-action ui-action-view">{{ t('action.details') }}</el-button>
               <el-button link class="ui-action ui-action-upload" v-if="runMode != 1 && checkRuku(row)" @click="handleRuku(row)">{{ t('event.captureImageStorage') }}</el-button>
               <el-button v-if="row.video" link class="ui-action ui-action-play" @click="playVideo(row)">{{ t('event.videoPlayback') }}</el-button>
@@ -86,10 +87,11 @@
               <button v-if="item.fullPicture" class="event-image-button" type="button" :aria-label="t('event.fullImage')" @click="handleImageView([item.fullPicture])">
                 <el-image :src="item.fullPicture" fit="contain" class="grid-image" />
               </button>
+              <div v-else-if="summaryText(item)" class="grid-image image-not-provided diagnosis-text">{{ summaryText(item) }}</div>
               <div v-else class="grid-image image-not-provided">{{ t('event.imageNotProvided') }}</div>
               <div class="grid-info">
                 <div class="event-card-heading">
-                  <h3 :title="resolveResourceAlgorithmName(item)">{{ resolveResourceAlgorithmName(item) }}</h3>
+                  <h3 :title="resolveResourceAlgorithmName(item)">{{ summaryText(item) ? t('videoHealth.title') : resolveResourceAlgorithmName(item) }}</h3>
                   <span class="event-report-status" :class="item.reportStatus === 1 ? 'is-uploaded' : 'is-pending'">
                     {{ reportStatusText(item.reportStatus) }}
                   </span>
@@ -101,7 +103,7 @@
                 <time class="event-time" :title="t('event.alarmTime')">{{ formatEventTime(item.timestamp) }}</time>
               </div>
               <div class="grid-actions">
-                <el-button link class="ui-action ui-action-edit" @click="layaEventId = item.id; layaVisible = true">{{ t('visualReview.review') }}</el-button>
+                <el-button link class="ui-action ui-action-edit" v-if="!summaryText(item)" @click="layaEventId = item.id; layaVisible = true">{{ t('visualReview.review') }}</el-button>
                 <el-button link class="primary-text ui-action ui-action-view" @click="detail = item">{{ t('action.details') }}</el-button>
                 <el-button link class="ui-action ui-action-upload" v-if="checkRuku(item)" @click="handleRuku(item)">{{ t('event.captureImageStorage') }}</el-button>
                 <el-button link class="ui-action ui-action-play" v-if="item.video" @click="playVideo(item)">{{ t('event.videoPlayback') }}</el-button>
@@ -133,6 +135,7 @@ import { ref, reactive, watch, onMounted, getCurrentInstance } from 'vue'
 import LayaReviewDialog from '../components/LayaReviewDialog.vue'
 import TopBar from '@/components/TopBar.vue'
 import moment from 'moment'
+import { summaryText } from '../../videoAccess/diagnostics'
 import { eventProperty, formatEventTime } from '../eventDisplay'
 import detailDialog from '../components/detailDialog.vue'
 import videoFrequency from '@/components/videoPlaying265.vue'
@@ -536,4 +539,5 @@ onMounted(() => {
   .event-console > :deep(.topBar-wrap.expanded) .form-search { grid-template-columns: minmax(0, 1fr); }
   .event-evidence-hint { display: none; }
 }
+.diagnosis-text { font-size: 14px; color: var(--text-primary); font-weight: 500; }
 </style>

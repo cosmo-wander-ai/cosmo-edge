@@ -4,6 +4,7 @@
 #pragma once
 
 #include "util/MsgBaseTypes.h"
+#include "util/dto/VideoHealthStatus.h"
 
 namespace cosmo {
 
@@ -249,6 +250,7 @@ struct ActionStatus {
     uint64_t insertCountPeriod{0};   // Inserted packets in current period
     uint64_t processCountPeriod{0};  // Processed packets in current period
     uint64_t discardCountPeriod{0};  // Discarded packets in current period
+    VideoHealthStatusPtr videoHealth;
     friend void to_json(nlohmann::json& j, const ActionStatus& v);
     friend void from_json(const nlohmann::json& j, ActionStatus& v);
 };

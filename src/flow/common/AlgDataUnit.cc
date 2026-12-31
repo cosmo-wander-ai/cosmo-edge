@@ -34,6 +34,7 @@ AlgDataPtr AlgDataCopy(AlgDataPtr input) {
     algData->visualFrameId    = input->visualFrameId;
     algData->visualDecisions  = input->visualDecisions;
     algData->vlmResults       = input->vlmResults;
+    algData->videoHealth      = input->videoHealth;
     algData->bHaveTrack       = input->bHaveTrack;
     algData->bHaveRelated     = input->bHaveRelated;
     algData->bHaveClassify    = input->bHaveClassify;

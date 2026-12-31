@@ -12,8 +12,10 @@ namespace cosmo {
 void to_json(nlohmann::json& j, const MsgConditionEvent& v) {
     to_json(j, static_cast<const MsgConditionPage&>(v));
     to_json(j, static_cast<const MsgConditionDuration&>(v));
-    j["algorithmCodes"]   = v.algorithmCodes;
-    j["categorys"]        = v.categorys;
+    j["algorithmCodes"] = v.algorithmCodes;
+    j["categorys"]      = v.categorys;
+    if (!v.videoChannelId.empty())
+        j["videoChannelId"] = v.videoChannelId;
     j["videoChannelName"] = v.videoChannelName;
     j["personName"]       = v.personName;
     j["personCode"]       = v.personCode;
@@ -31,6 +33,7 @@ void from_json(const nlohmann::json& j, MsgConditionEvent& v) {
     from_json(j, static_cast<MsgConditionDuration&>(v));
     JSON_OPT(j, v, algorithmCodes);
     JSON_OPT(j, v, categorys);
+    JSON_OPT(j, v, videoChannelId);
     JSON_OPT(j, v, videoChannelName);
     JSON_OPT(j, v, personName);
     JSON_OPT(j, v, personCode);

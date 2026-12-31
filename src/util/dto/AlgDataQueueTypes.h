@@ -10,6 +10,7 @@
 
 #include "util/DurationStat.h"
 #include "util/ErrorCode.h"
+#include "util/dto/VideoHealthStatus.h"
 
 namespace cosmo {
 
@@ -54,6 +55,7 @@ struct AlgActionDataQueueStatus {
     util::ErrorEnum actionStatus{util::ErrorEnum::Success};
     AlgDataQueueInfo queueStatus;
     std::vector<util::DurationStatInfo> durationInfos;
+    VideoHealthStatusPtr videoHealth;
 };
 
 }  // namespace cosmo

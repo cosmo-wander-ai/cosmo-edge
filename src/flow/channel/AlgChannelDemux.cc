@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "flow/channel/VideoEofPolicy.h"
+#include "flow/video/ChannelHealth.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/event/IEventNotifier.h"
 #include "service/onvif/IOnvifService.h"
@@ -27,9 +28,11 @@ AlgChannelDemux::~AlgChannelDemux() {
     ClearLastFrame();
 }
 
-AlgChannelDemux::AlgChannelDemux(const std::string& channel_id, const std::string& url)
+AlgChannelDemux::AlgChannelDemux(const std::string& channel_id, const std::string& url,
+                                 video_health::ChannelHealth* health)
     : AlgDataQueueDistributor(channel_id + " Demux"),
       util::Thread(channel_id + " Demux"),
+      health_(health),
       channel_id_(channel_id),
       url_(url),
       recorder_(std::make_shared<AlgChannelMp4>(channel_id)),
@@ -45,8 +48,10 @@ bool AlgChannelDemux::SetUrl(const std::string& url) {
         return false;
     if (url_ != url) {
         LOG_INFO("{}:{} URL changed", kTag, channel_id_);
-        url_              = url;
-        is_url_changed_   = true;
+        url_            = url;
+        is_url_changed_ = true;
+        if (health_ && is_running_)
+            health_->Begin();
         video_read_count_ = 0;
         ClearLastFrame();
     }
@@ -66,6 +71,8 @@ bool AlgChannelDemux::SetForStartTask() {
     if ((!IsLiveStream()) && (service::camera::AlgDemuxStatus::AlgDemuxReadEnd == status_.status)) {
         video_read_count_ = 0;
         is_need_repeat_   = true;
+        if (health_)
+            health_->Begin();
     }
     return true;
 }
@@ -110,6 +117,8 @@ void AlgChannelDemux::Start() {
         LOG_INFO("{}:{} Already Running", kTag, channel_id_);
         return;
     }
+    if (health_)
+        health_->Begin();
     ResetDistributor();
     demuxer_.ResetCancellation();
     if (!start()) {
@@ -271,6 +280,8 @@ void AlgChannelDemux::HandleStream() {
     // These statuses consumed a packet but have no decodable frame yet. Keep
     // Opened/Reading so preview startup can wait for the next keyframe instead
     // of observing a fatal ReadFailed and tearing down the channel immediately.
+    if (health_ && (ret == media::ReadFrameStatus::Success || ret == media::ReadFrameStatus::NotGetIFrame))
+        health_->Packet(frame_packet->stream_idx);
     if (ret == media::ReadFrameStatus::NotGetIFrame || ret == media::ReadFrameStatus::EmptyFrame) {
         return;
     }
@@ -315,6 +326,8 @@ void AlgChannelDemux::HandleStream() {
                 return;
             }
 
+            if (health_)
+                health_->End();
             if (!is_have_report_) {
                 is_have_report_ = true;
                 NotifyOnComplete();

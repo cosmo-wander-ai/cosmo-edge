@@ -1,67 +1,41 @@
-// AiVideoQuality header.
-
 #pragma once
 
-#include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "flow/action/AlgActionBase.h"
+#include "flow/video/VideoHealthIncident.h"
+#include "util/dto/VideoHealthStatus.h"
 
 namespace cosmo {
 
-enum class AiVideoQualityType {
-    kBlur = 0,
-    kSnow,
-    kStripe,
-    kBrightness,
-    kOcclusion,
-    kContrast,
-    kDeviation,
-    kMax,
-};
-
-constexpr bool IsValidVideoQualityType(int value) {
-    return value >= static_cast<int>(AiVideoQualityType::kBlur) &&
-           value < static_cast<int>(AiVideoQualityType::kDeviation);
-}
-
-struct AiVideoQualityParam {
-    AiVideoQualityType type{AiVideoQualityType::kBlur};
-    float threshold{-1.0f};
-    float threshold_ext{-1.0f};
-};
-
+// AA_00010 consumes a channel-level diagnostic snapshot, never a synthetic detector box.
 class AiVideoQuality : public AlgActionBase {
 public:
-    AiVideoQuality(const std::string& task, ActionNode& action_param);
+    AiVideoQuality(const std::string& task, ActionNode& action_param, const std::string& channel_id = {});
     ~AiVideoQuality() override;
 
-    AiVideoQuality(const AiVideoQuality&)            = delete;
-    AiVideoQuality& operator=(const AiVideoQuality&) = delete;
-
     [[nodiscard]] bool Start() override;
+    void Stop() override;
+    void SetChannelName(const std::string& name) {
+        channel_name_ = name;
+    }
     [[nodiscard]] bool AiSdkInit();
-
-    bool AnalysisKey(const MsgDynamicKeyValue& param);
-    bool ModifyParam(const std::string& channel_id, const std::string& task_id,
-                     std::vector<MsgDynamicKeyValue>& params) override;
-    bool SetParam(const std::string& channel_id, const std::string& task_id,
-                  std::vector<MsgDynamicKeyValue>& params) override;
-
-    bool SetArea(const std::string& channel_id, const std::string& task_id, std::vector<MsgTaskArea>& areas,
-                 std::vector<MsgTaskArea>& shielded_areas) override;
-
-    // Get overlay info
-    MsgOverviewMem GetOverviewInfo(const std::string& channel_id, const std::string& task_id,
-                                   int64_t stream_index = -1, int64_t from = -1, int64_t to = -1) override;
+    void QueueStatus(std::vector<AlgActionDataQueueStatus>& statuses,
+                     unsigned int duration_sec = 30) override;
+    [[nodiscard]] VideoHealthStatusPtr Snapshot() const;
 
 private:
-    void HandFrame(AlgDataPtr alg_data) override;
-
-    AiVideoQualityParam params_;
-    std::atomic<bool> unsupported_reported_{false};
+    void HandFrame(AlgDataPtr data) override;
+    void ResetStateOnRestart() override;
+    bool Record(const VideoHealthStatus& status);
+    bool Persist(const video_health::Transition& event, int64_t wall);
+    std::string channel_name_;
+    std::mutex incident_mutex_;
+    video_health::Incident incident_;
+    VideoHealthStatusPtr snapshot_;
 };
 using AiVideoQualityPtr = std::shared_ptr<AiVideoQuality>;
 }  // namespace cosmo

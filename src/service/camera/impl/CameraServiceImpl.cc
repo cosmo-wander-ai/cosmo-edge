@@ -525,7 +525,7 @@ util::ErrorEnum CameraServiceImpl::MakeCameraTask(const CameraEntityPtr& camera,
     task->task_id_        = ChannelAlgIdToTaskId(camera->videoChannelId, task->algorithm_code_);
     task->algorithm_name_ = algData->algorithmName;
     auto taskUnit         = std::make_shared<CameraTaskUnit>(camera->conf_file_path_, camera->videoChannelId,
-                                                             task->algorithm_code_, models);
+                                                             task->algorithm_code_, models, camera->channelName);
     if (!taskUnit->IsReady()) {
         auto status = taskUnit->GetStatus();
         LOG_WARN("[{}/{}] Make Task failed, unit status:{}", camera->videoChannelId, task->algorithm_code_,

@@ -1,185 +1,162 @@
-// AI Video Quality Action.
-
 #include "flow/video/AiVideoQuality.h"
 
-#include <mutex>
-#include <shared_mutex>
+#include <atomic>
 
+#include "service/detail/ServiceRegistry.h"
+#include "service/event/IAlarmRecordService.h"
+#include "service/event/IEventNotifier.h"
 #include "util/Keys.h"
 #include "util/Log.h"
-#include "util/SafeParse.h"
-
-static constexpr const char* kTag = "AI-VIDEOQUALITY ";
+#include "util/TimeUtil.h"
+#include "util/UuidUtil.h"
 
 namespace cosmo {
 
-AiVideoQuality::~AiVideoQuality() {
-    LOG_INFO("{}[{} {}] Stop", kTag, GetTaskId(), GetFlowActionId());
-    Stop();
-    LOG_INFO("{}[{} {}] Delete", kTag, GetTaskId(), GetFlowActionId());
+AiVideoQuality::AiVideoQuality(const std::string& task, ActionNode& action_param,
+                               const std::string& channel_id)
+    : AlgActionBase(AlgActionType::AlgActionAiVideoQuality, action_param, channel_id, task) {
+    data_queue->SetMaxSize(1);
 }
 
-AiVideoQuality::AiVideoQuality(const std::string& task, ActionNode& action_param)
-    : AlgActionBase(AlgActionType::AlgActionAiVideoQuality, action_param, "", task) {
-    for (const auto& action_param_iter : action_param.configObject.params) {
-        if (key::diagnosis::TYPE == action_param_iter.key.ToString()) {
-            auto value = util::ParseInt(action_param_iter.value);
-            if (IsValidVideoQualityType(value)) {
-                params_.type = static_cast<AiVideoQualityType>(value);
-                LOG_INFO("{}[{} {}] Set {} To {} ", kTag, GetTaskId(), GetFlowActionId(),
-                         action_param_iter.key, action_param_iter.value);
-            } else {
-                LOG_INFO("{}[{} {}] Set {} To {} Failed", kTag, GetTaskId(), GetFlowActionId(),
-                         action_param_iter.key, action_param_iter.value);
-            }
-        } else if (key::diagnosis::THRESHOLD == action_param_iter.key.ToString()) {
-            auto value = util::ParseFloat(action_param_iter.value);
-            if ((value >= 0.0f) && (value <= 1.0f)) {
-                params_.threshold = value;
-                LOG_INFO("{}[{} {}] Set {} To {} ", kTag, GetTaskId(), GetFlowActionId(),
-                         action_param_iter.key, action_param_iter.value);
-            } else {
-                LOG_INFO("{}[{} {}] Set {} To {} Failed", kTag, GetTaskId(), GetFlowActionId(),
-                         action_param_iter.key, action_param_iter.value);
-            }
-        } else if (key::diagnosis::THRESHOLD_EXT == action_param_iter.key.ToString()) {
-            auto value = util::ParseFloat(action_param_iter.value);
-            if ((value >= 0.0f) && (value <= 1.0f)) {
-                params_.threshold_ext = value;
-                LOG_INFO("{}[{} {}] Set {} To {} ", kTag, GetTaskId(), GetFlowActionId(),
-                         action_param_iter.key, action_param_iter.value);
-            } else {
-                LOG_INFO("{}[{} {}] Set {} To {} Failed", kTag, GetTaskId(), GetFlowActionId(),
-                         action_param_iter.key, action_param_iter.value);
-            }
-        }
-    }
-    LOG_INFO("{}[{} {}] Init type:{} threshold:{} thresholdExt:{}", kTag, GetTaskId(), GetFlowActionId(),
-             static_cast<int>(params_.type), params_.threshold, params_.threshold_ext);
+AiVideoQuality::~AiVideoQuality() {
+    Stop();
 }
 
 bool AiVideoQuality::Start() {
-    if (!AlgActionBase::Start()) {
+    if (!channel.empty() && !AiSdkInit())
         return false;
-    }
-    static_cast<void>(AiSdkInit());
+    if (!AlgActionBase::Start())
+        return false;
+    if (channel.empty())
+        action_status = util::ErrorEnum::NotImplement;
     return true;
 }
 
 bool AiVideoQuality::AiSdkInit() {
-    action_status = util::ErrorEnum::NotImplement;
-    if (!unsupported_reported_.exchange(true, std::memory_order_relaxed)) {
-        LOG_WARN("{}[{} {}] Video quality analysis is not implemented; frames will be dropped", kTag,
-                 GetTaskId(), GetFlowActionId());
-    }
-    return false;
-}
-
-bool AiVideoQuality::AnalysisKey(const MsgDynamicKeyValue& param) {
-    if (param.keys.empty()) {
-        LOG_WARN(
-            "ModifyParam "
-            "[{} {}] param.keys is Empty",
-            GetTaskId(), GetFlowActionId());
+    if (channel.empty()) {
+        action_status = util::ErrorEnum::NotImplement;
         return false;
     }
-    if (param.keys.size() != 3) {
-        LOG_DEBUG(
-            "ModifyParam "
-            "[{} {}] Set {} Failed. key size:{}",
-            GetTaskId(), GetFlowActionId(), param.key, param.keys.size());
-        return false;
-    }
-
-    if (key::AI_PARAM != param.keys[0]) {
-        LOG_DEBUG(
-            "ModifyParam "
-            "[{} {}] param.keys[0] is Not {}",
-            GetTaskId(), GetFlowActionId(), key::AI_PARAM);
-        return false;
-    }
-
-    if (key::diagnosis::VIDEO_DIAGNOSIS != param.keys[1]) {
-        LOG_DEBUG(
-            "ModifyParam "
-            "[{} {}] param.keys[0] is Not {}",
-            GetTaskId(), GetFlowActionId(), key::diagnosis::VIDEO_DIAGNOSIS);
-        return false;
-    }
-
-    if (param.keys[2] == key::diagnosis::THRESHOLD) {
-        auto value = util::ParseFloat(param.value);
-        if ((value >= 0.0f) && (value <= 1.0f)) {
-            params_.threshold = value;
-            LOG_INFO(
-                "ModifyParam "
-                "[{} {}] Set {} To {} ",
-                GetTaskId(), GetFlowActionId(), param.key, param.value);
-        } else {
-            LOG_INFO(
-                "ModifyParam "
-                "[{} {}] Set {} To {} Failed",
-                GetTaskId(), GetFlowActionId(), param.key, param.value);
+    // Legacy per-defect SDK parameters have no equivalent in the native monitor.
+    for (const auto& param : action_node.configObject.params) {
+        const auto key_name = param.key.ToString();
+        const auto leaf     = key_name.substr(key_name.find_last_of('.') + 1);
+        if (leaf == key::diagnosis::TYPE || leaf == key::diagnosis::THRESHOLD ||
+            leaf == key::diagnosis::THRESHOLD_EXT) {
+            LOG_WARN("[VideoHealth] {} unsupported legacy parameter {}", channel, key_name);
+            action_status = util::ErrorEnum::NotImplement;
+            return false;
         }
-    } else if (param.keys[2] == key::diagnosis::THRESHOLD_EXT) {
-        auto value = util::ParseFloat(param.value);
-        if ((value >= 0.0f) && (value <= 1.0f)) {
-            params_.threshold_ext = value;
-            LOG_INFO(
-                "ModifyParam "
-                "[{} {}] Set {} To {} ",
-                GetTaskId(), GetFlowActionId(), param.key, param.value);
-        } else {
-            LOG_INFO(
-                "ModifyParam "
-                "[{} {}] Set {} To {} Failed",
-                GetTaskId(), GetFlowActionId(), param.key, param.value);
-        }
-    } else {
-        return false;
     }
-
     return true;
 }
 
-// Modify param based on existing
-bool AiVideoQuality::ModifyParam(const std::string& /*channel_id*/, const std::string& /*task_id*/,
-                                 std::vector<MsgDynamicKeyValue>& params) {
-    std::lock_guard<std::shared_mutex> lock(mtx);
-    for (const auto& param : params) {
-        AnalysisKey(param);
-    }
-
-    return false;
+void AiVideoQuality::ResetStateOnRestart() {
+    std::atomic_store(&snapshot_, VideoHealthStatusPtr{});
 }
 
-// Set param - clear old, set new fully
-bool AiVideoQuality::SetParam(const std::string& /*channel_id*/, const std::string& /*task_id*/,
-                              std::vector<MsgDynamicKeyValue>& params) {
-    std::lock_guard<std::shared_mutex> lock(mtx);
-    // Clear params first
-    params_ = {};
-    for (const auto& param : params) {
-        AnalysisKey(param);
-    }
-
-    return false;
+VideoHealthStatusPtr AiVideoQuality::Snapshot() const {
+    return std::atomic_load(&snapshot_);
 }
 
-// Set area - clear old, set new fully
-bool AiVideoQuality::SetArea(const std::string& /*channel_id*/, const std::string& /*task_id*/,
-                             std::vector<MsgTaskArea>& /*areas*/,
-                             std::vector<MsgTaskArea>& /*shielded_areas*/) {
+void AiVideoQuality::HandFrame(AlgDataPtr data) {
+    if (channel.empty()) {
+        action_status = util::ErrorEnum::NotImplement;
+        return;
+    }
+    if (!data || data->dataType != AlgDataType::TaskDataAiVideoQuality || !data->videoHealth ||
+        data->channelId != channel || data->taskId != task_id) {
+        action_status = util::ErrorEnum::FlowDataInvalid;
+        return;
+    }
+    std::atomic_store(&snapshot_, data->videoHealth);
+    action_status = Record(*data->videoHealth) ? util::ErrorEnum::Success : util::ErrorEnum::Failed;
+}
+
+void AiVideoQuality::Stop() {
+    AlgActionBase::Stop();
+    Record(VideoHealthStatus{});
+}
+
+bool AiVideoQuality::Record(const VideoHealthStatus& status) {
+    if (!action_alg)
+        return true;
+    std::lock_guard<std::mutex> lock(incident_mutex_);
+    const auto wall = util::GetMilliseconds();
+    try {
+        const bool ok = incident_.Observe(
+            status, wall, util::GetMillisecondsFromSteadyClock(),
+            [this, wall](const auto& event) { return Persist(event, wall); },
+            [] { return util::GenerateUUID(); });
+        if (!ok)
+            LOG_WARN("[VideoHealth] {} alarm insert failed", channel);
+        return ok;
+    } catch (const std::exception& e) {
+        LOG_WARN("[VideoHealth] {} alarm store failed: {}", channel, e.what());
+        return false;
+    }
+}
+
+bool AiVideoQuality::Persist(const video_health::Transition& event, int64_t wall) {
+    CMsgOnEventsReq message;
+    message.messageId      = event.phase == "raised" ? event.incidentId : util::GenerateUUID();
+    message.recordId       = event.incidentId;
+    message.taskId         = task_id;
+    message.videoChannelId = channel;
+    message.channelName    = channel_name_;
+    message.timestamp      = std::to_string(wall);
+    message.itimestamp     = wall;
+    message.algorithmCode = message.algorithmId = action_alg->algorithmCode;
+    message.algorithmName                       = action_alg->algorithmName;
+    message.category                            = action_alg->category;
+    message.bHaveProperty                       = true;
+    message.property.videoHealth                = {{"phase", event.phase},
+                                                   {"reason", event.reason},
+                                                   {"incidentId", event.incidentId},
+                                                   {"startedAtMs", event.startedAtMs},
+                                                   {"durationMs", event.durationMs}};
+
+    if (event.phase == "raised" && (event.reason == "blur" || event.reason == "obstruction")) {
+        if (const auto snapshot = Snapshot()) {
+            auto& evidence                  = message.property.videoHealth;
+            evidence["detailRatio"]         = snapshot->detailRatio;
+            evidence["highFrequencyRatio"]  = snapshot->highFrequencyRatio;
+            evidence["lostTextureFraction"] = snapshot->lostTextureFraction;
+        }
+    }
+
+    AlarmRecordUnit record;
+    record.id             = message.messageId;
+    record.category       = message.category;
+    record.videoChannelId = channel;
+    record.channelName    = channel_name_;
+    record.timestamp      = wall;
+    record.algorithmId    = message.algorithmId;
+    record.algorithmName  = message.algorithmName;
+    record.trackId        = event.incidentId;
+    record.extraFiles     = "[]";
+    record.targets        = "[]";
+    record.property       = nlohmann::json(message.property).dump();
+    auto& registry        = service::ServiceRegistry::Instance();
+    if (!registry.Get<service::IAlarmRecordService>().Insert(record))
+        return false;
+    // A notification failure must never duplicate an already committed event.
+    try {
+        auto& notifier = registry.Get<service::IEventNotifier>();
+        notifier.WebSocketEventPush(message);
+        notifier.EventPush(message);
+    } catch (const std::exception& e) {
+        LOG_WARN("[VideoHealth] {} notification failed: {}", channel, e.what());
+    }
     return true;
 }
 
-void AiVideoQuality::HandFrame(AlgDataPtr /*in_data*/) {
-    static_cast<void>(AiSdkInit());
-}
-
-MsgOverviewMem AiVideoQuality::GetOverviewInfo(const std::string& /*channel_id*/,
-                                               const std::string& /*task_id*/, int64_t /*strm_index*/,
-                                               int64_t /*from*/, int64_t /*to*/) {
-    return {};
+void AiVideoQuality::QueueStatus(std::vector<AlgActionDataQueueStatus>& statuses, unsigned int duration_sec) {
+    const auto before = statuses.size();
+    AlgActionBase::QueueStatus(statuses, duration_sec);
+    if (before == statuses.size() || channel.empty())
+        return;
+    statuses.back().channelIds.push_back(channel);
+    statuses.back().videoHealth = Snapshot();
 }
 }  // namespace cosmo

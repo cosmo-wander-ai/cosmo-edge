@@ -1,4 +1,5 @@
 #include <atomic>
+#include <memory>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -10,6 +11,7 @@
 #include "support/MockDefaults.h"
 #include "support/ScopedServiceOverride.h"
 #include "util/ErrorCode.h"
+#include "util/dto/VideoHealthStatus.h"
 
 using namespace cosmo::service;
 
@@ -249,18 +251,21 @@ TEST_CASE("TaskServiceImpl: queue DTOs append complete snapshots in source order
     first.actionStatus                      = cosmo::util::ErrorEnum::ActionReady;
     first.queueStatus                       = {"input", 2, 3, {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}};
     first.durationInfos.emplace_back().name = "processing";
+    first.videoHealth                       = std::make_shared<const cosmo::VideoHealthStatus>();
     service.rows.back().actionId            = "second";
     service.QueueStatusDto(result, 7);
 
     REQUIRE(result.size() == 3);
     CHECK(result.front().actionId == "existing");
     CHECK(result.back().actionId == "second");
+    CHECK_FALSE(result.back().videoHealth);
     const auto& dto = result[1];
     CHECK(dto.channelIds == first.channelIds);
     CHECK(dto.taskIds == first.taskIds);
     CHECK(dto.actionId == first.actionId);
     CHECK(dto.alarmCount == first.alarmCount);
     CHECK(dto.actionStatus == first.actionStatus);
+    CHECK(dto.videoHealth == first.videoHealth);
     REQUIRE(dto.durationInfos.size() == 1);
     CHECK(dto.durationInfos.front().name == "processing");
     const auto& queue = dto.queueStatus;

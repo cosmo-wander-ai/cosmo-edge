@@ -231,6 +231,7 @@ void AlgActionBase::run() {
     static constexpr int kMaxConsecutiveErrors = 10;
     while (running) {
         try {
+            OnTick();
             auto decData = data_queue->Pop();
             if (decData) {
                 auto fpsResult = input_fps_calc.FpsWithFrame();

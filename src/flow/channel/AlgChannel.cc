@@ -6,6 +6,7 @@
 #include "util/Log.h"
 #include "util/ProcessShutdown.h"
 #include "util/SafeParse.h"
+#include "util/dto/ActionCodes.h"
 #include "util/dto/CameraMsgTypes.h"
 
 static constexpr const char* kTag = "ALGCHANNEL ";
@@ -13,6 +14,7 @@ namespace cosmo {
 
 AlgChannel::~AlgChannel() {
     Quit();
+    AlgActionBase::Stop();
     LOG_INFO("Channel:{} Delete", channel);
 }
 
@@ -20,13 +22,16 @@ AlgChannel::AlgChannel(const std::string& channel_id, const std::string& init_ta
                        const std::string& url)
     : AlgActionBase(AlgActionType::AlgActionChannelData, action, channel_id, ""),
       url_(url),
-      demuxer_(channel_id, url),
+      health_(channel_id),
+      demuxer_(channel_id, url, &health_),
       decoder_(*this, channel_id) {
     AddTask(init_task_id);
     LOG_INFO("Channel:{}/{} Init", channel, init_task_id);
 }
 
 bool AlgChannel::RegistTaskQueue(AlgTaskUnit& param) {
+    if (param.actionId == AAVideoDiagnosis_Code)
+        return health_.Subscribe(param);
     if (AlgDataType::ChannelDataOrig == param.dataType) {
         return demuxer_.RegistProcQueue(param);
     }
@@ -35,6 +40,8 @@ bool AlgChannel::RegistTaskQueue(AlgTaskUnit& param) {
 }
 
 bool AlgChannel::RemoveTaskQueue(AlgTaskUnit& param) {
+    if (param.actionId == AAVideoDiagnosis_Code)
+        return health_.Unsubscribe(param);
     if (AlgDataType::ChannelDataOrig == param.dataType) {
         return demuxer_.RemoveProcQueue(param);
     }
@@ -45,7 +52,7 @@ bool AlgChannel::RemoveTaskQueue(AlgTaskUnit& param) {
 int AlgChannel::ForceRemoveByTaskId(const std::string& target_task_id) {
     // AlgChannel routes queues to either demuxer or decoder distributors,
     // so we must clean both to catch any stale entries.
-    int count = 0;
+    int count = health_.RemoveTask(target_task_id);
     count += demuxer_.ForceRemoveByTaskId(target_task_id);
     count += decoder_.ForceRemoveByTaskId(target_task_id);
     return count;
@@ -143,6 +150,8 @@ VideoFramePtr AlgChannel::CaptureImage(int timeout_ms) {
 // Modify parameters incrementally on existing values.
 bool AlgChannel::ModifyParam(const std::string& /*channel_id*/, const std::string& /*param_task_id*/,
                              std::vector<MsgDynamicKeyValue>& params) {
+    if (!health_.Configure(params))
+        return false;
     int failed_count = 0;
     for (const auto& param : params) {
         if (key::CHANNEL_URL == param.key.ToString()) {
@@ -218,6 +227,7 @@ void AlgChannel::Quit() {
         demuxer_.RemoveProcQueue(regist_task_);
         decoder_.Stop();
         demuxer_.Stop();
+        health_.End();
     }
 }
 // Stop action base consumer thread (task-level stop).

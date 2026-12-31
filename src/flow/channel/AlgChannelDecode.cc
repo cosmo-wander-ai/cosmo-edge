@@ -264,6 +264,7 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
 
     duration_stat_.BeginSample();
     bool is_decode_ret = false;
+    channel_inst_.health_.DecodeInput(video_frame->stream_idx);
     FrameInfoSave(video_frame);
     media::DecodedVideoFrame decoded_frame;
 #ifdef TEST_NO_DECODER
@@ -321,6 +322,7 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
     const int64_t output_timestamp    = matched_frame_info ? frame_info.timestamp : util::GetMilliseconds();
     const int64_t output_stream_index = matched_frame_info ? frame_info.streamIndex : video_frame->stream_idx;
 
+    const bool sample_due = channel_inst_.health_.Decoded(output_stream_index);
     AlgFrameDistributionPlan task_plan;
     const bool prepared_task_distribution = decoded_frame.IsDeferred();
     if (prepared_task_distribution) {
@@ -342,7 +344,7 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
     constexpr bool prepared_viewer_distribution = false;
 #endif
 
-    const bool host_frame_required = !decoded_frame.IsDeferred() || !task_plan.Empty() ||
+    const bool host_frame_required = sample_due || !decoded_frame.IsDeferred() || !task_plan.Empty() ||
                                      !viewer_plan.empty() || NeedsHostFrame(output_stream_index);
     if (!host_frame_required) {
         decoded_frame.Discard();
@@ -406,6 +408,8 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
         return;
     }
 
+    if (sample_due)
+        channel_inst_.health_.Offer(output_frame);
     if constexpr (prepared_viewer_distribution) {
         DistributePreparedViewer(viewer_plan, output_frame);
     } else {

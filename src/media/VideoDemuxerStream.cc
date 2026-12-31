@@ -353,6 +353,7 @@ namespace media {
             key_frame_detected_ = packet.flags & AV_PKT_FLAG_KEY;
             if (!key_frame_detected_) {
                 av_packet_unref(&packet);
+                pkt->stream_idx = local_loop_candidate_ ? local_logical_stream_ : stream_opened_cnt_;
                 return ReadFrameStatus::NotGetIFrame;
             }
             LOG_INFO("{}{} detected key frame.", kTag, util::RedactRtspUrl(filename_));
