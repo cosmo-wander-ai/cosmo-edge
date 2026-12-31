@@ -109,7 +109,10 @@ const playerContext = {
   strokeRect(...rect) { visiblePaths.push([['strokeRect', ...rect]]) },
   save() {}, restore() {}, rect() {}, clip() {}
 }
-const video = { style: {}, duration: 5, videoWidth: 1920, videoHeight: 1080, paused: true, play() {}, remove() {} }
+const video = {
+  style: {}, duration: 5, videoWidth: 1920, videoHeight: 1080, paused: true, play() {}, remove() {},
+  removeAttribute(key) { delete this[key] }, load() { this.released = !this.src }
+}
 const canvas = { style: {}, getContext: () => playerContext, remove() {} }
 const player = await mountComponent('components/videoPlaying265.vue', {
   props: { visible: true, url: 'recording.mp4', structureDataUrl: 'recording.json' },
@@ -118,7 +121,7 @@ const player = await mountComponent('components/videoPlaying265.vue', {
     document: { createElement: tag => ({ video, canvas })[tag] },
     fetch: async () => ({ json: async () => recording }),
     setInterval(callback) { tick = callback; return 1 },
-    clearInterval() {}
+    clearInterval() { tick = null }
   }
 })
 const [dialog] = player.all(node => node.type === 'el-dialog')
@@ -138,6 +141,14 @@ assert.deepEqual(visiblePaths.slice(0, 3), staticPaths, 'target frame must prese
 assert.equal(visiblePaths.length, 4, 'target frame must also draw the oriented target')
 tick()
 assert.deepEqual(visiblePaths, staticPaths, 'empty frame must clear the previous target only')
+dialog.props['before-close'](() => {})
+assert.equal(tick, null)
+assert.equal(video.released, true)
+assert.equal(video.onloadedmetadata, null)
+dialog.props.onOpened()
+const loadingOverlay = video.onloadedmetadata()
 player.unmount()
+await loadingOverlay
+assert.equal(tick, null, 'late metadata must not restart playback after unmount')
 
 console.log('Target geometry checks passed (image and recorded-video geometry, source scaling, letterbox clipping, legacy and malformed fallback, empty-frame region preservation).')

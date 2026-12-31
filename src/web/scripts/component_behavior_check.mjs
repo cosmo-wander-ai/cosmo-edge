@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { h, reactive } from 'vue'
+import { getCurrentInstance, h, reactive } from 'vue'
 import { mountComponent } from './helpers/mount_behavior_component.mjs'
 
 const parameter = await mountComponent('views/gam/countManagement/arrangeDetail/flow/ParameterSetting.vue', {
@@ -73,6 +73,32 @@ for (const platform of ['1', '-1', null, '15']) {
   }
 }
 
+const dependent = await mountComponent('views/gam/taskManager/editTask/dynamicForm.vue', {
+  props: { modelValue: [
+    { key: 'mode', type: 'switch', value: '0', isColumn: true },
+    { key: 'level', type: 'slider', value: '3', range: '2,8', isColumn: true, dependsOn: { key: 'mode', value: 1 } },
+    { key: 'flags', type: 'check', options: [], value: [], isColumn: true, dependsOn: { key: 'mode', value: 1 } },
+    { key: 'extra', type: 'text', value: 'hidden', isColumn: true, senior: 1, channelEditable: true }
+  ] },
+  mocks: { './distanceDialog.vue': { default: { render: () => null } } }
+})
+try {
+  const child = () => dependent.all(n => n.type === 'el-form' && n.props.model?.key === 'level')[0]
+  assert.equal(child().props.disabled, true)
+  assert.equal(dependent.all(n => n.type === 'el-input').length, 0)
+  dependent.all(n => n.type === 'el-switch')[0].props.activate('1')
+  await dependent.settle()
+  assert.equal(child().props.disabled, false)
+  assert.equal(dependent.all(n => n.type === 'el-checkbox-group')[0].props.min, 1)
+  const slider = dependent.all(n => n.type === 'el-slider')[0].props
+  assert.deepEqual([slider.min, slider.max], [2, 8])
+  slider.activate(6)
+  dependent.instance.$.props.isHigher = true
+  await dependent.settle()
+  assert.equal(dependent.all(n => n.type === 'el-input')[0].props.modelValue, 'hidden')
+  assert.equal(dependent.instance.collect().find(p => p.key === 'level').value, 6)
+} finally { dependent.unmount() }
+
 // Exercise the real SFC across parent echoes, external replacements and resets.
 const formEvents = []
 const editing = await mountComponent('views/gam/taskManager/editTask/dynamicForm.vue', {
@@ -109,6 +135,51 @@ try {
   await editing.settle()
   assert.equal(editing.instance.collect().length, 0, 'empty replacement clears the draft')
 } finally { editing.unmount() }
+
+const speakerCalls = []
+const sound = await mountComponent('views/box/peripheralManagement/sound/index.vue', {
+  mocks: { '@/components/TopBar.vue': { default: { render: () => null } }, moment: { default: null } },
+  wrap: component => ({
+    setup() {
+      getCurrentInstance().appContext.app.component('el-table-column', {
+        render() { return this.$slots.default?.({ row: { devId: 'speaker' }, $index: 0 }) }
+      })
+      return () => h(component)
+    }
+  }),
+  api: {
+    queryNetCard: async () => ({ resData: { netCardList: [] } }),
+    queryAudioDevice: async () => ({ resData: { audioDevList: [], totalCount: 0 } }),
+    queryAudioFile: async () => ({ resData: { audioFileList: [] } }),
+    testAudioDevice: async params => { speakerCalls.push(JSON.parse(JSON.stringify(params))) }
+  }
+})
+try {
+  const testButtons = () => sound.all(n => n.type === 'el-button' && n.children.some(c => c.text === 'action.test'))
+  testButtons()[0].props.onClick()
+  await sound.settle()
+  const controls = key => sound.all(n => n.type === 'el-form-item' && n.props.prop === key)
+  for (const [key, min, max] of [['audioDevVolume', 1, 100], ['audioDevDuration', 60, 600],
+    ['audioDevPlayCount', 1, 100], ['audioDevPlayInterval', 1, 60]]) {
+    assert.equal(controls(key).length, 2)
+    for (const field of controls(key)) {
+      const pattern = field.props.rules[1].pattern
+      assert.deepEqual([min - 1, min, max, max + 1].map(n => pattern.test(String(n))), [false, true, true, false])
+    }
+  }
+  const [audio, speech] = controls('audioDevVolume').map(n => sound.all(c => c.type === 'el-input', n)[0])
+  audio.props.activate('72')
+  await sound.settle()
+  assert.equal(speech.props.modelValue, '50')
+  testButtons()[1].props.onClick()
+  sound.all(n => n.type === 'el-tabs')[0].props['onUpdate:modelValue']('second')
+  await sound.settle()
+  testButtons()[1].props.onClick()
+  assert.deepEqual(speakerCalls, [
+    { operation: 1, devSn: 'speaker', data: '', volume: 72, duration: 60, times: 1, gap: 1 },
+    { operation: 2, devSn: 'speaker', data: '', volume: 50, duration: 60, times: 1, gap: 1, speed: 50, tone: 0 }
+  ])
+} finally { sound.unmount() }
 
 const parentConfig = reactive({
   channelId: 'channel-parent',

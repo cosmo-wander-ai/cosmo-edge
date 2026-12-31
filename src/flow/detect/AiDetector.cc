@@ -213,7 +213,7 @@ bool AiDetector::AiSdkInit() {
     }
     LOG_INFO("{}cfgPath:{}, modelPath:{}", kTag, cfgPath, modelPath);
     detector_ = std::make_shared<AiDetectorUnify>(alg_code_, cfgPath, modelPath);
-    auto ret  = detector_->Init(input_size_);
+    auto ret  = detector_->InitForVideo(input_size_);
     if (util::ErrorEnum::Success != ret) {
         detector_.reset();
         detector_     = nullptr;

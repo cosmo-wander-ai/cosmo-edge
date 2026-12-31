@@ -12,7 +12,7 @@ const inert = { default: { render: () => null } }
 const route = { query: { modelCode: 'fixture-model' } }
 const componentMocks = {
   'vue-router': { useRoute: () => route, useRouter: () => ({ back() {} }) },
-  './ParamsConfig.vue': inert,
+  '@element-plus/icons-vue': { ArrowDown: 'arrow-down', CircleClose: 'circle-close' },
   './configFLow.vue': inert
 }
 
@@ -46,6 +46,30 @@ for (const platform of ['bm1688', 'cv186x', 'x86']) {
     assert.deepEqual(result.models[0].inputs, config.models[0].inputs)
     assert.deepEqual(result.models[0].outputs, config.models[0].outputs)
     assert.deepEqual(result.models[0].params, config.models[0].params)
+
+    const field = key => view.all(n => n.type === 'el-form-item' && n.props.label === 'glossary.' + key)[0]
+    const control = (key, type) => view.all(n => n.type === type, field(key))[0].props
+    assert.equal(control('modelInputSize', 'el-input').disabled, true)
+    const headers = view.all(n => n.props.class === 'card-header')
+    headers[1].props.onClick()
+    await view.settle()
+    assert.ok(view.all(n => n.props.class === 'collapse-icon rotated').length >= 2)
+    control('confidenceThreshold', 'el-slider').activate(0.37)
+    control('colorChannel', 'el-radio-group').activate(!config.models[0].params.is_bgr)
+    control('normalizeMean', 'el-input').activate('[1,2,3]')
+    await view.settle()
+    control('paddingColor', 'el-input').activate('[invalid')
+    await view.settle()
+    assert.equal(control('paddingColor', 'el-input').modelValue, JSON.stringify(config.models[0].params.padding_color))
+    save.props.onClick()
+    await view.settle()
+    const edited = JSON.parse(saved[1].configJson)
+    assert.deepEqual(edited.models[0].params, {
+      ...config.models[0].params, confidence_threshold: 0.37,
+      is_bgr: !config.models[0].params.is_bgr, normalize_mean: [1, 2, 3]
+    })
+    assert.deepEqual(edited.labels, result.labels)
+
     const exportButton = view.all((n) => n.type === 'el-button' && text(n).includes('action.export'))[0]
     assert.equal(exportButton.props.disabled, true, 'preset export policy remains enforced')
   } finally { view.unmount() }

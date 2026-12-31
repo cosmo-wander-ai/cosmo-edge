@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <nlohmann/json_fwd.hpp>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -15,7 +16,7 @@ namespace cosmo {
 struct SecondaryClassifierConfig {
     bool enabled           = false;
     std::string target     = "secondary";  // "primary" (detection score) | "secondary" (attached scores)
-    std::string blend_mode = "linear";     // "linear" | "geometric"
+    std::string blend_mode = "linear";     // "linear" | "geometric" | "logit"
     std::string config_path;
     std::string model_path;
     float min_score      = 0.0f;             // primary detection score gate
@@ -33,6 +34,9 @@ struct SecondaryClassifierConfig {
 // Returns std::nullopt with non-empty error_out when malformed or referenced files are missing.
 std::optional<SecondaryClassifierConfig> LoadSecondaryClassifierConfig(const std::string& detector_cfg_path,
                                                                        std::string& error_out);
+std::optional<SecondaryClassifierConfig> ParseSecondaryClassifierConfig(const nlohmann::json& doc,
+                                                                        const std::string& detector_cfg_path,
+                                                                        std::string& error_out);
 
 // Expands a detection ROI according to crop_scale and crop_margins, clamped to [0, img_w] x [0, img_h].
 util::Box ExpandSecondaryCropBox(const util::Box& box, int img_w, int img_h,

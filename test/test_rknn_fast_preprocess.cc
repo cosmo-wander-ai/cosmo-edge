@@ -7,13 +7,16 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "nn/core/inference_pipeline_metrics.h"
 #include "nn/core/shared_resource.h"
+#include "nn/device/rknn/rknn_device.h"
 #include "nn/device/rknn/rknn_grid_sample.h"
 #include "nn/device/rknn/rknn_net_node.h"
 #include "nn/device/rknn/rknn_preprocess_node.h"
@@ -69,6 +72,21 @@ TEST_CASE("DINO grid samples retain heads and channels with zero padding", "[nn]
     cosmo::nn::SampleDinoGrid(input.data(), grid.data(), output.data(), 2, 2, 2, 2, 4);
     const std::array<float, 16> expected{2.5f, 1,     0.25f, 0, 6.5f, 5,     1.25f, 0,
                                          12,   10.5f, 3,     0, 16,   14.5f, 4,     0};
+    CHECK(output == expected);
+}
+
+TEST_CASE("DINO grid samples retain zero padding on rectangular features", "[nn][rknn][dino-grid]") {
+    const std::array<float, 12> input{1, 2, 3, 4, 5, 6, 10, 20, 30, 40, 50, 60};
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const std::array<float, 22> grid{
+        0, 0, -1, 0, 1, 0, 0, -1, 0, 1, -1, 1, 1, -1, 2, 0, nan, 0, 0, inf, -inf, 0,
+    };
+    std::array<float, 22> output{};
+    cosmo::nn::SampleDinoGrid(input.data(), grid.data(), output.data(), 1, 2, 2, 3, grid.size() / 2);
+    const std::array<float, 22> expected{
+        3.5f, 1.25f, 2.25f, 1, 2.5f, 1, 0.75f, 0, 0, 0, 0, 35, 12.5f, 22.5f, 10, 25, 10, 7.5f, 0, 0, 0, 0,
+    };
     CHECK(output == expected);
 }
 
@@ -313,33 +331,24 @@ TEST_CASE("RKNN bound input switch defaults on and supports explicit rollback", 
 TEST_CASE("RKNN core scheduling maps explicit and split modes deterministically",
           "[nn][rknn][core-scheduling]") {
     using namespace cosmo::nn;
-    bool valid = false;
-    CHECK(ParseRknnCoreMode(" auto ", &valid) == RknnCoreMode::Auto);
-    CHECK(valid);
-    CHECK(ParseRknnCoreMode("CORE0", &valid) == RknnCoreMode::Core0);
-    CHECK(valid);
-    CHECK(ParseRknnCoreMode("core_1", &valid) == RknnCoreMode::Core1);
-    CHECK(valid);
-    CHECK(ParseRknnCoreMode("dual", &valid) == RknnCoreMode::Core01);
-    CHECK(valid);
-    CHECK(ParseRknnCoreMode("split", &valid) == RknnCoreMode::Split);
-    CHECK(valid);
-    CHECK(ParseRknnCoreMode("unsupported", &valid) == RknnCoreMode::Auto);
-    CHECK_FALSE(valid);
-
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Auto, 7) == RKNN_NPU_CORE_AUTO);
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Core0, 7) == RKNN_NPU_CORE_0);
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Core1, 7) == RKNN_NPU_CORE_1);
+    CHECK(ResolveRknnCoreMask(RknnCoreMode::Core2, 7) == RKNN_NPU_CORE_2);
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Core01, 7) == RKNN_NPU_CORE_0_1);
+    CHECK(ResolveRknnCoreMask(RknnCoreMode::Core012, 7) == RKNN_NPU_CORE_0_1_2);
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Split, 0) == RKNN_NPU_CORE_0);
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Split, 1) == RKNN_NPU_CORE_1);
     CHECK(ResolveRknnCoreMask(RknnCoreMode::Split, 2) == RKNN_NPU_CORE_0);
     CHECK_FALSE(ShouldConfigureRknnCoreMask(RknnCoreMode::Auto));
     CHECK(ShouldConfigureRknnCoreMask(RknnCoreMode::Core0));
     CHECK(ShouldConfigureRknnCoreMask(RknnCoreMode::Core1));
+    CHECK(ShouldConfigureRknnCoreMask(RknnCoreMode::Core2));
     CHECK(ShouldConfigureRknnCoreMask(RknnCoreMode::Core01));
+    CHECK(ShouldConfigureRknnCoreMask(RknnCoreMode::Core012));
     CHECK(ShouldConfigureRknnCoreMask(RknnCoreMode::Split));
     CHECK(std::string(RknnCoreModeName(RknnCoreMode::Core01)) == "core0_1");
+    CHECK(std::string(RknnCoreModeName(RknnCoreMode::Core2)) == "core2");
 }
 
 TEST_CASE("RKNN MPP DMA-BUF switch defaults on and supports explicit rollback", "[nn][rknn][mpp-dmabuf]") {
@@ -1006,6 +1015,52 @@ TEST_CASE("RKNN native input failure is bounded while host RGA keeps processing 
         crop_node.SetSharedResource(&resource);
         crop_node.LoadParam(&param);
         REQUIRE(bool(crop_node.InferTopShapes()));
+
+        constexpr std::string_view chip = COSMO_RKNN_TARGET_CHIP;
+        const int roi_width = (chip == "rk3576" || chip == "rk3588") ? GENERATE(640, 623, 68, 64, 55) : width;
+        CAPTURE(roi_width, force_import_failure);
+        if (roi_width != width) {
+            // Vertical and horizontal stripes reveal a one-pixel shift on either axis.
+            // The ROI ends exactly at the bottom right corner of the NV12 source.
+            const int y = roi_width == 64 ? 10 : 9;
+            const std::array<int32_t, 4> roi{width - roi_width, y, roi_width, height - y};
+            std::copy(roi.begin(), roi.end(), static_cast<int32_t*>(rect->GetHandle().base));
+            auto* rgb = static_cast<uint8_t*>(host->GetHandle().base);
+            REQUIRE(mpp_buffer_sync_begin(native.buffer) == MPP_OK);
+            for (int i = 0; i < width * height; ++i) {
+                const bool white = (i < width * height / 2 ? i : i / width) % 2 == 0;
+                yuv[i]           = white ? 235 : 16;
+                std::fill_n(rgb + 3 * i, 3, white ? 255 : 0);
+            }
+            REQUIRE(mpp_buffer_sync_end(native.buffer) == MPP_OK);
+            handle.native_image.color_space = NativeImageColorSpace::Bt601;
+            handle.native_image.color_range = NativeImageColorRange::Limited;
+            image->SetHandle(handle);
+            const auto desc = PackedImageDesc(384, 384, IMAGE_RGB);
+            std::vector<std::shared_ptr<Blob>> reference{std::make_shared<Blob>(desc, true)};
+            std::vector<std::shared_ptr<Blob>> actual{std::make_shared<Blob>(desc, true)};
+            std::vector<std::shared_ptr<Blob>> packed{host}, borrowed{image}, rects{rect};
+            REQUIRE(bool(crop_node.Forward(packed, rects, reference)));
+            const auto before = GetInferencePipelineMetrics().Snapshot();
+            REQUIRE(bool(crop_node.Forward(borrowed, rects, actual)));
+            const auto after = GetInferencePipelineMetrics().Snapshot();
+            CHECK(host_requests == (force_import_failure ? 1 : 0));
+            CHECK(after.rknn_rga_crop_dmabuf_frames - before.rknn_rga_crop_dmabuf_frames ==
+                  (force_import_failure ? 0 : 1));
+            CHECK(after.rknn_rga_crop_host_fallbacks - before.rknn_rga_crop_host_fallbacks <=
+                  (force_import_failure ? 1 : 0));
+            if (!force_import_failure) {
+                const bool narrow = chip == "rk3588" && roi_width < 68;
+                CHECK(after.rknn_cpu_crop_resize_fallback_calls -
+                          before.rknn_cpu_crop_resize_fallback_calls ==
+                      static_cast<uint64_t>(narrow));
+            }
+            const auto* expected = static_cast<const uint8_t*>(reference[0]->GetHandle().base);
+            const auto* result   = static_cast<const uint8_t*>(actual[0]->GetHandle().base);
+            CHECK(std::equal(expected, expected + 384 * 384 * 3, result,
+                             [](int a, int b) { return std::abs(a - b) <= 2; }));
+            return;
+        }
     }
     BlobDesc top_desc = PackedImageDesc(crop_test ? 384 : 640, crop_test ? 384 : 640, IMAGE_RGB);
     auto top          = std::make_shared<Blob>(top_desc, true);

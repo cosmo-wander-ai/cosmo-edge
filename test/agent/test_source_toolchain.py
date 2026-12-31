@@ -160,7 +160,6 @@ class SourceToolchainTest(unittest.TestCase):
                     "toolchain": environment["toolchain"]}
         with mock.patch.object(conversion, "conversion_parameters", return_value=parameters), \
                 mock.patch.object(conversion, "_read_environment_report", return_value=environment), \
-                mock.patch.object(conversion, "_read_asset_selection", return_value={}), \
                 mock.patch.object(core, "load_json", return_value=manifest), \
                 mock.patch.object(core, "sha256_file", return_value="fixture-hash"), \
                 mock.patch.object(core, "inspect_toolchain", return_value=({"id": "sha256:changed"}, "")):

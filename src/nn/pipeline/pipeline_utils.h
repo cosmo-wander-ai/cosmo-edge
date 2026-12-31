@@ -98,6 +98,7 @@ namespace pipeline_utils {
         size_t min_middle_size = 0, size_t min_inner_size = 0);
 
     Status ParsePipelineConfig(const std::string& json_content, PipelineConfig& config);
+    Status ParsePipelineDocument(const nlohmann::json& root, PipelineConfig& config);
 
 }  // namespace pipeline_utils
 }  // namespace cosmo::nn

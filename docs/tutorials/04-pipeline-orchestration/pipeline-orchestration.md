@@ -2,8 +2,8 @@
 title: 算法编排：修改与创建 Pipeline
 description: 理解 Pipeline 的输入、模型、规则和输出，安全修改已有任务，并从零创建区域入侵任务。
 prev:
-  text: VLM 与 DINO
-  link: /tutorials/03-vlm-guide/vlm-guide
+  text: 在 BM1688 上部署 Laya-V
+  link: /tutorials/03-vlm-guide/laya-v-bm1688
 next:
   text: 第三方模型接入
   link: /tutorials/05-model-porting/model-porting

@@ -19,11 +19,8 @@ def _contract_argument(arguments: list[str]) -> str:
 
 
 def workflow_family(arguments: list[str]) -> str:
-    contract_path, _, contract = core.resolve_contract_context(
-        Path(_contract_argument(arguments))
-    )
-    del contract_path
-    target_chip = str(contract.get("parameters", {}).get("targetChip", ""))
+    _, run_dir, contract = core.resolve_contract_context(Path(_contract_argument(arguments)))
+    target_chip = core.route_parameters(contract, run_dir).get("targetChip")
     family = core._conversion_toolchain_family(target_chip)
     if family not in {"sophon", "rknn"}:
         raise core.WorkflowError(

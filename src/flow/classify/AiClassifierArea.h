@@ -28,7 +28,7 @@ private:
     std::vector<MsgTaskArea> GetAreas();
     std::vector<AiDetectRstEl> GenTargets();
 
-    bool CheckDataAvailable(AlgDataPtr algData) override;
+    util::ErrorEnum CheckFrame(const AlgData& data) override;
     void HandFramesEx(std::vector<AlgDataPtr> algDatas) override;
 
     int width_{0};

@@ -1,7 +1,6 @@
 #include "service/management/ManagementService.h"
 // app_init — app_init implementation.
 
-#include <cassert>
 #include <cstdlib>
 #include <exception>
 #include <memory>
@@ -164,23 +163,17 @@ static void RegisterInfrastructureServices() {
     // because VideoFrameServiceImpl → VideoFrameProc → VideoFrameProcSophon needs IOsdTextRenderer.
     registry.Register<cosmo::media::IOsdTextRenderer>(std::make_unique<cosmo::media::OsdTextRenderer>());
 
-    registry.Register<cosmo::service::IVideoFrameService>(
+    auto& videoFrameImpl = registry.Register<cosmo::service::IVideoFrameService>(
         std::make_unique<cosmo::service::VideoFrameServiceImpl>());
-    // ISP split: VideoFrameServiceImpl implements 3 narrow interfaces.
-    // Register under IVideoFrameService (owning), then alias the sub-interfaces.
-    auto& videoFrameImpl = registry.Get<cosmo::service::IVideoFrameService>();
-    registry.Set<cosmo::service::IVideoFrameOSD>(
-        static_cast<cosmo::service::IVideoFrameOSD*>(&videoFrameImpl));
-    registry.Set<cosmo::service::IVideoFrameTransform>(
-        static_cast<cosmo::service::IVideoFrameTransform*>(&videoFrameImpl));
-    registry.Set<cosmo::service::IVideoFrameCodec>(
-        static_cast<cosmo::service::IVideoFrameCodec*>(&videoFrameImpl));
+    registry.Set<cosmo::service::IVideoFrameOSD>(&videoFrameImpl);
+    registry.Set<cosmo::service::IVideoFrameTransform>(&videoFrameImpl);
+    registry.Set<cosmo::service::IVideoFrameCodec>(&videoFrameImpl);
 
-    registry.Register<cosmo::service::ITaskService>(std::make_unique<cosmo::service::TaskServiceImpl>());
-    auto& taskImpl = registry.Get<cosmo::service::ITaskService>();
-    registry.Set<cosmo::service::ITaskLifecycle>(static_cast<cosmo::service::ITaskLifecycle*>(&taskImpl));
-    registry.Set<cosmo::service::ITaskQuery>(static_cast<cosmo::service::ITaskQuery*>(&taskImpl));
-    registry.Set<cosmo::service::ITaskChannel>(static_cast<cosmo::service::ITaskChannel*>(&taskImpl));
+    auto& taskImpl =
+        registry.Register<cosmo::service::ITaskService>(std::make_unique<cosmo::service::TaskServiceImpl>());
+    registry.Set<cosmo::service::ITaskLifecycle>(&taskImpl);
+    registry.Set<cosmo::service::ITaskQuery>(&taskImpl);
+    registry.Set<cosmo::service::ITaskChannel>(&taskImpl);
 
     registry.Register<cosmo::service::IInferPoolService>(
         std::make_unique<cosmo::service::InferPoolServiceImpl>());
@@ -217,66 +210,44 @@ static void RegisterBusinessServices() {
     registry.Register<cosmo::service::IAudioService>(std::make_unique<cosmo::service::AudioServiceImpl>());
     registry.Register<cosmo::service::ILinkageService>(
         std::make_unique<cosmo::service::LinkageServiceImpl>());
-    registry.Register<cosmo::service::ICameraService>(std::make_unique<cosmo::service::CameraServiceImpl>());
-    // ISP split: CameraServiceImpl implements 3 narrow interfaces.
-    // Register under ICameraService (owning), then alias the sub-interfaces.
-    auto& cameraImpl = registry.Get<cosmo::service::ICameraService>();
-    registry.Set<cosmo::service::ICameraDeviceCrud>(
-        static_cast<cosmo::service::ICameraDeviceCrud*>(&cameraImpl));
-    registry.Set<cosmo::service::ICameraTaskConfig>(
-        static_cast<cosmo::service::ICameraTaskConfig*>(&cameraImpl));
-    registry.Set<cosmo::service::ICameraChannelQuery>(
-        static_cast<cosmo::service::ICameraChannelQuery*>(&cameraImpl));
+    auto& cameraImpl = registry.Register<cosmo::service::ICameraService>(
+        std::make_unique<cosmo::service::CameraServiceImpl>());
+    registry.Set<cosmo::service::ICameraDeviceCrud>(&cameraImpl);
+    registry.Set<cosmo::service::ICameraTaskConfig>(&cameraImpl);
+    registry.Set<cosmo::service::ICameraChannelQuery>(&cameraImpl);
 
-    registry.Register<cosmo::service::IPicTaskService>(
+    auto& picTaskImpl = registry.Register<cosmo::service::IPicTaskService>(
         std::make_unique<cosmo::service::PicTaskServiceImpl>());
-    // ISP split: PicTaskServiceImpl implements 3 narrow interfaces.
-    // Register under IPicTaskService (owning), then alias the sub-interfaces.
-    auto& picTaskImpl = registry.Get<cosmo::service::IPicTaskService>();
-    registry.Set<cosmo::service::IPicTaskLifecycle>(
-        static_cast<cosmo::service::IPicTaskLifecycle*>(&picTaskImpl));
-    registry.Set<cosmo::service::IPicTaskDetect>(static_cast<cosmo::service::IPicTaskDetect*>(&picTaskImpl));
-    registry.Set<cosmo::service::IPicTaskQuery>(static_cast<cosmo::service::IPicTaskQuery*>(&picTaskImpl));
+    registry.Set<cosmo::service::IPicTaskLifecycle>(&picTaskImpl);
+    registry.Set<cosmo::service::IPicTaskDetect>(&picTaskImpl);
+    registry.Set<cosmo::service::IPicTaskQuery>(&picTaskImpl);
 
-    registry.Register<cosmo::service::IAlgorithmService>(
+    auto& algImpl = registry.Register<cosmo::service::IAlgorithmService>(
         std::make_unique<cosmo::service::AlgorithmServiceImpl>());
-    // ISP split: AlgorithmServiceImpl implements 3 narrow interfaces.
-    // Register under IAlgorithmService (owning), then alias the sub-interfaces.
-    auto& algImpl = registry.Get<cosmo::service::IAlgorithmService>();
-    registry.Set<cosmo::service::IAlgorithmQuery>(static_cast<cosmo::service::IAlgorithmQuery*>(&algImpl));
-    registry.Set<cosmo::service::IAlgorithmCrud>(static_cast<cosmo::service::IAlgorithmCrud*>(&algImpl));
-    registry.Set<cosmo::service::IAlgorithmLayout>(static_cast<cosmo::service::IAlgorithmLayout*>(&algImpl));
+    registry.Set<cosmo::service::IAlgorithmQuery>(&algImpl);
+    registry.Set<cosmo::service::IAlgorithmCrud>(&algImpl);
+    registry.Set<cosmo::service::IAlgorithmLayout>(&algImpl);
 
-    registry.Register<cosmo::service::IDeviceInfoService>(
+    auto& deviceInfo = registry.Register<cosmo::service::IDeviceInfoService>(
         std::make_unique<cosmo::service::DeviceInfoServiceImpl>());
-    auto& deviceInfo = registry.Get<cosmo::service::IDeviceInfoService>();
-    registry.Set<cosmo::service::IDeviceHardware>(static_cast<cosmo::service::IDeviceHardware*>(&deviceInfo));
-    registry.Set<cosmo::service::IHardwareQuery>(static_cast<cosmo::service::IHardwareQuery*>(&deviceInfo));
+    registry.Set<cosmo::service::IDeviceHardware>(&deviceInfo);
+    registry.Set<cosmo::service::IHardwareQuery>(&deviceInfo);
     registry.Register<cosmo::service::ITimeService>(std::make_unique<cosmo::service::TimeServiceImpl>());
-    // ISP split: SystemServiceImpl implements 3 narrow interfaces.
-    // Register under IConfigReadService (owning), then alias the other two.
-    // Use dynamic_cast to safely verify the implementation type at registration time.
-    registry.Register<cosmo::service::IConfigReadService>(
+    auto& sysConfig = registry.Register<cosmo::service::IConfigReadService>(
         std::make_unique<cosmo::service::SystemServiceImpl>());
-    auto* sysConfigPtr =
-        dynamic_cast<cosmo::service::SystemServiceImpl*>(&registry.Get<cosmo::service::IConfigReadService>());
-    assert(sysConfigPtr && "IConfigReadService must be backed by SystemServiceImpl");
-    registry.Set<cosmo::service::IConfigWriteService>(
-        static_cast<cosmo::service::IConfigWriteService*>(sysConfigPtr));
-    registry.Set<cosmo::service::IConfigNetworkService>(
-        static_cast<cosmo::service::IConfigNetworkService*>(sysConfigPtr));
+    registry.Set<cosmo::service::IConfigWriteService>(&sysConfig);
+    registry.Set<cosmo::service::IConfigNetworkService>(&sysConfig);
     registry.Register<cosmo::service::ISystemOperationService>(
         std::make_unique<cosmo::service::SystemOperationServiceImpl>());
-    registry.Register<cosmo::service::IModelService>(std::make_unique<cosmo::service::ModelServiceImpl>());
+    auto& modelImpl = registry.Register<cosmo::service::IModelService>(
+        std::make_unique<cosmo::service::ModelServiceImpl>());
     // Public validation must not borrow a provisioner from the host installation.
     registry.Register<cosmo::service::IModelAuthorizationService>(
         runtime::IsIsolatedRuntime()
             ? std::make_unique<cosmo::service::ModelAuthorizationServiceImpl>(std::string{})
             : std::make_unique<cosmo::service::ModelAuthorizationServiceImpl>());
-    auto& modelImpl = registry.Get<cosmo::service::IModelService>();
-    registry.Set<cosmo::service::IModelQuery>(static_cast<cosmo::service::IModelQuery*>(&modelImpl));
-    registry.Set<cosmo::service::IModelPathMapping>(
-        static_cast<cosmo::service::IModelPathMapping*>(&modelImpl));
+    registry.Set<cosmo::service::IModelQuery>(&modelImpl);
+    registry.Set<cosmo::service::IModelPathMapping>(&modelImpl);
 
     registry.Register<cosmo::service::IAlarmRecordService>(
         std::make_unique<cosmo::service::AlarmRecordServiceImpl>(
@@ -301,15 +272,12 @@ static void RegisterBusinessServices() {
     registry.Register<cosmo::service::IAuthService>(std::make_unique<cosmo::service::AuthServiceImpl>());
     registry.Register<cosmo::service::IScheduleService>(
         std::make_unique<cosmo::service::ScheduleServiceImpl>());
-    registry.Register<cosmo::service::IFaceLibService>(
+    auto& faceLibImpl = registry.Register<cosmo::service::IFaceLibService>(
         std::make_unique<cosmo::service::FaceLibServiceImpl>());
-    auto& faceLibImpl = registry.Get<cosmo::service::IFaceLibService>();
-
-    registry.Set<cosmo::service::IFaceLibRepo>(static_cast<cosmo::service::IFaceLibRepo*>(&faceLibImpl));
-    registry.Set<cosmo::service::IPersonRepo>(static_cast<cosmo::service::IPersonRepo*>(&faceLibImpl));
-
-    registry.Set<cosmo::service::IFaceFeature>(static_cast<cosmo::service::IFaceFeature*>(&faceLibImpl));
-    registry.Set<cosmo::service::IFaceImport>(static_cast<cosmo::service::IFaceImport*>(&faceLibImpl));
+    registry.Set<cosmo::service::IFaceLibRepo>(&faceLibImpl);
+    registry.Set<cosmo::service::IPersonRepo>(&faceLibImpl);
+    registry.Set<cosmo::service::IFaceFeature>(&faceLibImpl);
+    registry.Set<cosmo::service::IFaceImport>(&faceLibImpl);
     registry.Register<cosmo::service::IBodyLibService>(
         std::make_unique<cosmo::service::BodyLibServiceImpl>());
     registry.Register<cosmo::service::IPersonDaoService>(
@@ -333,12 +301,9 @@ static void RegisterBusinessServices() {
     auto appInfoService = std::make_unique<cosmo::service::AppInfoServiceImpl>();
     appInfoService->SetDevId(registry.Get<cosmo::service::IDeviceHardware>().GetDevSn());
     appInfoService->SetEngineType(cosmo::util::kEngineType);
-    registry.Register<cosmo::service::IAppInfoService>(std::move(appInfoService));
-    // Register application metadata with aliases for overview and memory diagnostics.
-    auto& appInfoImpl = registry.Get<cosmo::service::IAppInfoService>();
-    registry.Set<cosmo::service::IOverviewConfig>(
-        static_cast<cosmo::service::IOverviewConfig*>(&appInfoImpl));
-    registry.Set<cosmo::service::IMemoryDiag>(static_cast<cosmo::service::IMemoryDiag*>(&appInfoImpl));
+    auto& appInfoImpl = registry.Register<cosmo::service::IAppInfoService>(std::move(appInfoService));
+    registry.Set<cosmo::service::IOverviewConfig>(&appInfoImpl);
+    registry.Set<cosmo::service::IMemoryDiag>(&appInfoImpl);
 
     registry.Register<cosmo::service::ITimerRestartService>(
         std::make_unique<cosmo::service::TimerRestartServiceImpl>());

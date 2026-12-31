@@ -77,13 +77,6 @@ MODEL_GUARD_RKNN_SDK_MANIFEST_FILE = "share/cosmo-model-guard/SDK-MANIFEST.json"
 MODEL_GUARD_RKNN_HEADER_FILE = "share/cosmo-model-guard/cosmo_model_guard_rknn_v1.h"
 MODEL_GUARD_SDK_MANIFEST_FILE = "share/cosmo-model-guard/SDK-MANIFEST.json"
 MODEL_GUARD_HEADER_FILE = "share/cosmo-model-guard/cosmo_model_guard_v2.h"
-SOPHON_RELEASE_MANIFEST = json.loads(
-    (pathlib.Path(__file__).resolve().parents[1]
-     / "prebuild/model-guard-v2/SDK-MANIFEST.json").read_text(encoding="utf-8")
-)
-APPROVED_MODEL_GUARD_RUNTIME_SHA256 = SOPHON_RELEASE_MANIFEST["components"][
-    MODEL_GUARD_RUNTIME_FILE
-]
 REQUIRED_FILES = {
     "bin/version.txt",
     "scripts/common.sh",
@@ -226,12 +219,28 @@ def verify_runtime_license_bundle(
         if any(marker not in rknn_terms for marker in required_rknn_terms):
             raise PackageAuditError("packaged RKNN runtime terms are invalid")
     if MODEL_GUARD_RUNTIME_FILE in contents:
+        release_path = (
+            pathlib.Path(__file__).resolve().parents[1]
+            / "prebuild/model-guard-v2/SDK-MANIFEST.json"
+        )
+        try:
+            release_manifest = json.loads(release_path.read_text(encoding="utf-8"))
+            approved_sha256 = release_manifest["components"][MODEL_GUARD_RUNTIME_FILE]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise PackageAuditError(
+                f"Sophon SDK release manifest is missing or invalid: {release_path}"
+            ) from error
+        runtime_sha256 = content_sha256(contents[MODEL_GUARD_RUNTIME_FILE])
+        if runtime_sha256 != approved_sha256:
+            raise PackageAuditError(
+                "packaged Model Guard runtime is not the approved artifact"
+            )
         model_guard_terms = contents[MODEL_GUARD_TERMS_FILE]
         required_model_guard_terms = (
             b"does not grant or alter artifact licensing or redistribution rights",
             b"cosmo-wander-ai/cosmo-edge/issues/59",
             b"cosmo-wander-ai/cosmo-edge/pull/101",
-            APPROVED_MODEL_GUARD_RUNTIME_SHA256.encode("ascii"),
+            runtime_sha256.encode("ascii"),
         )
         if any(
             marker not in model_guard_terms
@@ -239,13 +248,6 @@ def verify_runtime_license_bundle(
         ):
             raise PackageAuditError(
                 "packaged Model Guard artifact terms are invalid"
-            )
-        if (
-            content_sha256(contents[MODEL_GUARD_RUNTIME_FILE])
-            != APPROVED_MODEL_GUARD_RUNTIME_SHA256
-        ):
-            raise PackageAuditError(
-                "packaged Model Guard runtime is not the approved artifact"
             )
         if profile == "production-release":
             required = (
@@ -261,11 +263,11 @@ def verify_runtime_license_bundle(
                 manifest = json.loads(contents[MODEL_GUARD_SDK_MANIFEST_FILE].decode("utf-8"))
             except (UnicodeError, ValueError) as error:
                 raise PackageAuditError("Sophon SDK manifest is invalid") from error
-            if manifest != SOPHON_RELEASE_MANIFEST:
+            if manifest != release_manifest:
                 raise PackageAuditError("Sophon SDK manifest does not match the repository release")
             components = {
                 "include/cosmo_model_guard_v2.h": content_sha256(contents[MODEL_GUARD_HEADER_FILE]),
-                MODEL_GUARD_RUNTIME_FILE: content_sha256(contents[MODEL_GUARD_RUNTIME_FILE]),
+                MODEL_GUARD_RUNTIME_FILE: runtime_sha256,
                 "bin/cosmo-model-provision": content_sha256(contents["bin/cosmo-model-provision"]),
             }
             if manifest["components"] != components:
@@ -420,8 +422,56 @@ def verify_model_bundle(
             raise PackageAuditError(f"packaged model size mismatch: {model_name}")
         if artifact.get("sha256") != content_sha256(contents[package_model]):
             raise PackageAuditError(f"packaged model hash mismatch: {model_name}")
+        extras = record.get("additional_files", {})
+        if not isinstance(extras, dict):
+            raise PackageAuditError(f"invalid additional files: {model_name}")
+        for name, extra in extras.items():
+            if (not re.fullmatch(r"[\w.-]+\.(rknn|cfg)", name)
+                    or name == "model.rknn" or not isinstance(extra, dict)):
+                raise PackageAuditError(f"invalid additional file: {model_name}")
+            path = f"resource/models/{package_directory}/{name}"
+            if (path not in contents or extra.get("size_bytes") != len(contents[path])
+                    or extra.get("sha256") != content_sha256(contents[path])):
+                raise PackageAuditError(f"additional model file mismatch: {path}")
+            if name.endswith(".rknn"):
+                expected_models.add(path)
     if expected_models != set(package_rknn_models):
         raise PackageAuditError("packaged RKNN model inventory differs from its bundle")
+
+
+def verify_detector_variants(contents: dict[str, bytes], chip: str | None) -> None:
+    for path, data in contents.items():
+        if not re.fullmatch(r"resource/models/[^/]+/config\.json", path) or b"input_variants" not in data:
+            continue
+        directory = path.rsplit("/", 1)[0]
+        try:
+            doc = json.loads(data)
+            model = doc["models"][0]
+            params = model["params"]
+            variants = params["input_variants"]
+            secondary = doc["secondary_classifier"]
+            if chip != doc["chip_type"].lower() or "input_sizes" in params:
+                raise PackageAuditError(f"invalid detector chip or profile: {path}")
+            sizes = {tuple(v["input_size"]) for v in variants}
+            if (len(variants) != 4 or sizes != {(736,1280), (544,960), (448,768), (384,640)}
+                    or params["input_size"] != [544, 960] or model["inputs"][0]["shape"] != [1,3,544,960]):
+                raise PackageAuditError(f"invalid four-size detector config: {path}")
+            suffix = ".rknn" if chip in ROCKCHIP_CHIPS else ".nn"
+            files = [(v["file_name"], v["sha256"], suffix) for v in variants]
+            files.extend([
+                (secondary["config_file"], secondary["config_sha256"], ".cfg"),
+                (secondary["model_file"], secondary["model_sha256"], ".rknn" if suffix == ".rknn" else ".cenn"),
+            ])
+            if len({name for name, _, _ in files}) != len(files):
+                raise PackageAuditError(f"duplicate detector files: {path}")
+            for name, digest, extension in files:
+                if not re.fullmatch(r"[\w.-]+", name) or not name.endswith(extension):
+                    raise PackageAuditError(f"invalid detector asset name: {path}")
+                asset = f"{directory}/{name}"
+                if not contents.get(asset) or content_sha256(contents[asset]) != digest:
+                    raise PackageAuditError(f"missing or mismatched detector asset: {asset}")
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as error:
+            raise PackageAuditError(f"invalid detector package: {path}") from error
 
 
 def verify_package(
@@ -542,6 +592,7 @@ def verify_package(
     verify_runtime_license_bundle(contents, effective_chip, profile)
 
     verify_model_bundle(entries, contents, effective_chip)
+    verify_detector_variants(contents, effective_chip)
 
     if effective_chip is not None:
         if effective_chip in ROCKCHIP_CHIPS:
@@ -617,7 +668,7 @@ def verify_package(
         name: data
         for name, data in contents.items()
         if name.startswith("resource/models/")
-        and (name.endswith("/model.nn") or name.endswith(".rknn"))
+        and name.endswith((".nn", ".cenn", ".rknn"))
     }
     for name, data in models.items():
         encrypted = data.startswith(b"CEMC")

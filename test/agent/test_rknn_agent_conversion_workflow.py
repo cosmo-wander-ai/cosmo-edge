@@ -115,6 +115,32 @@ with mock.patch.object(dispatch, 'workflow_family', return_value=family), \
             self.assertEqual(parameters["toolchainLock"]["version"], "2.3.2")
             self.assertEqual(parameters["calibrationSource"], video.resolve())
 
+    def test_rknn_admission_tracks_only_selected_configuration_and_materials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run = root / "run"
+            (run / "inputs").mkdir(parents=True)
+            (run / "inputs/model.onnx").write_bytes(b"model")
+            video = run / "inputs/sample.mp4"
+            video.write_bytes(b"video")
+            params = make_contract()["parameters"]
+            config = root / "config/rknn"
+            profile = config / "platforms/rv1126b.json"
+            spec = config / "models/yolov8.json"
+            lock = config / "toolchain-lock.json"
+            for file in (profile, spec, lock):
+                core.atomic_write_json(file, core.load_json(ROOT / file.relative_to(root)))
+            original = core.conversion_input_hashes(params, run, root)
+            core.atomic_write_json(config / "platforms/rk3576.json", {"chip": "rk3576"})
+            core.atomic_write_json(config / "models/other.json", {"name": "other"})
+            self.assertEqual(core.conversion_input_hashes(params, run, root), original)
+            for file in (profile, spec, lock, video):
+                with self.subTest(file=file.name):
+                    previous = file.read_bytes()
+                    file.write_bytes(previous + b"\n")
+                    self.assertNotEqual(core.conversion_input_hashes(params, run, root), original)
+                    file.write_bytes(previous)
+
     def test_model_spec_and_platform_profile_are_independent(self):
         contract = make_contract()
         with tempfile.TemporaryDirectory() as directory:
@@ -141,7 +167,7 @@ with mock.patch.object(dispatch, 'workflow_family', return_value=family), \
             (run_dir / "inputs/sample.mp4").write_bytes(b"fixture-video")
             parameters = conversion.conversion_parameters(contract, run_dir)
             self.assertEqual(parameters["profile"]["conversion"]["target_platform"], "rk3588")
-            self.assertEqual(parameters["profile"]["runtime"]["default_core_mode"], "auto")
+            self.assertEqual(parameters["profile"]["runtime"]["default_core_mode"], "triple")
             self.assertEqual(parameters["profile"]["qualification"]["status"], "unverified")
             self.assertTrue(parameters["profile"]["media"]["require_sealed_sysroot"])
             contract["parameters"]["platformProfile"] = "config/rknn/platforms/rk3576.json"
@@ -396,6 +422,24 @@ with mock.patch.object(dispatch, 'workflow_family', return_value=family), \
             self.assertTrue(
                 (output / "licenses/model-assets/AGPL-3.0.txt").is_file()
             )
+
+    def test_staging_keeps_matching_factory_scene_and_checks_its_contents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            profile, _, artifact = self._resource_staging_fixture(root)
+            resource = root / "data/resource/template"
+            source = resource / "algorithm/fixture_RK3576.json"
+            factory = resource / "algorithm_template" / source.name
+            factory.parent.mkdir()
+            factory.write_bytes(source.read_bytes())
+            with mock.patch.object(staging, "PROJECT_ROOT", root):
+                staging.stage_platform_resources(profile, [("yolov8", artifact)])
+                out = root / "output/platform-artifacts/rv1126b/resource-overlay"
+                staged = out / "algorithm_template/fixture_RV1126B.json"
+                self.assertEqual(staged.read_bytes(), (out / "algorithm" / staged.name).read_bytes())
+                staged.write_text("{}", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                    staging.verify_staged_resources(profile)
 
     def test_artifact_manifest_rejects_tampered_archived_model(self):
         with tempfile.TemporaryDirectory() as directory:

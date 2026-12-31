@@ -5,8 +5,8 @@ prev:
   text: Scenario Task Configuration
   link: /en/tutorials/02-scenario-config/scenario-config
 next:
-  text: Pipeline Orchestration
-  link: /en/tutorials/04-pipeline-orchestration/pipeline-orchestration
+  text: Deploy Laya-V on BM1688
+  link: /en/tutorials/03-vlm-guide/laya-v-bm1688
 ---
 
 # VLM and DINO: Prompt-Driven Vision Tasks
@@ -53,6 +53,8 @@ Good candidates for an initial VLM or DINO test include low-frequency inspection
 Do not deploy from one prompt alone when the requirement involves exact counts, fine-grained identity, continuous actions, extremely small or obscured targets, unmeasured deterministic latency or concurrency, a safety-critical automatic action without a fail-safe, or a business rule that humans cannot label consistently.
 
 A visible task template does not prove that its model file is installed. Check **Model Repository**, device memory or accelerator memory, and network requirements first. Do not reuse fixed latency or channel-count claims from an earlier guide: those results depend on model, resolution, frame sampling, backend, and device and must be measured on the target environment.
+
+For regional questions or alert review on BM1688, use the [Laya-V deployment guide](./laya-v-bm1688.md) to import the model and four scenes. Start by checking one image.
 
 ## 2. VLM: Create a Visual-State Task
 

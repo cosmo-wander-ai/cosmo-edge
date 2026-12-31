@@ -226,6 +226,63 @@ TEST_CASE("TaskServiceImpl: Query methods", "[TaskService]") {
     }
 }
 
+TEST_CASE("TaskServiceImpl: queue DTOs append complete snapshots in source order", "[TaskService][queue]") {
+    struct StatusSource final : TaskServiceImpl {
+        std::vector<cosmo::AlgActionDataQueueStatus> rows;
+        void QueueStatus(std::vector<cosmo::AlgActionDataQueueStatus>& out, unsigned int seconds) override {
+            CHECK(seconds == 7);
+            out = rows;
+        }
+    } service;
+
+    std::vector<cosmo::AlgActionDataQueueStatusDto> result(1);
+    result.front().actionId = "existing";
+    service.QueueStatusDto(result, 7);
+    REQUIRE(result.size() == 1);
+
+    service.rows.resize(2);
+    auto& first                             = service.rows.front();
+    first.channelIds                        = {"channel-a", "channel-b"};
+    first.taskIds                           = {"task-a", "task-b"};
+    first.actionId                          = "first";
+    first.alarmCount                        = 17;
+    first.actionStatus                      = cosmo::util::ErrorEnum::ActionReady;
+    first.queueStatus                       = {"input", 2, 3, {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}};
+    first.durationInfos.emplace_back().name = "processing";
+    service.rows.back().actionId            = "second";
+    service.QueueStatusDto(result, 7);
+
+    REQUIRE(result.size() == 3);
+    CHECK(result.front().actionId == "existing");
+    CHECK(result.back().actionId == "second");
+    const auto& dto = result[1];
+    CHECK(dto.channelIds == first.channelIds);
+    CHECK(dto.taskIds == first.taskIds);
+    CHECK(dto.actionId == first.actionId);
+    CHECK(dto.alarmCount == first.alarmCount);
+    CHECK(dto.actionStatus == first.actionStatus);
+    REQUIRE(dto.durationInfos.size() == 1);
+    CHECK(dto.durationInfos.front().name == "processing");
+    const auto& queue = dto.queueStatus;
+    const auto& stats = first.queueStatus.status;
+    CHECK(queue.name == first.queueStatus.name);
+    CHECK(queue.queSize == first.queueStatus.queSize);
+    CHECK(queue.queLength == first.queueStatus.queLength);
+    CHECK(queue.insertCount == stats.insertCount);
+    CHECK(queue.processCount == stats.processCount);
+    CHECK(queue.discardCount == stats.discardCount);
+    CHECK(queue.periodMs == stats.periodMs);
+    CHECK(queue.durationIndex == stats.durationIndex);
+    CHECK(queue.insertCountPeriod == stats.insertCountPeriod);
+    CHECK(queue.processCountPeriod == stats.processCountPeriod);
+    CHECK(queue.discardCountPeriod == stats.discardCountPeriod);
+    CHECK(queue.continuousDiscardCountPeriod == stats.continuousDiscardCountPeriod);
+    CHECK(queue.continuousDiscardCount == stats.continuousDiscardCount);
+    CHECK(queue.continuousDiscardCountMax == stats.continuousDiscardCountMax);
+    CHECK(queue.holdCount == stats.holdCount);
+    CHECK(queue.holdCountMax == stats.holdCountMax);
+}
+
 TEST_CASE("TaskServiceImpl: log throttle", "[TaskService]") {
     TaskServiceImpl svc;
 

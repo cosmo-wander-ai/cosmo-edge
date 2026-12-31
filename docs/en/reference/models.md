@@ -60,6 +60,7 @@ The templates currently visible include:
 - feature
 - keypoints
 - Qwen3 / Qwen3VL
+- [Laya-V model and example scenes](../tutorials/03-vlm-guide/laya-v-bm1688.md) for BM1688, template `laya_v`, code `7200001`
 - OCR
 
 ## YOLO26 Person-Attribute Models

@@ -156,6 +156,8 @@ function validateManifest(value) {
       fail(`manifest benchmarkTool.${field} must be a 64-character SHA-256`);
       continue;
     }
+    // The frozen manifest is covered by SHA256SUMS. Compare the live checkout only for release verification.
+    if (!options.checkCurrentTool) continue;
     const file = path.join(workspace, ...relative.split('/'));
     if (!fs.existsSync(file)) {
       fail(`manifest benchmark tool file is missing: ${relative}`);
@@ -1576,17 +1578,19 @@ function normalizeArchivedPlatformScope(platformId, scope) {
 }
 
 function parseArguments(args) {
-  const result = { archivePath: null, outputRoot: null, sourceOnly: false };
+  const result = { archivePath: null, outputRoot: null, sourceOnly: false, checkCurrentTool: false };
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === '--source-only') {
       result.sourceOnly = true;
+    } else if (argument === '--check-current-tool') {
+      result.checkCurrentTool = true;
     } else if (['--archive', '--output-root'].includes(argument) && args[index + 1] && !args[index + 1].startsWith('--')) {
       const value = args[++index];
       if (argument === '--archive') result.archivePath = value;
       else result.outputRoot = path.resolve(value);
     } else {
-      throw new Error('usage: validate-public-v1.1-multistream-benchmark.mjs [--archive <path>] [--source-only | --output-root <path>]');
+      throw new Error('usage: validate-public-v1.1-multistream-benchmark.mjs [--archive <path>] [--check-current-tool] [--source-only | --output-root <path>]');
     }
   }
   if (result.sourceOnly && result.outputRoot) throw new Error('--source-only and --output-root are mutually exclusive');

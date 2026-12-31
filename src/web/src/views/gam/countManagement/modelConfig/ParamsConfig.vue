@@ -1,17 +1,20 @@
 <template>
   <div class="params-config">
-    <el-card v-if="commonFields.length" class="card" shadow="never">
+    <el-card v-for="group in fieldGroups" :key="group.key" class="card" shadow="never">
       <template #header>
-        <div class="card-header" @click="showCommon = !showCommon">
-          <span>{{ t('glossary.commonConfig') }}</span>
-          <el-icon :class="['collapse-icon', { rotated: showCommon }]">
+        <div class="card-header" @click="expanded[group.key] = !expanded[group.key]">
+          <span>
+            <span>{{ group.title }}</span>
+            <span v-if="group.key === 'advanced'" class="title-span-tip">{{ t('glossary.advancedConfigTip') }}</span>
+          </span>
+          <el-icon :class="['collapse-icon', { rotated: expanded[group.key] }]">
             <ArrowDown />
           </el-icon>
         </div>
       </template>
-      <div v-show="showCommon" class="card-body">
+      <div v-show="expanded[group.key]" class="card-body">
         <el-form label-width="160px">
-          <template v-for="field in commonFields" :key="field.key">
+          <template v-for="field in group.fields" :key="field.key">
             <el-form-item v-if="isFieldVisible(field)" :label="field.label">
               <el-input-number
                 v-if="field.type === 'number'"
@@ -53,6 +56,15 @@
                 />
               </el-select>
 
+              <el-radio-group
+                v-else-if="field.key === 'is_bgr'"
+                v-model="form[field.key]"
+                :disabled="isReadonlyField(field)"
+              >
+                <el-radio :value="false">RGB</el-radio>
+                <el-radio :value="true">BGR</el-radio>
+              </el-radio-group>
+
               <el-switch
                 v-else-if="field.type === 'switch'"
                 v-model="form[field.key]"
@@ -89,135 +101,36 @@
           </template>
         </el-form>
 
-        <div v-if="showLabels" class="labels-header">
-          <div>{{ t('glossary.categoryLabels') }}</div>
-          <el-button
-            link
-            class="add-label-btn"
-            :disabled="localLabels.length >= maxLabelCount"
-            @click="addLabel"
-          >
-            {{ t('action.addLabel') }}
-          </el-button>
-        </div>
-        <div v-if="showLabels" class="labels-desc">{{ t('glossary.labelThresholdIdName') }}</div>
-        <div v-for="(lab, idx) in localLabels" :key="idx" class="label-row">
-          <el-input
-            v-model="labelThresholdText[idx]"
-            placeholder="[min,max]"
-            class="label-threshold"
-            @change="parseLabelThreshold(idx)"
-          />
-          <el-input v-model="lab.id" placeholder="ID" class="label-id" />
-          <el-input v-model="lab.name" :placeholder="t('field.name')" class="label-name" />
-          <el-button circle plain type="danger" size="small" @click="removeLabel(idx)">
-            <el-icon>
-              <CircleClose />
-            </el-icon>
-          </el-button>
-        </div>
-      </div>
-    </el-card>
-
-    <el-card v-if="advancedFields.length" class="card" shadow="never">
-      <template #header>
-        <div class="card-header" @click="showAdvanced = !showAdvanced">
-          <span>
-            <span>{{ t('glossary.advancedConfig') }}</span>
-            <span class="title-span-tip">{{ t('glossary.advancedConfigTip') }}</span>
-          </span>
-          <el-icon :class="['collapse-icon', { rotated: showAdvanced }]">
-            <ArrowDown />
-          </el-icon>
-        </div>
-      </template>
-      <el-form v-show="showAdvanced" label-width="160px" class="card-body">
-        <template v-for="field in advancedFields" :key="field.key">
-          <el-form-item v-if="isFieldVisible(field)" :label="field.label">
-            <el-input-number
-              v-if="field.type === 'number'"
-              v-model="form[field.key]"
-              :disabled="isReadonlyField(field)"
-              v-bind="field.numProps || {}"
-            />
-
-            <div v-else-if="field.type === 'slider01'" class="slider-row">
-              <el-slider
-                v-model="form[field.key]"
-                :min="0"
-                :max="1"
-                :step="0.01"
-                :disabled="isReadonlyField(field)"
-                class="slider"
-              />
-              <el-input-number
-                v-model="form[field.key]"
-                :min="0"
-                :max="1"
-                :step="0.01"
-                :disabled="isReadonlyField(field)"
-                class="slider-input"
-              />
-            </div>
-
-            <el-select
-              v-else-if="field.type === 'select'"
-              v-model="form[field.key]"
-              :disabled="isReadonlyField(field)"
-              class="field-control"
+        <template v-if="group.key === 'common' && showLabels">
+          <div class="labels-header">
+            <div>{{ t('glossary.categoryLabels') }}</div>
+            <el-button
+              link
+              class="add-label-btn"
+              :disabled="localLabels.length >= maxLabelCount"
+              @click="addLabel"
             >
-              <el-option
-                v-for="option in field.options || []"
-                :key="String(option.value)"
-                :label="option.label"
-                :value="option.value"
-              />
-            </el-select>
-
-            <el-radio-group
-              v-else-if="field.key === 'is_bgr'"
-              v-model="form[field.key]"
-              :disabled="isReadonlyField(field)"
-            >
-              <el-radio :value="false">RGB</el-radio>
-              <el-radio :value="true">BGR</el-radio>
-            </el-radio-group>
-
-            <el-switch
-              v-else-if="field.type === 'switch'"
-              v-model="form[field.key]"
-              :disabled="isReadonlyField(field)"
+              {{ t('action.addLabel') }}
+            </el-button>
+          </div>
+          <div class="labels-desc">{{ t('glossary.labelThresholdIdName') }}</div>
+          <div v-for="(lab, idx) in localLabels" :key="idx" class="label-row">
+            <el-input
+              v-model="labelThresholdText[idx]"
+              placeholder="[min,max]"
+              class="label-threshold"
+              @change="parseLabelThreshold(idx)"
             />
-
-              <el-input
-                v-else-if="field.type === 'textarea'"
-              v-model="arrayText[field.key]"
-              type="textarea"
-              :rows="4"
-              :disabled="isReadonlyField(field)"
-              class="textarea-control"
-              @change="parseArray(field.key)"
-              />
-
-              <el-input
-                v-else-if="field.type === 'string'"
-                v-model="form[field.key]"
-                :disabled="isReadonlyField(field)"
-                class="field-control"
-              />
-
-              <el-input
-              v-else
-              v-model="arrayText[field.key]"
-              :disabled="isReadonlyField(field)"
-              class="field-control"
-              @change="parseArray(field.key)"
-            />
-
-            <span v-if="field.desc" class="tip">{{ field.desc }}</span>
-          </el-form-item>
+            <el-input v-model="lab.id" placeholder="ID" class="label-id" />
+            <el-input v-model="lab.name" :placeholder="t('field.name')" class="label-name" />
+            <el-button circle plain type="danger" size="small" @click="removeLabel(idx)">
+              <el-icon>
+                <CircleClose />
+              </el-icon>
+            </el-button>
+          </div>
         </template>
-      </el-form>
+      </div>
     </el-card>
   </div>
 </template>
@@ -357,15 +270,7 @@ const TYPE_SCHEMA = computed(() => {
       common: ['input_size', 'gravity', 'confidence_threshold', 'top_k'],
       advanced: ['padding_color', 'normalize_mean', 'normalize_scale', 'is_bgr']
     },
-    yolo26_obb_det: {
-      common: ['input_size', 'gravity', 'confidence_threshold', 'top_k'],
-      advanced: ['padding_color', 'normalize_mean', 'normalize_scale', 'is_bgr']
-    },
     classify: {
-      common: ['input_size', 'gravity', 'crop', 'crop_h_top', 'crop_h_bottom', 'crop_w_left', 'crop_w_right', 'square', 'square_mode'],
-      advanced: ['padding_color', 'normalize_mean', 'normalize_scale', 'is_bgr']
-    },
-    keypoints: {
       common: ['input_size', 'gravity', 'crop', 'crop_h_top', 'crop_h_bottom', 'crop_w_left', 'crop_w_right', 'square', 'square_mode'],
       advanced: ['padding_color', 'normalize_mean', 'normalize_scale', 'is_bgr']
     },
@@ -400,6 +305,8 @@ const TYPE_SCHEMA = computed(() => {
   schemas.yolov9_det = schemas.yolov8_det
   schemas.yolov11_det = schemas.yolov8_det
   schemas.yolov12_det = schemas.yolov8_det
+  schemas.yolo26_obb_det = schemas.yolo26_det
+  schemas.keypoints = schemas.classify
   schemas.qwen3_5 = schemas.qwen3vl
   return schemas
 })
@@ -421,8 +328,7 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'update:labels'])
 
-const showCommon = ref(true)
-const showAdvanced = ref(false)
+const expanded = reactive({ common: true, advanced: false })
 const form = reactive({})
 const arrayText = reactive({})
 const localLabels = ref([])
@@ -440,9 +346,11 @@ const resolveField = (entry) => {
   return { ...(FIELD_DEFS.value[entry.key] || {}), ...entry }
 }
 
-const commonFields = computed(() => (schema.value?.common || []).map(resolveField))
-const advancedFields = computed(() => (schema.value?.advanced || []).map(resolveField))
-const allFields = computed(() => [...commonFields.value, ...advancedFields.value])
+const fieldGroups = computed(() => [
+  { key: 'common', title: t('glossary.commonConfig'), fields: (schema.value?.common || []).map(resolveField) },
+  { key: 'advanced', title: t('glossary.advancedConfig'), fields: (schema.value?.advanced || []).map(resolveField) }
+].filter(group => group.fields.length))
+const allFields = computed(() => fieldGroups.value.flatMap(group => group.fields))
 const showLabels = computed(() => !!schema.value && !['qwen3vl', 'qwen3_5'].includes(normalizeType.value))
 const readonlyFieldKeys = new Set([
   'input_size',

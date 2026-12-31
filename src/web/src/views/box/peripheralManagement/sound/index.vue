@@ -231,23 +231,9 @@ const netCardList = ref([])
 const audioList = ref([])
 const activeName = ref('first')
 
-const audioForm = reactive({
-  audioDevPlayAudioFile: '',
-  audioDevVolume: '50',
-  audioDevDuration: '60',
-  audioDevPlayCount: '1',
-  audioDevPlayInterval: '1'
-})
-
-const soundForm = reactive({
-  audioDevPlayString: '',
-  audioDevPlayColor: '0',
-  audioDevPlaySpeed: '50',
-  audioDevVolume: '50',
-  audioDevDuration: '60',
-  audioDevPlayCount: '1',
-  audioDevPlayInterval: '1'
-})
+const formDefaults = fields => Object.fromEntries(fields.map(field => [field.key, field.defaultValue]))
+const audioForm = reactive(formDefaults(audioConfig))
+const soundForm = reactive(formDefaults(soundConfig))
 
 const testSoundObj = ref({})
 
@@ -261,15 +247,6 @@ const resolvedSoundConfig = computed(() => {
 })
 
 // Methods
-function initTestFormData() {
-  audioConfig.forEach((element) => {
-    audioForm[element.key] = element.defaultValue
-  })
-  soundConfig.forEach((element) => {
-    soundForm[element.key] = element.defaultValue
-  })
-}
-
 function initAudioList() {
   const params = {
     fileName: '',
@@ -369,52 +346,36 @@ function editSound(item) {
 }
 
 function testSound(item) {
-  initTestFormData()
+  Object.assign(audioForm, formDefaults(audioConfig))
+  Object.assign(soundForm, formDefaults(soundConfig))
   testSoundObj.value = item
   activeName.value = 'first'
   testDialogVisible.value = true
 }
 
 function testClick() {
-  if (activeName.value == 'first') {
-    const ref = audioFormRef.value
-    ref.validate((valid) => {
-      if (valid) {
-        const params = {
-          operation: 1,
-          devSn: testSoundObj.value.devId,
-          data: audioForm.audioDevPlayAudioFile,
-          volume: Number(audioForm.audioDevVolume),
-          duration: Number(audioForm.audioDevDuration),
-          times: Number(audioForm.audioDevPlayCount),
-          gap: Number(audioForm.audioDevPlayInterval)
-        }
-        proxy.$API.testAudioDevice(params).then(() => {
-          proxy.$message.success(t('common.operationSucceeded'))
-        })
-      }
+  const isAudio = activeName.value === 'first'
+  const form = isAudio ? audioForm : soundForm
+  const formRef = isAudio ? audioFormRef : soundFormRef
+  formRef.value.validate((valid) => {
+    if (!valid) return
+    const params = {
+      operation: isAudio ? 1 : 2,
+      devSn: testSoundObj.value.devId,
+      data: isAudio ? form.audioDevPlayAudioFile : form.audioDevPlayString,
+      volume: Number(form.audioDevVolume),
+      duration: Number(form.audioDevDuration),
+      times: Number(form.audioDevPlayCount),
+      gap: Number(form.audioDevPlayInterval)
+    }
+    if (!isAudio) {
+      params.speed = Number(form.audioDevPlaySpeed)
+      params.tone = Number(form.audioDevPlayColor)
+    }
+    proxy.$API.testAudioDevice(params).then(() => {
+      proxy.$message.success(t('common.operationSucceeded'))
     })
-  } else if (activeName.value == 'second') {
-    const ref = soundFormRef.value
-    ref.validate((valid) => {
-      if (valid) {
-        const params = {
-          operation: 2,
-          devSn: testSoundObj.value.devId,
-          data: soundForm.audioDevPlayString,
-          volume: Number(soundForm.audioDevVolume),
-          duration: Number(soundForm.audioDevDuration),
-          times: Number(soundForm.audioDevPlayCount),
-          gap: Number(soundForm.audioDevPlayInterval),
-          speed: Number(soundForm.audioDevPlaySpeed),
-          tone: Number(soundForm.audioDevPlayColor)
-        }
-        proxy.$API.testAudioDevice(params).then(() => {
-          proxy.$message.success(t('common.operationSucceeded'))
-        })
-      }
-    })
-  }
+  })
 }
 
 function deleteSound(ids) {
@@ -441,33 +402,11 @@ function getFormRules(element) {
   const requiredMessage = element.type == 'text'
     ? t('validate.enterField', { field: element.name })
     : t('validate.selectField', { field: element.name })
-  const parseRegExpr = (rule) => {
-    const r = (rule || '').toString().trim()
-    if (!r) return /.*/
-    if (r.startsWith('/') && r.lastIndexOf('/') > 0) {
-      const last = r.lastIndexOf('/')
-      const pattern = r.slice(1, last)
-      const flags = r.slice(last + 1)
-      try {
-        return new RegExp(pattern, flags)
-      } catch {
-        return /.*/
-      }
-    }
-    try {
-      return new RegExp(r)
-    } catch {
-      return /.*/
-    }
+  const rules = [{ required: true, message: requiredMessage, trigger: 'blur' }]
+  if (element.pattern) {
+    rules.push({ pattern: element.pattern, message: element.failedTip, trigger: 'blur' })
   }
-  return [
-    { required: true, message: requiredMessage, trigger: 'blur' },
-    {
-      pattern: parseRegExpr(element.regexpr),
-      message: element.failedTip,
-      trigger: 'blur'
-    }
-  ]
+  return rules
 }
 
 function handleClick(tab) {

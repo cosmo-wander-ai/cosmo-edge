@@ -57,7 +57,8 @@ const tutorialsZh = [
   {
     text: 'AI 能力配置',
     items: [
-      { text: 'VLM 与 DINO：提示词驱动的视觉任务', link: '/tutorials/03-vlm-guide/vlm-guide' }
+      { text: 'VLM 与 DINO：提示词驱动的视觉任务', link: '/tutorials/03-vlm-guide/vlm-guide' },
+      { text: '在 BM1688 上部署 Laya-V', link: '/tutorials/03-vlm-guide/laya-v-bm1688' }
     ]
   },
   {
@@ -121,7 +122,8 @@ const tutorialsEn = [
   {
     text: 'AI Capability Configuration',
     items: [
-      { text: 'VLM and DINO: Prompt-Driven Vision Tasks', link: '/en/tutorials/03-vlm-guide/vlm-guide' }
+      { text: 'VLM and DINO: Prompt-Driven Vision Tasks', link: '/en/tutorials/03-vlm-guide/vlm-guide' },
+      { text: 'Deploy Laya-V on BM1688', link: '/en/tutorials/03-vlm-guide/laya-v-bm1688' }
     ]
   },
   {

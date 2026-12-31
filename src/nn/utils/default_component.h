@@ -13,6 +13,7 @@
 namespace cosmo::nn {
 
 class ModelPipeline;
+struct PipelineConfig;
 
 class PUBLIC DefaultComponent {
 public:
@@ -27,6 +28,8 @@ public:
 
     DefaultComponent(const Options& options, std::string json_path, std::string model_path,
                      DeviceType device_type) noexcept(false);
+    DefaultComponent(const Options& options, PipelineConfig config, std::string model_path,
+                     DeviceType device_type);
 
     ~DefaultComponent();
 

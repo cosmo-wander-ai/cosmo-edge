@@ -83,7 +83,7 @@ class WebBuildDependencies(unittest.TestCase):
         self.assertNotEqual(self.install('install-fail').returncode, 0)
         self.assertEqual(len(self.records()), 3)
 
-    def cmake_fixture(self):
+    def cmake_fixture(self, *cmake_args):
         project = self.root / 'project with spaces'
         web = project / 'src/web'
         for folder in ['src', 'public', 'scripts']:
@@ -110,12 +110,27 @@ class WebBuildDependencies(unittest.TestCase):
         shutil.copy2(ROOT / 'scripts/build_npm_dependencies.sh', project / 'scripts/build_npm_dependencies.sh')
         (project / 'CMakeLists.txt').write_text(f'cmake_minimum_required(VERSION 3.16)\nproject(WebContract NONE)\nset(EXECUTABLE_NAME engine_fixture)\nadd_custom_target(engine_fixture)\ninclude("{ROOT}/cmake/web_frontend.cmake")\n')
         build = self.root / 'build'
-        result = subprocess.run(['cmake', '-S', str(project), '-B', str(build), f'-DRESOURCE_DIR={resources}'], env=self.env, text=True, capture_output=True)
+        result = subprocess.run(['cmake', '-S', str(project), '-B', str(build), f'-DRESOURCE_DIR={resources}', *cmake_args], env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return project, build, resources
 
     def build(self, build, mode='hit'):
         return subprocess.run(['cmake', '--build', str(build), '--target', 'web_frontend'], env=dict(self.env, NPM_TEST_MODE=mode), text=True, capture_output=True)
+
+    def test_only_frontend_build_needs_npm(self):
+        # Hide both the fake npm and any system npm from CMake and the build.
+        (self.bin / 'npm').unlink()
+        for tool in ('bash', 'cmake'):
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        self.env['PATH'] = str(self.bin)
+        _, build, _ = self.cmake_fixture('-G', 'Unix Makefiles', '-DCMAKE_FIND_USE_CMAKE_SYSTEM_PATH=OFF',
+                                         f'-DCMAKE_MAKE_PROGRAM={shutil.which("make")}')
+        engine = subprocess.run(['cmake', '--build', str(build), '--target', 'engine_fixture'],
+                                env=self.env, text=True, capture_output=True)
+        self.assertEqual(engine.returncode, 0, engine.stdout + engine.stderr)
+        frontend = self.build(build)
+        self.assertNotEqual(frontend.returncode, 0)
+        self.assertIn('npm is required', frontend.stderr)
 
     def test_cmake_tracks_output_dependencies_and_resource_environment(self):
         project, build, resources = self.cmake_fixture()

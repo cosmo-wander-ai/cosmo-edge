@@ -2,7 +2,6 @@
 /*
  * test_alg_data_unit.cc - AlgDataUnit (AlgDataCopy, GetAreaOsdLines) unit tests
  */
-#include "flow/common/AlgDataRecord.h"
 #include "flow/common/AlgDataUnit.h"
 #include "flow/common/AreaLineUtil.h"
 #include "flow/target/TargetFilter.h"
@@ -383,20 +382,6 @@ TEST_CASE("GetAreasOsdLines: Multiple areas combined", "[AlgDataUnit]") {
     std::vector<MsgTaskArea> areas = {area1, area2};
     auto lines                     = GetAreasOsdLines(areas, 100, 100);
     RequireLinesEqual(lines, {MakeLine(0, 0, 100, 0), MakeLine(0, 100, 100, 100)});
-}
-
-TEST_CASE("GenRandomDetBoxs: Generates non-empty targets", "[AlgDataUnit]") {
-    auto result = GenRandomDetBoxs();
-    REQUIRE(result != nullptr);
-    REQUIRE_FALSE(result->targets.empty());
-    REQUIRE(result->targets.size() <= 10);
-
-    for (const auto& target : result->targets) {
-        REQUIRE(target.box.width >= 32);
-        REQUIRE(target.box.height >= 32);
-        REQUIRE_FALSE(target.areaSign.areas.empty());
-        REQUIRE(target.bFilter == false);
-    }
 }
 
 TEST_CASE("Category filter gates only current person behavior scores", "[target-filter][person-attributes]") {

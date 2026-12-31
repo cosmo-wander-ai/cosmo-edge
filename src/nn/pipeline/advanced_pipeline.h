@@ -17,7 +17,12 @@ Status DecodeOcrCtc(const float* logits, int batch, int time, int classes,
                     const std::vector<std::string>& words, const OcrCtcConfig& config,
                     std::vector<std::vector<char>>& results);
 
-class SAM2Pipeline : public ModelPipeline {
+// Input is a uint8 [N,H,W] label map or float [N,C,H,W] class scores.
+Status DecodeSegmentationMasks(const std::vector<std::shared_ptr<Blob>>& blobs,
+                               const std::vector<Size>& image_sizes,
+                               std::vector<std::vector<uint8_t>>& outputs);
+
+class SegmentationPipeline : public ModelPipeline {
 public:
     Status Init(const PipelineConfig& config, const std::string& model_path, DeviceType device_type,
                 int device_id, IProfiler* profiler, const std::string& tokenizer_path,
@@ -27,15 +32,25 @@ public:
         return max_batch_;
     }
     std::string GetModelType() const override {
-        return "SAM2";
+        return "segmentation";
     }
     OutputCategory GetOutputCategory() const override {
         return OutputCategory::SEGMENTATION;
     }
     Status ParseSegmentationOutput(std::vector<std::vector<uint8_t>>& outputs) override;
 
-private:
+protected:
     int max_batch_ = 1;
+};
+
+class SAM2Pipeline : public SegmentationPipeline {
+public:
+    Status Init(const PipelineConfig& config, const std::string& model_path, DeviceType device_type,
+                int device_id, IProfiler* profiler, const std::string& tokenizer_path,
+                const std::string& word_table_path) override;
+    std::string GetModelType() const override {
+        return "SAM2";
+    }
 };
 
 class DinoPipeline : public ModelPipeline {
@@ -99,27 +114,6 @@ public:
 
 private:
     void* runner_ = nullptr;
-};
-
-class SegmentationPipeline : public ModelPipeline {
-public:
-    Status Init(const PipelineConfig& config, const std::string& model_path, DeviceType device_type,
-                int device_id, IProfiler* profiler, const std::string& tokenizer_path,
-                const std::string& word_table_path) override;
-    Status Forward(std::initializer_list<std::vector<std::shared_ptr<Blob>>> inputs) override;
-    int GetMaxBatchSize() const override {
-        return max_batch_;
-    }
-    std::string GetModelType() const override {
-        return "segmentation";
-    }
-    OutputCategory GetOutputCategory() const override {
-        return OutputCategory::SEGMENTATION;
-    }
-    Status ParseSegmentationOutput(std::vector<std::vector<uint8_t>>& outputs) override;
-
-private:
-    int max_batch_ = 1;
 };
 
 class OcrPipeline : public ModelPipeline {

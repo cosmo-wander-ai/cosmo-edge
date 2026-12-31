@@ -40,7 +40,7 @@ private:
     std::vector<AiGroupEl> GenGroupEmements();
     void GenAreaSource(DataDetTrackClassifyPtr input);
 
-    bool CheckDataAvailable(AlgDataPtr algData) override;
+    util::ErrorEnum CheckFrame(const AlgData& data) override;
     void HandFramesEx(std::vector<AlgDataPtr> algDatas) override;
 
     int group_id_{0};

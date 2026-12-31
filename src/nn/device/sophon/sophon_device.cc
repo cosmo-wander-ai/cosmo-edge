@@ -1,5 +1,7 @@
 #include "nn/device/sophon/sophon_device.h"
 
+#include <algorithm>
+#include <array>
 #include <limits>
 #include <memory>
 #include <new>
@@ -64,6 +66,28 @@ bm_handle_t SophonDevice::AcquireRuntimeHandle(int device_id) {
     return handle;
 }
 
+int SophonDevice::AssignFaceCore(bm_handle_t handle) {
+    unsigned int count = 0;
+    if (!handle || bm_get_tpu_core_num(handle, &count) != BM_SUCCESS || count != 2)
+        return -1;
+
+    std::lock_guard<std::mutex> lock(runtime_handles_mutex_);
+    auto current =
+        std::find_if(runtime_handles_.begin(), runtime_handles_.end(),
+                     [handle](const auto& entry) { return entry.in_use && entry.handle == handle; });
+    if (current == runtime_handles_.end())
+        return -1;
+    if (current->face_core < 0) {
+        std::array<size_t, 2> usage{};
+        for (const auto& entry : runtime_handles_) {
+            if (entry.device_id == current->device_id && entry.face_core >= 0)
+                ++usage[entry.face_core];
+        }
+        current->face_core = usage[0] <= usage[1] ? 0 : 1;
+    }
+    return current->face_core;
+}
+
 void SophonDevice::ReleaseRuntimeHandle(bm_handle_t handle) noexcept {
     if (handle == nullptr) {
         return;
@@ -72,7 +96,8 @@ void SophonDevice::ReleaseRuntimeHandle(bm_handle_t handle) noexcept {
     std::lock_guard<std::mutex> lock(runtime_handles_mutex_);
     for (auto& entry : runtime_handles_) {
         if (entry.handle == handle) {
-            entry.in_use = false;
+            entry.face_core = -1;
+            entry.in_use    = false;
             return;
         }
     }

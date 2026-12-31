@@ -25,6 +25,7 @@ the three groups below.
 | Guide | Use it when | Final result |
 | --- | --- | --- |
 | [VLM and DINO: Prompt-Driven Vision Tasks](03-vlm-guide/vlm-guide.md) | Exploring a state decision or open-vocabulary target | Fixed samples show that VLM decisions and DINO boxes match the prompt definition |
+| [Deploy Laya-V on BM1688](./03-vlm-guide/laya-v-bm1688.md) | Running structured visual checks on the device | Import a model and scenes, verify regional answers and review an alert |
 
 ## Advanced Extensions
 

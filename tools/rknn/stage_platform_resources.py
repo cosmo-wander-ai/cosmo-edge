@@ -77,6 +77,12 @@ def model_templates(template_root: Path) -> dict[str, tuple[Path, dict[str, Any]
     return templates
 
 
+def algorithm_files(root: Path) -> list[Path]:
+    # Include the factory copy when a staged scene supplies one for reset-to-default.
+    return sorted(path for folder in ("algorithm", "algorithm_template")
+                  for path in (root / folder).glob("*.json"))
+
+
 def algorithm_atomic_codes(document: dict[str, Any]) -> set[str]:
     raw = document.get("atomicList", "[]")
     try:
@@ -143,6 +149,36 @@ def verify_file_record(root: Path, document: dict[str, Any], field: str) -> Path
     if not isinstance(expected_sha, str) or sha256(path) != expected_sha:
         raise ValueError(f"resource manifest {field} hash mismatch: {path}")
     return path
+
+
+def detector_files(config: dict[str, Any]) -> dict[str, str]:
+    """Return the files accompanying the default model.rknn, bound to their template hashes."""
+    models = config.get("models", [])
+    variants = models[0].get("params", {}).get("input_variants") if models else None
+    if variants is None:
+        return {}
+    secondary = config.get("secondary_classifier", {})
+    if not isinstance(variants, list) or len(variants) != 4 or not isinstance(secondary, dict):
+        raise ValueError("invalid detector variants")
+    files: dict[str, str] = {}
+    for item in variants:
+        if not isinstance(item, dict):
+            raise ValueError("invalid detector weight record")
+        name = item.get("file_name")
+        if not isinstance(name, str) or not re.fullmatch(r"[\w.-]+\.rknn", name) or name in files:
+            raise ValueError("invalid or duplicate detector weight filename")
+        files[name] = item.get("sha256")
+    if "model.rknn" not in files:
+        raise ValueError("detector variants require a default model.rknn")
+    for kind, ext in (("model", ".rknn"), ("config", ".cfg")):
+        name = secondary.get(f"{kind}_file")
+        if (not isinstance(name, str) or not re.fullmatch(r"[\w.-]+", name)
+                or not name.endswith(ext) or name in files):
+            raise ValueError(f"invalid verifier {kind} filename")
+        files[name] = secondary.get(f"{kind}_sha256")
+    if not all(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) for value in files.values()):
+        raise ValueError("missing detector variant hash")
+    return files
 
 
 def load_artifact_manifest(
@@ -237,6 +273,20 @@ def load_artifact_manifest(
             raise ValueError(f"{field} artifact must be an .rknn file")
         if artifact_record.get("size_bytes") != artifact_path.stat().st_size:
             raise ValueError(f"{field} artifact size mismatch")
+        extras = record.get("additional_files", {})
+        if not isinstance(extras, dict):
+            raise ValueError(f"{field} invalid additional files")
+        for name, extra in extras.items():
+            if not isinstance(extra, dict) or not re.fullmatch(r"[\w.-]+\.(rknn|cfg)", name):
+                raise ValueError(f"{field} invalid additional artifact")
+            extra_path = verify_file_record(PROJECT_ROOT, extra, f"{field}.{name}")
+            if name == "model.rknn" or extra_path.name != name or extra_path.stat().st_size != extra.get("size_bytes"):
+                raise ValueError(f"{field} additional artifact mismatch: {name}")
+            if name.endswith(".rknn"):
+                source = extra.get("source")
+                if not isinstance(source, dict):
+                    raise ValueError(f"{field} missing source for {name}")
+                verify_file_record(PROJECT_ROOT, source, f"{field}.{name}.source")
         artifacts.append((model_name, artifact_path))
 
     return manifest_file, document, artifacts, license_path
@@ -425,6 +475,17 @@ def verify_staged_resources(
                 raise ValueError(
                     f"resource manifest {field} package directory changed"
                 )
+        files = detector_files(target_config)
+        extras = bundle_models[model_name].get("additional_files", {}) if bundle_models else {}
+        if files and files.pop("model.rknn") != artifact_record.get("sha256"):
+            raise ValueError(f"resource manifest {field} default detector weight mismatch")
+        if files != {name: entry["sha256"] for name, entry in extras.items()}:
+            raise ValueError(f"resource manifest {field} detector files differ from its bundle")
+        for name, digest in files.items():
+            path = target_config_path.parent / name
+            if path.is_symlink() or not path.is_file() or sha256(path) != digest:
+                raise ValueError(f"resource manifest {field} detector file mismatch: {name}")
+            expected_model_files.add(path.relative_to(output_dir).as_posix())
         expected_model_files.update(
             {
                 target_config_path.relative_to(output_dir).as_posix(),
@@ -434,7 +495,7 @@ def verify_staged_resources(
 
     actual_model_files = {
         path.relative_to(output_dir).as_posix()
-        for pattern in ("*/config.json", "*/model.rknn")
+        for pattern in ("*/config.json", "*/*.rknn", "*/*.cfg")
         for path in (output_dir / "models").glob(pattern)
     }
     if actual_model_files != expected_model_files:
@@ -456,6 +517,8 @@ def verify_staged_resources(
             PROJECT_ROOT, record["source"], f"{field}.source"
         )
         target_path = verify_file_record(output_dir, record, field)
+        if source_path.parent.name != target_path.parent.name:
+            raise ValueError(f"resource manifest {field} algorithm directory changed")
         source_document = json.loads(source_path.read_text(encoding="utf-8"))
         target_document = json.loads(target_path.read_text(encoding="utf-8"))
         if target_document != replace_platform_tokens(
@@ -487,13 +550,13 @@ def verify_staged_resources(
 
     current_sources = {
         path.relative_to(PROJECT_ROOT).as_posix()
-        for path in (template_root / "algorithm").glob("*.json")
+        for path in algorithm_files(template_root)
     }
     if recorded_sources != current_sources:
         raise ValueError("source algorithm inventory changed after resource staging")
     actual_algorithm_files = {
         path.relative_to(output_dir).as_posix()
-        for path in (output_dir / "algorithm").glob("*.json")
+        for path in algorithm_files(output_dir)
     }
     if actual_algorithm_files != expected_algorithm_files:
         raise ValueError("staged algorithm inventory does not match the resource manifest")
@@ -605,6 +668,9 @@ def stage_platform_resources(
         target_model = target_dir / "model.rknn"
         target_model.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(artifact_path, target_model)
+        if bundle_model:
+            for name, extra in bundle_model.get("additional_files", {}).items():
+                shutil.copyfile(manifest_path(PROJECT_ROOT, extra, name), target_dir / name)
         staged_codes.add(code)
         records.append(
             {
@@ -633,7 +699,7 @@ def stage_platform_resources(
 
     algorithm_records = []
     skipped_algorithms = []
-    for source_path in sorted((template_root / "algorithm").glob("*.json")):
+    for source_path in algorithm_files(template_root):
         source_document = json.loads(source_path.read_text(encoding="utf-8"))
         source_record = {
             "path": source_path.relative_to(PROJECT_ROOT).as_posix(),
@@ -650,7 +716,7 @@ def stage_platform_resources(
             continue
         target_document = replace_platform_tokens(source_document, source_token, target_token)
         target_name = source_path.name.replace(source_token, target_token)
-        target_path = output_dir / "algorithm" / target_name
+        target_path = output_dir / source_path.parent.name / target_name
         write_json(target_path, target_document)
         algorithm_records.append(
             {

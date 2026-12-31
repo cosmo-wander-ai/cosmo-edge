@@ -1,14 +1,14 @@
 <template>
   <div>
-    <el-dialog :model-value="show" :title="t('action.details')" width="800px" center @close="close" class="ui-admin-dialog ui-scroll-dialog event-detail-dialog">
-      <div v-if="show" class="content-body">
+    <el-dialog :model-value="visible" :title="t('action.details')" width="800px" center @close="close" class="ui-admin-dialog ui-scroll-dialog event-detail-dialog">
+      <div v-if="visible" class="content-body">
         <div class="info-item-big">
           <span class="info-item-title">{{ t('event.eventType') }}{{ localeColon }}</span>
           <span class="info-item-content">{{ resolveResourceAlgorithmName(detailData) }}</span>
         </div>
 
         <!-- 人脸比对-->
-        <template v-if="checkObj(recognitionData)">
+        <template v-if="hasFields(recognitionData)">
           <div class="info-item">
             <span class="info-item-title">{{ t('event.captureImage') }}{{ localeColon }}</span>
             <el-image 
@@ -94,7 +94,7 @@
         </div>
 
         <!-- 人脸检测 -->
-        <template v-else-if="checkObj(faceData)">
+        <template v-else-if="hasFields(faceData)">
           <div class="info-item">
             <span class="info-item-title">{{ t('event.captureImage') }}{{ localeColon }}</span>
             <el-image 
@@ -117,7 +117,7 @@
         </template>
 
         <!-- 人体检测 -->
-        <template v-if="checkObj(bodyData)">
+        <template v-if="hasFields(bodyData)">
           <div class="info-item">
             <span class="info-item-title">{{ t('event.captureImage') }}{{ localeColon }}</span>
             <el-image 
@@ -148,7 +148,7 @@
         <!-- 告警时间 -->
         <div class="info-item">
           <span class="info-item-title">{{ t('event.captureTime') }}{{ localeColon }}</span>
-          <span class="info-item-content">{{ dateFormat(Number(detailData.timestamp)) }}</span>
+          <span class="info-item-content">{{ formatEventTime(Number(detailData.timestamp)) }}</span>
         </div>
       </div>
 
@@ -162,8 +162,8 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
-import moment from 'moment'
+import { computed } from 'vue'
+import { eventProperty, formatEventTime, hasFields } from '../eventDisplay'
 import ImageLoader from '@/components/ImageLoader.vue'
 import { t, localeColon } from '@/i18n'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
@@ -182,43 +182,11 @@ const props = defineProps({
 
 const emit = defineEmits(['update:visible'])
 
-const show = ref(false)
-const faceData = ref({})
-const bodyData = ref({})
-const recognitionData = ref({})
-
-const close = () => {
-  emit('update:visible', false)
-}
-
-const dateFormat = (value) => {
-  if (!value) return ''
-  return moment(value).format('YYYY-MM-DD HH:mm:ss')
-}
-
-const checkObj = (obj) => {
-  if (obj) {
-    return Object.keys(obj).length
-  }
-  return 0
-}
-
-watch(() => props.visible, (val) => {
-  show.value = val
-  console.log('========detailData========---------', props.detailData)
-  if (val && props.detailData?.property) {
-    const result = JSON.parse(props.detailData.property)
-    if (result) {
-      faceData.value = result?.face || {}
-      bodyData.value = result?.body || {}
-      recognitionData.value = result?.recognition || {}
-    }
-  } else {
-    faceData.value = {}
-    bodyData.value = {}
-    recognitionData.value = {}
-  }
-})
+const close = () => emit('update:visible', false)
+const property = computed(() => eventProperty(props.detailData?.property))
+const faceData = computed(() => property.value.face || {})
+const bodyData = computed(() => property.value.body || {})
+const recognitionData = computed(() => property.value.recognition || {})
 </script>
 
 <style lang="scss" scoped>

@@ -42,19 +42,6 @@ bool RknnDirectCandidatesEnabled();
 bool RknnBoundInputEnabled();
 bool RknnRgaBoundInputEnabled();
 
-enum class RknnCoreMode : uint8_t {
-    Auto = 0,
-    Core0,
-    Core1,
-    Core01,
-    Split,
-};
-
-RknnCoreMode ParseRknnCoreMode(const std::string& value, bool* valid = nullptr);
-rknn_core_mask ResolveRknnCoreMask(RknnCoreMode mode, uint64_t context_sequence);
-bool ShouldConfigureRknnCoreMask(RknnCoreMode mode);
-const char* RknnCoreModeName(RknnCoreMode mode);
-
 class RknnNetNode final : public NetNode, public RknnBoundInputProvider {
 public:
     RknnNetNode();
@@ -101,6 +88,7 @@ private:
     Status InitializeLoadedContext(uint64_t context_sequence);
 
     rknn_context context_{0};
+    rknn_core_mask core_mask_{RKNN_NPU_CORE_AUTO};
     rknn_input_output_num io_count_{};
     std::vector<rknn_tensor_attr> input_attrs_;
     std::vector<size_t> tensor_input_indices_;

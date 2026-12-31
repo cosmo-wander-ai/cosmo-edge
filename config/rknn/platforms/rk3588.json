@@ -9,7 +9,7 @@
   },
   "runtime": {
     "architecture": "aarch64",
-    "default_core_mode": "auto",
+    "default_core_mode": "triple",
     "npu_core_count": 3
   },
   "media": {

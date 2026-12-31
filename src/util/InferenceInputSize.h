@@ -31,6 +31,11 @@ bool ResolveInferenceInputSize(const InferenceInputSizes& sizes,
                                const std::optional<InferenceInputSize>& requested,
                                InferenceInputSize& effective, std::string& error);
 
+// Materialize a single fixed detector in an instance-local copy of the package config.
+// Legacy and dynamic models leave both config and the caller's model path unchanged.
+bool SelectInferenceInputVariant(nlohmann::json& config, const std::optional<InferenceInputSize>& requested,
+                                 std::string& filename, std::string& error);
+
 void to_json(nlohmann::json& json, const InferenceInputSize& size);
 void from_json(const nlohmann::json& json, InferenceInputSize& size);
 

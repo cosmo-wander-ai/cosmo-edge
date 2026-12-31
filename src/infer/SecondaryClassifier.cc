@@ -36,6 +36,14 @@ namespace {
             const float c2 = std::clamp(s2, 1e-6f, 1.0f);
             return std::clamp(std::pow(c1, 1.0f - weight) * std::pow(c2, weight), 0.0f, 1.0f);
         }
+        if (blend_mode == "logit") {
+            const float c1          = std::clamp(s1, 1e-4f, 1.0f - 1e-4f);
+            const float c2          = std::clamp(s2, 1e-4f, 1.0f - 1e-4f);
+            const float l1          = std::log(c1 / (1.0f - c1));
+            const float l2          = std::log(c2 / (1.0f - c2));
+            const float fused_logit = std::clamp((1.0f - weight) * l1 + weight * l2, -20.0f, 20.0f);
+            return std::clamp(1.0f / (1.0f + std::exp(-fused_logit)), 0.0f, 1.0f);
+        }
         return std::clamp((1.0f - weight) * s1 + weight * s2, 0.0f, 1.0f);
     }
 
@@ -49,6 +57,13 @@ std::optional<SecondaryClassifierConfig> LoadSecondaryClassifierConfig(const std
         error_out = "Cannot read detector configuration";
         return std::nullopt;
     }
+    return ParseSecondaryClassifierConfig(doc, detector_cfg_path, error_out);
+}
+
+std::optional<SecondaryClassifierConfig> ParseSecondaryClassifierConfig(const nlohmann::json& doc,
+                                                                        const std::string& detector_cfg_path,
+                                                                        std::string& error_out) {
+    error_out.clear();
     const auto it = doc.find("secondary_classifier");
     if (it == doc.end() || it->is_null()) {
         return std::nullopt;
@@ -113,8 +128,8 @@ std::optional<SecondaryClassifierConfig> LoadSecondaryClassifierConfig(const std
             return std::nullopt;
         }
         cfg.blend_mode = obj["blend_mode"].get<std::string>();
-        if (cfg.blend_mode != "linear" && cfg.blend_mode != "geometric") {
-            error_out = "secondary_classifier.blend_mode must be 'linear' or 'geometric'";
+        if (cfg.blend_mode != "linear" && cfg.blend_mode != "geometric" && cfg.blend_mode != "logit") {
+            error_out = "secondary_classifier.blend_mode must be 'linear', 'geometric', or 'logit'";
             return std::nullopt;
         }
     }

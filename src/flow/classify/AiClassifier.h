@@ -15,7 +15,6 @@ public:
     ~AiClassifier() = default;
 
 private:
-    bool CheckDataAvailable(AlgDataPtr algData) override;
     void HandFramesEx(std::vector<AlgDataPtr> algDatas) override;
 };
 using AiClassifierPtr = std::shared_ptr<AiClassifier>;

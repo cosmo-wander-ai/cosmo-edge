@@ -3,7 +3,6 @@
 #include "service/task/impl/TaskServiceImpl.h"
 
 #include <algorithm>
-#include <iterator>
 #include <mutex>
 #include <vector>
 
@@ -465,8 +464,8 @@ std::vector<cosmo::TaskStatus> TaskServiceImpl::GetTaskStatus(const std::vector<
                 // Flow layer uses raw types; convert to DTO after collection
                 std::vector<cosmo::AlgActionDataQueueStatus> flow_que_status;
                 action.actionInst->QueueStatus(flow_que_status, duration_sec);
-                for (auto& qs : flow_que_status) {
-                    task_status_el.queStatus.push_back(cosmo::AlgActionDataQueueStatusDto(qs));
+                for (const auto& status : flow_que_status) {
+                    task_status_el.queStatus.emplace_back(status);
                 }
                 action.actionInst->ActionInfo(task_status_el.actionInfo);
             }
@@ -478,60 +477,14 @@ std::vector<cosmo::TaskStatus> TaskServiceImpl::GetTaskStatus(const std::vector<
     return task_statuses;
 }
 
-// Task query and status — moved to TaskServiceQuery.cc
-
-// ---------------------------------------------------------------------------
-// DTO conversion helpers (moved from VideoTaskServiceImpl)
-// ---------------------------------------------------------------------------
-
-namespace {
-
-    cosmo::AlgDataQueueInfoDto ToQueueInfoDto(const cosmo::AlgDataQueueInfo& src) {
-        cosmo::AlgDataQueueInfoDto dto;
-        dto.name      = src.name;
-        dto.queSize   = src.queSize;
-        dto.queLength = src.queLength;
-
-        dto.insertCount  = src.status.insertCount;
-        dto.processCount = src.status.processCount;
-        dto.discardCount = src.status.discardCount;
-
-        dto.periodMs                     = src.status.periodMs;
-        dto.durationIndex                = src.status.durationIndex;
-        dto.insertCountPeriod            = src.status.insertCountPeriod;
-        dto.processCountPeriod           = src.status.processCountPeriod;
-        dto.discardCountPeriod           = src.status.discardCountPeriod;
-        dto.continuousDiscardCountPeriod = src.status.continuousDiscardCountPeriod;
-
-        dto.continuousDiscardCount    = src.status.continuousDiscardCount;
-        dto.continuousDiscardCountMax = src.status.continuousDiscardCountMax;
-
-        dto.holdCount    = src.status.holdCount;
-        dto.holdCountMax = src.status.holdCountMax;
-        return dto;
-    }
-
-    cosmo::AlgActionDataQueueStatusDto ToDto(const cosmo::AlgActionDataQueueStatus& src) {
-        cosmo::AlgActionDataQueueStatusDto dto;
-        dto.channelIds    = src.channelIds;
-        dto.taskIds       = src.taskIds;
-        dto.actionId      = src.actionId;
-        dto.alarmCount    = src.alarmCount;
-        dto.actionStatus  = src.actionStatus;
-        dto.queueStatus   = ToQueueInfoDto(src.queueStatus);
-        dto.durationInfos = src.durationInfos;
-        return dto;
-    }
-
-}  // namespace
-
 void TaskServiceImpl::QueueStatusDto(std::vector<cosmo::AlgActionDataQueueStatusDto>& que_status,
                                      unsigned int duration_sec) {
     std::vector<cosmo::AlgActionDataQueueStatus> flow_status;
     QueueStatus(flow_status, duration_sec);
-    que_status.reserve(flow_status.size());
-    std::transform(flow_status.begin(), flow_status.end(), std::back_inserter(que_status),
-                   [](const auto& s) { return ToDto(s); });
+    que_status.reserve(que_status.size() + flow_status.size());
+    for (const auto& status : flow_status) {
+        que_status.emplace_back(status);
+    }
 }
 
 // ---------------------------------------------------------------------------

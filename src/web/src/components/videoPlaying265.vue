@@ -3,7 +3,7 @@
     v-if="useDialog" 
     modal-append-to-body 
     append-to-body 
-    :model-value="selfVisible" 
+    :model-value="visible"
     :width="width + 'px'" 
     :before-close="beforeClose" 
     :close-on-click-modal="closable" 
@@ -174,7 +174,6 @@ const elVideo = ref(null)
 const elCanvas = ref(null)
 const isBoolean = ref(false)
 const serviceTitle = ref('')
-const selfVisible = ref(false)
 
 const totalClips = ref(0)
 
@@ -221,8 +220,7 @@ const createVideo = () => {
   elVideo.value.style.objectFit = 'contain'
   elVideo.value.style.backgroundColor = '#000'
   elVideo.value.style.opacity = 0
-  elVideo.value.src = ''
-  
+
   if (wrapRef.value) {
     wrapRef.value.appendChild(elVideo.value)
   }
@@ -243,7 +241,8 @@ const destroyVideo = () => {
   elVideo.value.onloadedmetadata = null
   elVideo.value.onended = null
   elVideo.value.onerror = null
-  elVideo.value.src = ''
+  elVideo.value.removeAttribute('src')
+  elVideo.value.load()
   elVideo.value.remove()
   elVideo.value = null
 }
@@ -298,8 +297,12 @@ const onLoaded = async () => {
     }
   }
   
-  await getAlarmVideoPointList()
-  
+  const video = elVideo.value
+  const points = props.structureDataUrl ? await fetchGet(props.structureDataUrl) : null
+  // A late overlay response must not start a timer for a different recording.
+  if (!video || video !== elVideo.value) return
+  alarmVideoPointList.value = points || {}
+
   if (elCanvas.value) {
     const ctx = elCanvas.value.getContext('2d')
     ctx.clearRect(0, 0, props.width, props.height)
@@ -353,14 +356,6 @@ const onEnded = () => {
 // 监听出错
 const onError = () => {
   console.log('------------视频播放出错------------')
-}
-
-// 获取规则框数据
-const getAlarmVideoPointList = async () => {
-  if (!props.structureDataUrl) return
-  
-  const data = await fetchGet(props.structureDataUrl)
-  alarmVideoPointList.value = data || {}
 }
 
 // 缩放转坐标
@@ -469,15 +464,8 @@ onBeforeUnmount(() => {
   close()
 })
 
-// 监听 visible 变化
-watch(() => props.visible, (val) => {
-  selfVisible.value = val
-  console.log('------------视频弹窗 visible 变化------------', val)
-  
-  if (!val) {
-    // 弹窗关闭时，清理资源
-    close()
-  }
+watch(() => props.visible, visible => {
+  if (!visible) close()
 })
 </script>
 

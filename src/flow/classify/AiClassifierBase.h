@@ -38,8 +38,27 @@ protected:
     // Thread entry point overridden from AlgActionBase.
     void run() override;
 
-    virtual bool CheckDataAvailable(AlgDataPtr algData)         = 0;
+    bool CheckDataAvailable(const AlgDataPtr& data);
+    virtual util::ErrorEnum CheckFrame(const AlgData& data);
     virtual void HandFramesEx(std::vector<AlgDataPtr> algDatas) = 0;
+
+    struct TargetBatch {
+        std::vector<AlgDataPtr> outputs;
+        // Only frames with targets to infer have entries in the following vectors.
+        std::vector<VideoFramePtr> images;
+        std::vector<media::NativeVideoBufferPtr> native_buffers;
+        std::vector<std::vector<AiDetectRstEl>> targets;
+        std::vector<DataDetTrackClassifyPtr> results;
+        bool multi_related{false};
+
+        void MergeResults();
+    };
+
+    TargetBatch PrepareTargetBatch(const std::vector<AlgDataPtr>& frames);
+    DataDetTrackClassifyPtr InitClassificationResult(const AlgData& data, AlgData& output) const;
+
+    void FlushGeneratedTargets(std::vector<VideoFramePtr>& images, std::vector<AiDetectRstEl>& targets,
+                               std::vector<DataDetTrackClassifyPtr>& results);
 
     // Record history with aging for overlay information retrieval.
     void RecordHistory(AlgDataPtr dataPtr);

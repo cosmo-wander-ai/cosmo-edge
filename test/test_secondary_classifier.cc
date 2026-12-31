@@ -69,10 +69,10 @@ float FindAttrScore(const std::vector<AiAttribute>& attrs, const std::string& la
 
 #ifdef COSMO_NN_USE_CPU_BACKEND
 // The verifier exposes the first normalized pixel as its score and returns three padding rows.
-void WriteTestNetwork(const fs::path& path, bool verifier) {
+void WriteTestNetwork(const fs::path& path, bool verifier, int detector_size = 32, float score = .81f) {
     Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "secondary-classifier-test");
     Ort::Graph graph;
-    const int size                   = verifier ? 2 : 32;
+    const int size                   = verifier ? 2 : detector_size;
     const std::vector<int64_t> shape = verifier ? std::vector<int64_t>{4, 3} : std::vector<int64_t>{1, 4, 6};
     const Ort::TensorTypeAndShapeInfo input_type(ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, {1, 3, size, size});
     const Ort::TensorTypeAndShapeInfo output_type(ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, shape);
@@ -91,8 +91,8 @@ void WriteTestNetwork(const fs::path& path, bool verifier) {
         graph.AddNode(reshape);
     } else {
         // Two eligible boxes, an unrelated label and a box below the stage-two gate.
-        const float boxes[] = {4, 4,  9, 9,  .81f, 0, 20, 4,  25, 9,  .81f, 0,
-                               4, 16, 9, 21, .2f,  1, 20, 16, 25, 21, .12f, 0};
+        const float boxes[] = {4, 4,  9, 9,  score, 0, 20, 4,  25, 9,  .81f, 0,
+                               4, 16, 9, 21, .2f,   1, 20, 16, 25, 21, .12f, 0};
         auto rows           = Ort::Value::CreateTensor<float>(allocator, shape.data(), shape.size());
         std::copy(std::begin(boxes), std::end(boxes), rows.GetTensorMutableData<float>());
         graph.AddInitializer("output", rows, false);
@@ -109,6 +109,43 @@ void WriteTestNetwork(const fs::path& path, bool verifier) {
 }  // namespace
 
 #ifdef COSMO_NN_USE_CPU_BACKEND
+TEST_CASE("Detector loads only the selected static ONNX file and leaves other instances intact",
+          "[nn][input-sizes]") {
+    ModelDirectory directory;
+    auto path = directory.path / "config.json";
+    std::ofstream(path) << R"({
+        "model_type":"yolo26_det","models":[{"inputs":[{"name":"images","shape":[1,3,32,32]}],
+        "outputs":[{"name":"output","shape":[1,4,6]}],"params":{"input_size":[32,32],
+        "input_variants":[{"input_size":[64,64],"file_name":"large.onnx"},
+                          {"input_size":[32,32],"file_name":"default.onnx"},
+                          {"input_size":[48,48],"file_name":"missing.onnx"},
+                          {"input_size":[96,96],"file_name":"invalid.onnx"}],
+        "confidence_threshold":0.1}}],
+        "labels":[{"id":"0","name":"target","threshold":[0.1]},{"id":"1","name":"other","threshold":[0.1]}]
+    })";
+    WriteTestNetwork(directory.path / "default.onnx", false, 32, .91f);
+    WriteTestNetwork(directory.path / "large.onnx", false, 64, .97f);
+    std::ofstream(directory.path / "invalid.onnx") << "invalid";
+    test::ScopedFrameMemoryPool pool;
+    AiDetectorUnify normal("test", path.string(), directory.path.string());
+    AiDetectorUnify large("test", path.string(), directory.path.string());
+    AiDetectorUnify missing("test", path.string(), directory.path.string());
+    REQUIRE(normal.Init() == util::ErrorEnum::Success);
+    REQUIRE(large.Init(InferenceInputSize{64, 64}) == util::ErrorEnum::Success);
+    CHECK(missing.Init(InferenceInputSize{48, 48}) == util::ErrorEnum::Failed);
+    CHECK(missing.Init(InferenceInputSize{96, 96}) == util::ErrorEnum::Failed);
+    auto image = std::make_shared<media::VideoFrame>(32, 32, media::PixelFormat::PIXEL_BGR8);
+    REQUIRE(image->Active());
+    std::fill_n(image->GetData(), 32 * 32 * 3, 128);
+    for (auto* detector : {&normal, &large, &normal}) {
+        std::vector<std::vector<AiDetectRstEl>> results;
+        REQUIRE(detector->Detect({image}, {}, results) == util::ErrorEnum::Success);
+        REQUIRE(results.size() == 1);
+        REQUIRE_FALSE(results[0].empty());
+        CHECK(results[0][0].confidence.confidence == Catch::Approx(detector == &large ? .97f : .91f));
+    }
+}
+
 TEST_CASE("Secondary classifier retries initialization and filters only fused ROIs with padded outputs",
           "[secondary_classifier]") {
     ModelDirectory directory;
@@ -321,6 +358,12 @@ TEST_CASE("LoadSecondaryClassifierConfig parses optional block and rejects trave
     REQUIRE(loaded->blend_weights.at("label_a") == Catch::Approx(0.50f));
     REQUIRE(loaded->blend_weights.at("label_b") == Catch::Approx(0.30f));
 
+    std::ofstream(det_cfg) << R"({"secondary_classifier":{"blend_mode":"logit"}})";
+    loaded = LoadSecondaryClassifierConfig(det_cfg.string(), err);
+    REQUIRE(loaded.has_value());
+    REQUIRE(err.empty());
+    REQUIRE(loaded->blend_mode == "logit");
+
     // Reject path traversal
     {
         std::ofstream out(det_cfg);
@@ -392,4 +435,31 @@ TEST_CASE("YoloE2EDecodeNode applies optional IoU NMS for multi-column decode", 
     REQUIRE(out_data[8 + 4] == Catch::Approx(0.90f));
     REQUIRE(out_data[16 + 4] == Catch::Approx(0.60f));
     REQUIRE(YoloPost().nms_threshold == Catch::Approx(0.35f));
+}
+
+TEST_CASE("SecondaryClassifier blends scores in logit space", "[secondary_classifier]") {
+    SecondaryClassifierConfig cfg;
+    cfg.enabled         = true;
+    cfg.target          = "secondary";
+    cfg.blend_mode      = "logit";
+    cfg.blend_min_score = 0.02f;
+    cfg.blend_weights   = {{"attr_0", 0.75f}};
+
+    auto target = MakeSecondaryTarget(0.85f, {{"attr_0", 0.20f}});
+    std::vector<AiConfidence> stage2{{"attr_0", "9000001", 0.80f, AiAnnotationSource::Classification, "v0"}};
+    FuseSecondaryClassifierScores(target, stage2, cfg);
+
+    // The weighted logit is 0.25 * (-ln(4)) + 0.75 * ln(4) = ln(2), so the probability is 2/3.
+    const float expected = 2.0f / 3.0f;
+    REQUIRE(FindScore(target.classifyRst, "attr_0") == Catch::Approx(expected).margin(1e-5f));
+    REQUIRE(FindAttrScore(target.attrRst, "attr_0") == Catch::Approx(expected).margin(1e-5f));
+
+    cfg.blend_min_score = 0.0f;
+    for (const float probability : {0.0f, 1.0f}) {
+        auto endpoint             = MakeSecondaryTarget(0.85f, {{"attr_0", probability}});
+        stage2.front().confidence = probability;
+        FuseSecondaryClassifierScores(endpoint, stage2, cfg);
+        const float clamped = probability == 0.0f ? 1e-4f : 1.0f - 1e-4f;
+        REQUIRE(FindScore(endpoint.classifyRst, "attr_0") == Catch::Approx(clamped).margin(1e-6f));
+    }
 }

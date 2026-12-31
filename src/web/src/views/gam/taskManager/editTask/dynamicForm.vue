@@ -1,539 +1,79 @@
 <template>
   <section class="mv-content-wrap form-model" v-loading.fullscreen.lock="loading">
-    <el-form label-position="right" size="small" :label-width="labelWidth ? labelWidth : defaultLabelWidth" class="demo-dynamic"
-      @submit.prevent>
-      <div class="for-border">
-        <div v-for="(item, index) in paramz" :key="index">
-          <span>{{ item.group ? item.group.name : '' }}</span>
-
-          <el-form-item v-if="item.type === 'visualQuestions' && item.isColumn && showForm(item.senior)" :label="resolveParamText(item, 'name')">
-            <VisualQuestionEditor v-model="paramz[index].value" />
-          </el-form-item>
-
-          <!-- select选择框 -->
-          <el-form-item v-if="item.type == 'select' && item.isColumn == true && showForm(item.senior)">
-            <template #label>
-              <span style="position:relative">
-                <span>{{ resolveParamText(item, 'name') }}</span>
-                <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top"
-                  :disabled="item.description != null ? false : true">
-                  <template #content>
-                    <p>{{ resolveParamText(item, 'description') }}</p>
-                  </template>
-                  <el-icon>
-                    <QuestionFilled />
-                  </el-icon>
-                </el-tooltip>
-              </span>
-            </template>
-            <el-select v-model="paramz[index].value">
-              <el-option v-for="(select, idx) in item.options" :key="idx" :label="resolveParamOptionLabel(select, item)"
-                :value="select.value"></el-option>
-            </el-select>
-          </el-form-item>
-
-          <!-- switch 新加 -->
-          <el-form-item
-            v-if="item.type == 'switch' && item.isColumn == true && showForm(item.senior)">
-            <template #label>
-              <span style="position:relative">
-                <span>{{ resolveParamText(item, 'name') }}</span>
-                <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top"
-                  :disabled="item.description != null ? false : true">
-                  <template #content>
-                    <p>{{ resolveParamText(item, 'description') }}</p>
-                  </template>
-                  <el-icon>
-                    <QuestionFilled />
-                  </el-icon>
-                </el-tooltip>
-              </span>
-            </template>
-            <el-switch v-model="paramz[index].value" active-color="var(--theme-success, #13ce66)" active-value="1" inactive-value="0"></el-switch>
-          </el-form-item>
-
-          <!-- checkbox组 -->
-          <el-form-item v-if="item.type == 'check' && item.isColumn == true && showForm(item.senior)">
-            <template #label>
-              <span style="position:relative">
-                <span>{{ resolveParamText(item, 'name') }}</span>
-                <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                  <template #content>
-                    <p>{{ resolveParamText(item, 'description') }}</p>
-                  </template>
-                  <el-icon>
-                    <QuestionFilled />
-                  </el-icon>
-                </el-tooltip>
-              </span>
-            </template>
-            <el-checkbox-group v-model="paramz[index].value">
-              <el-checkbox v-for="(check, idx) in item.options" :value="check.value" :key="idx">{{ resolveParamOptionLabel(check, item)
-                }}</el-checkbox>
-            </el-checkbox-group>
-          </el-form-item>
-
-          <!-- radio组 -->
-          <el-form-item
-            v-if="item.type == 'radio' && item.isColumn == true && showForm(item.senior)">
-            <template #label>
-              <span style="position:relative">
-                <span>{{ resolveParamText(item, 'name') }}</span>
-                <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top"
-                  :disabled="item.description != null ? false : true">
-                  <template #content>
-                    <p>{{ resolveParamText(item, 'description') }}</p>
-                  </template>
-                  <el-icon>
-                    <QuestionFilled />
-                  </el-icon>
-                </el-tooltip>
-              </span>
-            </template>
-            <el-radio-group v-model="paramz[index].value">
-              <el-radio v-for="(radio, idx) in item.options" :value="radio.value" :key="idx">{{ resolveParamOptionLabel(radio, item) }}</el-radio>
-            </el-radio-group>
-          </el-form-item>
-
-          <!-- slider组 -->
-          <el-form-item v-if="item.type == 'slider' && item.isColumn == true && showForm(item.senior)">
-            <template #label>
-              <span style="position:relative">
-                <span>{{ resolveParamText(item, 'name') }}</span>
-                <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                  <template #content>
-                    <p>{{ resolveParamText(item, 'description') }}</p>
-                  </template>
-                  <el-icon>
-                    <QuestionFilled />
-                  </el-icon>
-                </el-tooltip>
-              </span>
-            </template>
-            <el-slider v-model="paramz[index].value" :min="Number(item.range.split(',')[0])"
-              :max="Number(item.range.split(',')[1])" style="width:210px"></el-slider>
-          </el-form-item>
-
-          <!-- 文本域组 -->
-          <el-form-item v-if="item.type == 'textarea' && item.isColumn == true && showForm(item.senior)">
-            <template #label>
-              <span style="position:relative">
-                <span>{{ resolveParamText(item, 'name') }}</span>
-                <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                  <template #content>
-                    <p>{{ resolveParamText(item, 'description') }}</p>
-                  </template>
-                  <el-icon>
-                    <QuestionFilled />
-                  </el-icon>
-                </el-tooltip>
-              </span>
-            </template>
-            <el-input v-model.trim="paramz[index].value" style="width:210px;" type="textarea"
-              :autosize="{ minRows: 2, maxRows: 4 }" maxlength="500"></el-input>
-          </el-form-item>
-
-          <!-- 输入框组 -->
-          <el-form label-position="right" size="small" :model="item" :label-width="labelWidth ? labelWidth : defaultLabelWidth"
-            @submit.prevent
-            v-if="(item.type == 'number' || item.type == 'text')">
-            <el-form-item
-              v-if="(item.type == 'number' || item.type == 'text') && item.isColumn == true && item.key !== 'LeadsRadio' && showForm(item.senior)"
-              prop="value"
-              :rules="[{ pattern: checkType(item.regexpr), message: resolveParamText(item, 'failedTip') || resolveParamText(item, 'description'), trigger: ['blur', 'change'] }]">
+    <div class="demo-dynamic for-border">
+      <div v-for="(item, index) in paramz" :key="index">
+        <span>{{ item.group?.name || '' }}</span>
+        <template v-for="(field, position) in fieldsFor(item)" :key="position">
+          <el-form v-if="isVisibleField(field, position > 0)" :model="field"
+            :disabled="position > 0 && !dependencyMatches(item, field)"
+            label-position="right" size="small" :label-width="labelWidth || defaultLabelWidth" @submit.prevent>
+            <el-form-item :prop="isTextField(field) ? 'value' : undefined" :rules="fieldRules(field)">
               <template #label>
                 <span style="position:relative">
-                  <span>{{ resolveParamText(item, 'name') }}</span>
-                  <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                    <template #content>
-                      <p>{{ resolveParamText(item, 'description') }}</p>
-                    </template>
-                    <el-icon>
-                      <QuestionFilled />
-                    </el-icon>
+                  <span>{{ resolveParamText(field, 'name') }}</span>
+                  <el-tooltip v-if="field.type !== 'visualQuestions'" style="margin-left: 6px"
+                    class="item" effect="dark" placement="top" :disabled="!resolveParamText(field, 'description')">
+                    <template #content><p>{{ resolveParamText(field, 'description') }}</p></template>
+                    <el-icon><QuestionFilled /></el-icon>
                   </el-tooltip>
                 </span>
               </template>
-              <el-input v-model.trim="paramz[index].value" type="text" :placeholder="confidencePlaceholder(item)"></el-input>
-            </el-form-item>
 
-            <el-form-item
-              v-if="(item.type == 'number' || item.type == 'text') && item.isColumn == true && item.key == 'LeadsRadio' && switchValue == '1' && showForm(item.senior)"
-              prop="value"
-              :rules="[{ pattern: checkType(item.regexpr), message: resolveParamText(item, 'failedTip') || resolveParamText(item, 'description'), trigger: ['blur', 'change'] }]">
-              <template #label>
-                <span style="position:relative">
-                  <span>{{ resolveParamText(item, 'name') }}</span>
-                  <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                    <template #content>
-                      <p>{{ resolveParamText(item, 'description') }}</p>
-                    </template>
-                    <el-icon>
-                      <QuestionFilled />
-                    </el-icon>
-                  </el-tooltip>
-                </span>
-              </template>
-              <el-input v-model.trim="paramz[index].value" type="text" :placeholder="confidencePlaceholder(item)"></el-input>
-            </el-form-item>
-          </el-form>
-
-          <!-- 定制组件 confidenceConfig-->
-          <el-form-item v-if="item.type == 'confidenceConfig' && item.isColumn == true && showForm(item.senior)">
-            <template #label>
-              <span style="position:relative">
-                <span>{{ resolveParamText(item, 'name') }}</span>
-                <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                  <template #content>
-                    <p>{{ resolveParamText(item, 'description') }}</p>
-                  </template>
-                  <el-icon>
-                    <QuestionFilled />
-                  </el-icon>
-                </el-tooltip>
-              </span>
-            </template>
-            <div class="confidence-div">
-              <el-select v-model="paramz[index].confidenceConfigValue1" class="confidence-select">
-                <el-option v-for="obj in confidenceList" :key="obj.value" :label="obj.label" :value="obj.value"
-                  size="mini"></el-option>
+              <VisualQuestionEditor v-if="field.type === 'visualQuestions'" v-model="field.value" />
+              <el-select v-else-if="field.type === 'select'" v-model="field.value">
+                <el-option v-for="(option, idx) in field.options" :key="idx"
+                  :label="resolveParamOptionLabel(option, field)" :value="option.value" />
               </el-select>
-              <div class="confidence-span">{{ t('action.fineTune') }}</div>
-              <el-slider v-model="paramz[index].confidenceConfigValue2" class="confidence-slider" :marks="marks"
-                show-input :min="-100" :max="100"></el-slider>
-            </div>
-          </el-form-item>
-
-          <!-- 定制组件测距 distanceRate -->
-          <el-form-item v-if="item.type == 'distanceRate' && item.isColumn == true && showForm(item.senior)">
-            <template #label>
-              <span style="position:relative">
-                <span>{{ resolveParamText(item, 'name') }}</span>
-                <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                  <template #content>
-                    <p>{{ resolveParamText(item, 'description') }}</p>
-                  </template>
-                  <el-icon>
-                    <QuestionFilled />
-                  </el-icon>
-                </el-tooltip>
-              </span>
-            </template>
-            <div class="confidence-div">
-              <el-input v-model.trim="paramz[index].value" type="text" :placeholder="confidencePlaceholder(item)"></el-input>
-              <el-button @click="openDistanceDialog(item)" type="primary" size="small" class="ui-secondary-button">{{ t('action.measureDistance') }}</el-button>
-            </div>
-          </el-form-item>
-
-          <!-- 工服库，机务库 -->
-          <el-form-item
-            v-if="(item.type == 'commoditySet' || item.type == 'workClothesSet') && item.isColumn == true && showForm(item.senior)">
-            <template #label>
-              <span style="position:relative">
-                <span>{{ resolveParamText(item, 'name') }}</span>
-                <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top"
-                  :disabled="item.description != null ? false : true">
-                  <template #content>
-                    <p>{{ resolveParamText(item, 'description') }}</p>
-                  </template>
-                  <el-icon>
-                    <QuestionFilled />
-                  </el-icon>
-                </el-tooltip>
-              </span>
-            </template>
-            <el-select v-model="paramz[index].value" filterable>
-              <el-option v-for="(obj) in networkOptions" :key="obj.id" :label="obj.label"
-                :value="obj.value"></el-option>
-            </el-select>
-          </el-form-item>
-
-          <!-- 人脸库 -->
-          <el-form-item v-if="item.type == 'faceSet' && item.isColumn == true && showForm(item.senior)">
-            <template #label>
-              <span style="position:relative">
-                <span>{{ resolveParamText(item, 'name') }}</span>
-                <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top"
-                  :disabled="item.description != null ? false : true">
-                  <template #content>
-                    <p>{{ resolveParamText(item, 'description') }}</p>
-                  </template>
-                  <el-icon>
-                    <QuestionFilled />
-                  </el-icon>
-                </el-tooltip>
-              </span>
-            </template>
-            <el-transfer style="text-align: left;margin-bottom:20px;" v-model="transferList" :data="transferData"
-              filterable target-order="push" :titles="[t('common.unselected'), t('common.selected')]" :button-texts="[t('action.moveLeft'), t('action.moveRight')]" :format="{
-                noChecked: '${total}',
-                hasChecked: '${checked}/${total}'
-              }"></el-transfer>
-          </el-form-item>
-
-          <!-- 输入联动 -->
-          <div
-            v-if="(item.type == 'switch' || item.type == 'select') && showForm(item.senior) && item.children.length > 0">
-            <div v-for="(el, childIdx) in item.children" :key="childIdx">
-              <el-form :disabled="disableChildParam(item, el)" label-position="right"
-                size="small" :model="el" :label-width="labelWidth ? labelWidth : defaultLabelWidth" @submit.prevent>
-                <!-- select  -->
-                <el-form-item v-if="el.type == 'select' && el.isColumn == true && showForm(el.senior)">
-                  <template #label>
-                    <span style="position:relative" v-if="el.description">
-                      <span>{{ resolveParamText(el, 'name') }}</span>
-                      <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top"
-                        :disabled="el.description != null ? false : true">
-                        <template #content>
-                          <p>{{ resolveParamText(el, 'description') }}</p>
-                        </template>
-                        <el-icon>
-                          <QuestionFilled />
-                        </el-icon>
-                      </el-tooltip>
-                    </span>
-                  </template>
-                  <el-select v-model="el.value">
-                    <el-option v-for="(select, idx) in el.options" :key="idx" :label="resolveParamOptionLabel(select, el)"
-                      :value="select.value"></el-option>
-                  </el-select>
-                </el-form-item>
-                <el-form-item v-if="el.type === 'visualQuestions' && showForm(el.senior)" :label="resolveParamText(el, 'name')">
-                  <VisualQuestionEditor v-model="el.value" />
-                </el-form-item>
-                <!-- switch -->
-                <el-form-item v-if="el.type == 'switch' && showForm(el.senior)">
-                  <template #label>
-                    <span style="position:relative">
-                      <span>{{ resolveParamText(el, 'name') }}</span>
-                      <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top"
-                        :disabled="el.description != null ? false : true">
-                        <template #content>
-                          <p>{{ resolveParamText(el, 'description') }}</p>
-                        </template>
-                        <el-icon>
-                          <QuestionFilled />
-                        </el-icon>
-                      </el-tooltip>
-                    </span>
-                  </template>
-                  <el-switch v-model="el.value" active-color="var(--theme-success, #13ce66)" active-value="1" inactive-value="0"></el-switch>
-                </el-form-item>
-                <!-- checkbox组 -->
-                <el-form-item v-if="el.type == 'check' && el.isColumn == true && showForm(el.senior)">
-                  <template #label>
-                    <span style="position:relative">
-                      <span>{{ resolveParamText(el, 'name') }}</span>
-                      <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                        <template #content>
-                          <p>{{ resolveParamText(el, 'description') }}</p>
-                        </template>
-                        <el-icon>
-                          <QuestionFilled />
-                        </el-icon>
-                      </el-tooltip>
-                    </span>
-                  </template>
-                  <el-checkbox-group v-model="el.value" :min="1">
-                    <el-checkbox v-for="(check, idx) in el.options" :value="check.value" :key="idx">{{ resolveParamOptionLabel(check, el)
-                      }}</el-checkbox>
-                  </el-checkbox-group>
-                </el-form-item>
-                <!-- radio -->
-                <el-form-item v-if="el.type == 'radio' && el.isColumn == true && showForm(el.senior)">
-                  <template #label>
-                    <span style="position:relative">
-                      <span>{{ resolveParamText(el, 'name') }}</span>
-                      <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top"
-                        :disabled="el.description != null ? false : true">
-                        <template #content>
-                          <p>{{ resolveParamText(el, 'description') }}</p>
-                        </template>
-                        <el-icon>
-                          <QuestionFilled />
-                        </el-icon>
-                      </el-tooltip>
-                    </span>
-                  </template>
-                  <el-radio-group v-model="el.value">
-                    <el-radio v-for="(radio, idx) in el.options" :value="radio.value" :key="idx">{{ resolveParamOptionLabel(radio, el)
-                      }}</el-radio>
-                  </el-radio-group>
-                </el-form-item>
-                <!-- slider组 -->
-                <el-form-item v-if="el.type == 'slider' && el.isColumn == true && showForm(el.senior)">
-                  <template #label>
-                    <span style="position:relative">
-                      <span>{{ resolveParamText(el, 'name') }}</span>
-                      <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                        <template #content>
-                          <p>{{ resolveParamText(el, 'description') }}</p>
-                        </template>
-                        <el-icon>
-                          <QuestionFilled />
-                        </el-icon>
-                      </el-tooltip>
-                    </span>
-                  </template>
-                  <el-slider v-model="el.value" :min="Number(item.range.split(',')[0])"
-                    :max="Number(el.range.split(',')[1])" style="width:210px"></el-slider>
-                </el-form-item>
-                <!-- 文本域组 -->
-                <el-form-item v-if="el.type == 'textarea' && el.isColumn == true && showForm(el.senior)">
-                  <template #label>
-                    <span style="position:relative">
-                      <span>{{ resolveParamText(el, 'name') }}</span>
-                      <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                        <template #content>
-                          <p>{{ resolveParamText(el, 'description') }}</p>
-                        </template>
-                        <el-icon>
-                          <QuestionFilled />
-                        </el-icon>
-                      </el-tooltip>
-                    </span>
-                  </template>
-                  <el-input v-model.trim="el.value" style="width:210px;" type="textarea"
-                    :autosize="{ minRows: 2, maxRows: 4 }" maxlength="500"></el-input>
-                </el-form-item>
-                <!--  -->
-                <el-form-item v-if="el.type == 'text' && showForm(el.senior)" prop="value"
-                  :rules="[{ pattern: checkType(el.regexpr), message: resolveParamText(el, 'failedTip'), trigger: ['blur', 'change'] }]">
-                  <template #label>
-                    <span style="position:relative">
-                      <span>{{ resolveParamText(el, 'name') }}</span>
-                      <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                        <template #content>
-                          <p>{{ resolveParamText(el, 'description') }}</p>
-                        </template>
-                        <el-icon>
-                          <QuestionFilled />
-                        </el-icon>
-                      </el-tooltip>
-                    </span>
-                  </template>
-                  <el-input v-model.trim="el.value" type="text" :placeholder="confidencePlaceholder(el)"></el-input>
-                </el-form-item>
-                <!-- confidenceConfig -->
-                <el-form-item v-if="el.type == 'confidenceConfig' && el.isColumn == true && showForm(el.senior)">
-                  <template #label>
-                    <span style="position:relative">
-                      <span>{{ resolveParamText(el, 'name') }}</span>
-                      <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                        <template #content>
-                          <p>{{ resolveParamText(el, 'description') }}</p>
-                        </template>
-                        <el-icon>
-                          <QuestionFilled />
-                        </el-icon>
-                      </el-tooltip>
-                    </span>
-                  </template>
-                  <div class="confidence-div">
-                    <el-select v-model="el.confidenceConfigValue1" class="confidence-select">
-                      <el-option v-for="obj in confidenceList" :key="obj.value" :label="obj.label" :value="obj.value"
-                        size="mini"></el-option>
-                    </el-select>
-                    <div class="confidence-span">{{ t('action.fineTune') }}</div>
-                    <el-slider v-model="el.confidenceConfigValue2" class="confidence-slider" :marks="marks" show-input
-                      :min="-100" :max="100"></el-slider>
-                  </div>
-                </el-form-item>
-                <!-- 定制组件测距 distanceRate -->
-                <el-form-item v-if="el.type == 'distanceRate' && el.isColumn == true && showForm(el.senior)">
-                  <template #label>
-                    <span style="position:relative">
-                      <span>{{ resolveParamText(el, 'name') }}</span>
-                      <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                        <template #content>
-                          <p>{{ resolveParamText(el, 'description') }}</p>
-                        </template>
-                        <el-icon>
-                          <QuestionFilled />
-                        </el-icon>
-                      </el-tooltip>
-                    </span>
-                  </template>
-                  <div class="confidence-div">
-                    <el-input v-model.trim="el.value" type="text" :placeholder="confidencePlaceholder(el)"></el-input>
-                    <el-button @click="openDistanceDialog(el)" type="primary" size="small" class="ui-secondary-button">{{ t('action.measureDistance') }}</el-button>
-                  </div>
-                </el-form-item>
-
-                <!-- 工服库，机务库 -->
-                <el-form-item
-                  v-if="(el.type == 'commoditySet' || el.type == 'workClothesSet') && el.isColumn == true && showForm(el.senior)">
-                  <template #label>
-                    <span style="position:relative">
-                      <span>{{ resolveParamText(el, 'name') }}</span>
-                      <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top"
-                        :disabled="item.description != null ? false : true">
-                        <template #content>
-                          <p>{{ resolveParamText(el, 'description') }}</p>
-                        </template>
-                        <el-icon>
-                          <QuestionFilled />
-                        </el-icon>
-                      </el-tooltip>
-                    </span>
-                  </template>
-                  <el-select v-model="el.value" filterable>
-                    <el-option v-for="(obj) in networkOptions" :key="obj.id" :label="obj.label"
-                      :value="obj.value"></el-option>
-                  </el-select>
-                </el-form-item>
-                <!-- 人脸库 -->
-                <el-form-item v-if="el.type == 'faceSet' && el.isColumn == true && showForm(el.senior)">
-                  <template #label>
-                    <span style="position:relative">
-                      <span>{{ resolveParamText(el, 'name') }}</span>
-                      <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top"
-                        :disabled="el.description != null ? false : true">
-                        <template #content>
-                          <p>{{ resolveParamText(el, 'description') }}</p>
-                        </template>
-                        <el-icon>
-                          <QuestionFilled />
-                        </el-icon>
-                      </el-tooltip>
-                    </span>
-                  </template>
-                  <el-transfer style="text-align: left;margin-bottom:20px;" v-model="transferList" :data="transferData"
-                    filterable target-order="push" :titles="[t('common.unselected'), t('common.selected')]" :button-texts="[t('action.moveLeft'), t('action.moveRight')]" :format="{
-                      noChecked: '${total}',
-                      hasChecked: '${checked}/${total}'
-                    }"></el-transfer>
-                </el-form-item>
-              </el-form>
-            </div>
-          </div>
-
-          <!-- 输入框组-一行 -->
-          <el-form label-position="right" size="small" :model="item" :label-width="labelWidth ? labelWidth : defaultLabelWidth"
-            @submit.prevent>
-            <el-form-item v-if="item.type == 'initialPoint' && showForm(item.senior)" prop="value"
-              :rules="[{ pattern: checkType(item.regexpr), message: resolveParamText(item, 'failedTip') || resolveParamText(item, 'description'), trigger: ['blur', 'change'] }]">
-              <template #label>
-                <span style="position:relative">
-                  <span>{{ resolveParamText(item, 'name') }}</span>
-                  <el-tooltip style="margin-left: 6px" class="item" effect="dark" placement="top">
-                    <template #content>
-                      <p>{{ resolveParamText(item, 'description') }}</p>
-                    </template>
-                    <el-icon>
-                      <QuestionFilled />
-                    </el-icon>
-                  </el-tooltip>
-                </span>
+              <el-switch v-else-if="field.type === 'switch'" v-model="field.value"
+                active-color="var(--theme-success, #13ce66)" active-value="1" inactive-value="0" />
+              <el-checkbox-group v-else-if="field.type === 'check'" v-model="field.value" :min="position > 0 ? 1 : undefined">
+                <el-checkbox v-for="(option, idx) in field.options" :key="idx" :value="option.value">
+                  {{ resolveParamOptionLabel(option, field) }}
+                </el-checkbox>
+              </el-checkbox-group>
+              <el-radio-group v-else-if="field.type === 'radio'" v-model="field.value">
+                <el-radio v-for="(option, idx) in field.options" :key="idx" :value="option.value">
+                  {{ resolveParamOptionLabel(option, field) }}
+                </el-radio>
+              </el-radio-group>
+              <el-slider v-else-if="field.type === 'slider'" v-model="field.value" style="width:210px"
+                :min="Number(field.range.split(',')[0])" :max="Number(field.range.split(',')[1])" />
+              <el-input v-else-if="field.type === 'textarea'" v-model.trim="field.value" style="width:210px"
+                type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" maxlength="500" />
+              <template v-else-if="field.type === 'initialPoint'">
+                <el-input v-model.trim="field.value" type="text" :placeholder="confidencePlaceholder(field)" style="width:120px" />
+                <el-input v-model.trim="field.correlation.value" type="text" style="margin-left:20px;width:120px" />
               </template>
-              <el-input v-model.trim="paramz[index].value" type="text" :placeholder="confidencePlaceholder(item)"
-                style="width:120px;"></el-input>
-              <el-input style="margin-left:20px;width:120px;" v-model.trim="item.correlation.value" type="text"></el-input>
+              <el-input v-else-if="isTextField(field)" v-model.trim="field.value" type="text"
+                :placeholder="confidencePlaceholder(field)" />
+              <div v-else-if="field.type === 'confidenceConfig'" class="confidence-div">
+                <el-select v-model="field.confidenceConfigValue1" class="confidence-select">
+                  <el-option v-for="option in confidenceList" :key="option.value" :label="option.label" :value="option.value" />
+                </el-select>
+                <div class="confidence-span">{{ t('action.fineTune') }}</div>
+                <el-slider v-model="field.confidenceConfigValue2" class="confidence-slider" :marks="marks"
+                  show-input :min="-100" :max="100" />
+              </div>
+              <div v-else-if="field.type === 'distanceRate'" class="confidence-div">
+                <el-input v-model.trim="field.value" type="text" :placeholder="confidencePlaceholder(field)" />
+                <el-button @click="openDistanceDialog(field)" type="primary" size="small" class="ui-secondary-button">
+                  {{ t('action.measureDistance') }}
+                </el-button>
+              </div>
+              <el-select v-else-if="field.type === 'commoditySet' || field.type === 'workClothesSet'"
+                v-model="field.value" filterable>
+                <el-option v-for="option in networkOptions" :key="option.value" :label="option.label" :value="option.value" />
+              </el-select>
+              <el-transfer v-else-if="field.type === 'faceSet'" v-model="transferList" :data="transferData"
+                style="text-align: left;margin-bottom:20px" filterable target-order="push"
+                :titles="[t('common.unselected'), t('common.selected')]"
+                :button-texts="[t('action.moveLeft'), t('action.moveRight')]"
+                :format="{ noChecked: '${total}', hasChecked: '${checked}/${total}' }" />
             </el-form-item>
           </el-form>
-        </div>
+        </template>
       </div>
-    </el-form>
+    </div>
     <distance-dialog v-model:visible="distanceDialogVisible" :channelId="channelId" @confirm="handleDistanceConfirm" />
   </section>
 </template>
@@ -549,7 +89,6 @@ import {
 } from '@/utils/i18nResource'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import DistanceDialog from './distanceDialog.vue'
-import defaultImage from '@/assets/CatchPhoto.png'
 import {
   filterChannelEditableParams,
   filterTaskParamsForSubmission,
@@ -590,10 +129,8 @@ const paramz = ref([])
 const switchValue = computed(() => flattenTaskParamTree(paramz.value).some(
   (param) => param.key === 'isEnabled' && String(param.value) === '1'
 ) ? '1' : '0')
-const FaceSets = ref([])
 const transferList = ref([])
 const transferData = ref([])
-const MachineryWarehouse = ref([])
 const confidencePlaceholder = (item) => {
   const value = item.modelConfidenceHigh
   if (value == null || !Number.isFinite(Number(value)) || value < 0 || value > 1) return ''
@@ -612,22 +149,36 @@ const networkOptions = ref([])
 const distanceParamTarget = ref(null)
 const distanceDialogVisible = ref(false)
 
-const showForm = computed(() => {
-  return (senior) => {
-    if (props.isHigher) return true
-    if (senior == 2) return false
-    if (senior == 1) return false
-    return true
+const showForm = senior => props.isHigher || (senior != 1 && senior != 2)
+const fieldsFor = item => {
+  if (!showForm(item.senior)) return []
+  return item.type === 'switch' || item.type === 'select' ? [item, ...item.children] : [item]
+}
+
+const isTextField = field => ['text', 'number', 'initialPoint'].includes(field.type)
+const columnTypes = new Set([
+  'select', 'switch', 'check', 'radio', 'slider', 'textarea', 'text', 'number', 'visualQuestions',
+  'confidenceConfig', 'distanceRate', 'commoditySet', 'workClothesSet', 'faceSet'
+])
+
+function isVisibleField(field, child) {
+  if (!showForm(field.senior)) return false
+  if (child) {
+    // These dependent controls can omit isColumn in existing task metadata.
+    if (['switch', 'text', 'visualQuestions'].includes(field.type)) return true
+    if (field.type === 'number') return false
+  } else {
+    if (field.type === 'initialPoint') return true
+    if (isTextField(field) && field.key === 'LeadsRadio' && switchValue.value !== '1') return false
   }
-})
+  return field.isColumn == true && columnTypes.has(field.type)
+}
 
 const dependencyMatches = (parent, child) => {
   // Preserve the legacy form's loose matching for numeric/string switch values.
   // eslint-disable-next-line eqeqeq
   return child?.dependsOn?.value == parent?.value
 }
-
-const disableChildParam = (parent, child) => !dependencyMatches(parent, child)
 
 let hydrationVersion = 0
 let hydrating = false
@@ -648,8 +199,7 @@ const loadLibraryOptions = (version) => {
     } else if (item.type === 'faceSet') {
       proxy.$API.queryFaceLibInfo({ pageNum: 1, pageSize: 1000 }).then(({ resData }) => {
         if (version !== hydrationVersion) return
-        FaceSets.value = resData?.faceLibList || []
-        transferData.value = FaceSets.value.map((obj) => ({ key: String(obj.id), label: obj.name }))
+        transferData.value = (resData?.faceLibList || []).map((obj) => ({ key: String(obj.id), label: obj.name }))
       })
     }
   })
@@ -704,7 +254,11 @@ const parseRegExpr = (rule) => {
     return /.*/
   }
 }
-const checkType = (rule) => parseRegExpr(rule)
+const fieldRules = field => isTextField(field) ? [{
+  pattern: parseRegExpr(field.regexpr),
+  message: resolveParamText(field, 'failedTip') || resolveParamText(field, 'description'),
+  trigger: ['blur', 'change']
+}] : undefined
 
 const buildParamPayload = (source = paramz.value) =>
   serializeTaskParamTree(source, { faceSetIds: transferList.value })

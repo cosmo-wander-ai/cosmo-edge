@@ -53,32 +53,10 @@ void ArticlesReidDao::CreateTable() {
 }
 
 bool ArticlesReidDao::ClearFeature() {
-    bool ret = false;
-    {
-        // Create a new table based on old table without articlesreid_feature
-        std::string op_sql =
-            "create table t_articlesreid_feature_temp as select "
-            "articlesreid_id,articlesreid_lib_id,picture_name,modify_time,create_time from "
-            "t_articlesreid_feature";
-        ret = Db().exec(op_sql) > 0;
-        LOG_INFO("Exec {} Get [{}]", op_sql, ret);
-
-        // Drop old table
-        op_sql = "drop table t_articlesreid_feature";
-        ret    = Db().exec(op_sql) > 0;
-        LOG_INFO("Exec {} Get [{}]", op_sql, ret);
-
-        // Rename table
-        op_sql = "alter table t_articlesreid_feature_temp rename to t_articlesreid_feature";
-        ret    = Db().exec(op_sql) > 0;
-        LOG_INFO("Exec {} Get [{}]", op_sql, ret);
-
-        // Re-add articlesreid_feature column
-        op_sql = "alter table t_articlesreid_feature add articlesreid_feature BLOB";
-        ret    = Db().exec(op_sql) > 0;
-        LOG_INFO("Exec {} Get [{}]", op_sql, ret);
-    }
-    return ret;
+    Db().exec(
+        "UPDATE t_articlesreid_feature SET articlesreid_feature = NULL WHERE articlesreid_feature IS NOT "
+        "NULL");
+    return true;
 }
 
 ThingsQueryResult ArticlesReidDao::QueryThings(const ThingsQueryCondition& condition) const {
@@ -128,10 +106,10 @@ ThingsQueryResult ArticlesReidDao::QueryThings(const ThingsQueryCondition& condi
         record.update_timestamp = query.getColumn(row.Step()).getInt64();
         record.create_timestamp = query.getColumn(row.Step()).getInt64();
 
-        auto col         = query.getColumn(row.Step());
-        auto feature_str = reinterpret_cast<const float*>(col.getBlob());
-        int length       = col.getBytes();
-        record.feature.assign(feature_str, feature_str + length / 4);
+        auto col = query.getColumn(row.Step());
+        if (const auto* feature = static_cast<const float*>(col.getBlob())) {
+            record.feature.assign(feature, feature + col.getBytes() / sizeof(float));
+        }
 
         result.things_list.push_back(std::move(record));
     }
@@ -206,10 +184,10 @@ std::vector<float> ArticlesReidDao::QueryArticlesReidFeature(const std::string& 
         Db(), "SELECT articlesreid_feature FROM t_articlesreid_feature WHERE articlesreid_id=?");
     query.bind(1, articles_reid_id);
     if (query.executeStep()) {
-        auto col         = query.getColumn(0);
-        auto feature_str = reinterpret_cast<const float*>(col.getBlob());
-        int length       = col.getBytes();
-        result.assign(feature_str, feature_str + length / 4);
+        auto col = query.getColumn(0);
+        if (const auto* feature = static_cast<const float*>(col.getBlob())) {
+            result.assign(feature, feature + col.getBytes() / sizeof(float));
+        }
     }
 
     return result;

@@ -51,7 +51,7 @@
         <el-table-column type="index" :index="getIndex" :label="t('field.no')" width="80" />
         <el-table-column prop="plateNumber" :label="t('event.vehiclePlateNumber')" min-width="100px">
           <template #default="{ row }">
-            {{ returnBaseInfo(row.property, 'vehicle', 'plate') }}
+            {{ vehicleValue(row, 'plate') }}
           </template>
         </el-table-column>
         <el-table-column :label="t('event.vehiclePlatePhoto')" width="100">
@@ -82,38 +82,38 @@
         </el-table-column>
         <el-table-column :label="t('event.vehicleType')" width="100">
           <template #default="{ row }">
-            {{ returnBaseInfo(row.property, 'vehicle', 'vehicleClass') }}
+            {{ vehicleValue(row, 'vehicleClass') }}
           </template>
         </el-table-column>
         <el-table-column :label="t('event.vehiclePlateColor')" width="110">
           <template #default="{ row }">
-            {{ returnBaseInfo(row.property, 'vehicle', 'plateColor') }}
+            {{ vehicleValue(row, 'plateColor') }}
           </template>
         </el-table-column>
         <el-table-column :label="t('event.vehicleBodyColor')" width="110">
           <template #default="{ row }">
-            {{ returnBaseInfo(row.property, 'vehicle', 'vehicleColor') }}
+            {{ vehicleValue(row, 'vehicleColor') }}
           </template>
         </el-table-column>
         <el-table-column :label="t('event.vehicleOrientation')" width="110">
           <template #default="{ row }">
-            {{ returnBaseInfo(row.property, 'vehicle', 'orientation') }}
+            {{ vehicleValue(row, 'orientation') }}
           </template>
         </el-table-column>
         <el-table-column :label="t('event.enterTime')" min-width="155">
           <template #default="{ row }">
-            {{ returnTime(row.property, 'inAreaTime') }}
+            {{ vehicleValue(row, 'inAreaTime') }}
           </template>
         </el-table-column>
         <el-table-column :label="t('event.leaveTime')" min-width="155">
           <template #default="{ row }">
-            {{ returnTime(row.property, 'outAreaTime') }}
+            {{ vehicleValue(row, 'outAreaTime') }}
           </template>
         </el-table-column>
         <el-table-column prop="channelName" :label="t('field.channelName')" width="110"/>
         <el-table-column :label="t('event.captureTime')" min-width="155">
           <template #default="{ row }">
-            {{ dateFormat(row.timestamp) }}
+            {{ formatEventTime(row.timestamp) }}
           </template>
         </el-table-column>
         <el-table-column :label="t('field.status')" width="90">
@@ -126,8 +126,8 @@
         <el-table-column :label="t('field.actions')" fixed="right" min-width="220">
           <template #default="{ row }">
             <div class="operation-tools">
-              <el-button link class="primary-text ui-action ui-action-view" @click="handleDetail(row)">{{ t('action.details') }}</el-button>
-              <el-button link class="primary-text ui-action ui-action-play" v-if="row.video" @click="onCheckVideo(row, 1)">{{ t('event.videoPlayback') }}</el-button>
+              <el-button link class="primary-text ui-action ui-action-view" @click="detail = row">{{ t('action.details') }}</el-button>
+              <el-button link class="primary-text ui-action ui-action-play" v-if="row.video" @click="playVideo(row)">{{ t('event.videoPlayback') }}</el-button>
               <el-button link class="danger-text ui-action ui-action-delete" v-if="runMode != 1" :disabled="deleting" @click="handleDelete(row)">{{ t('action.delete') }}</el-button>
             </div>
           </template>
@@ -149,21 +149,8 @@
       </div>
     </div>
 
-    <car-detail-dialog 
-      v-model:visible="detailDialogVisible" 
-      :detailData="detailData"
-      :vehicleDictMap="vehicleDictMap"
-    />
-
-    <video-frequency 
-      v-model:visible="videoDialogVisiable" 
-      :algorithmCode="currentEvent?.algorithmCode || ''"
-      :closable="false" 
-      :url="currentEvent?.video || ''"
-      :structureDataUrl="currentEvent?.videostructured || ''" 
-      :title="downloadName"
-      :show-custom-title="false"
-    />
+    <car-detail-dialog :visible="!!detail" :detail-data="detail || {}" :vehicle-dict-map="vehicleDictMap" @update:visible="detail = null" />
+    <video-frequency :visible="!!playback" v-bind="playback?.props" @update:visible="playback = null" />
   </div>
 </template>
 
@@ -172,21 +159,19 @@ import EventMediaDownload from '../components/EventMediaDownload.vue'
 import { ref, reactive, onMounted, getCurrentInstance } from 'vue'
 import TopBar from '@/components/TopBar.vue'
 import moment from 'moment'
+import { eventProperty, formatEventTime, vehicleField } from '../eventDisplay'
 import videoFrequency from '@/components/videoPlaying265.vue'
 import CarDetailDialog from '../components/carDetailDialog.vue'
 import { t } from '@/i18n'
-import { useEventRecordPage } from '../useEventRecordPage'
+import { useEventDialogs, useEventFilters, useEventRecordPage } from '../useEventRecordPage'
 
 const { proxy } = getCurrentInstance()
+const { detail, playback, playVideo, closeRemoved } = useEventDialogs(proxy)
+const { channelOptions } = useEventFilters(proxy.$API)
 
 const runMode = ref(0)
 const topBarRef = ref(null)
 const tableData = ref([])
-const detailDialogVisible = ref(false)
-const detailData = ref({})
-const videoDialogVisiable = ref(false)
-const currentEvent = ref(null)
-const downloadName = ref('')
 const vehicleDictMap = ref({})
 
 const topBarData = reactive({
@@ -203,7 +188,7 @@ const topBarData = reactive({
       type: 'select',
       model: 'videoChannelName',
       filterable: true,
-      dataList: [{ labelI18nKey: 'common.all', value: '' }]
+      dataList: channelOptions
     },
     {
       labelI18nKey: 'event.vehiclePlateNumber',
@@ -266,11 +251,6 @@ const pageData = reactive({
   total: 0
 })
 
-const dateFormat = (value) => {
-  if (!value) return ''
-  return moment(value).format('YYYY-MM-DD HH:mm:ss')
-}
-
 const getCarDict = () => {
   const params = {
     keys: ['vehiclecolor', 'vehicleplatecolor', 'vehicleclass', 'vehicleorientation']
@@ -321,20 +301,6 @@ const getCarDict = () => {
   })
 }
 
-const getChannelList = () => {
-  proxy.$API.getChannelList({ pageNum: 1, pageSize: 1000 }).then((res) => {
-    const { resData } = res
-    const channelList = resData.rows.map((item) => ({
-      label: item.channelName,
-      value: item.channelName
-    }))
-    topBarData.formList[1].dataList = [
-      { labelI18nKey: 'common.all', value: '' },
-      ...channelList
-    ]
-  })
-}
-
 const { eventTableRef, selectedIds: multipleSelections, deleting, init, handleSelectionChange,
   handleSizeChange, handleCurrentChange, searchList, handleExport, handleDelete, handleBatchDelete, getIndex } = useEventRecordPage({
   proxy,
@@ -355,95 +321,10 @@ const { eventTableRef, selectedIds: multipleSelections, deleting, init, handleSe
     propType: formData.propType,
     propDirection: formData.propDirection
   }),
-  onRemoved: ids => {
-    if (ids.includes(detailData.value?.id)) { detailDialogVisible.value = false; detailData.value = {} }
-    if (ids.includes(currentEvent.value?.id)) { videoDialogVisiable.value = false; currentEvent.value = null }
-  }
+  onRemoved: closeRemoved
 })
 
-const handleDetail = (row) => {
-  detailData.value = row
-  detailDialogVisible.value = true
-}
-
-const onCheckVideo = (detail, type) => {
-  const video = document.createElement('video')
-  video.src = detail.video
-  video.onerror = function () {
-    proxy.$message.error(t('event.fileExpired'))
-    video.remove()
-  }
-  video.oncanplaythrough = function () {
-    if (type === 1) {
-      currentEvent.value = detail
-      videoDialogVisiable.value = true
-      downloadName.value =
-        detail.channelName +
-        '_' +
-        moment(detail.timestamp).format('YYYY-MM-DD HH:mm:ss') +
-        '_' +
-        Math.floor(1000 + Math.random() * 9000) +
-        '_' +
-        detail.algorithmName +
-        '.mp4'
-    }
-    video.remove()
-  }
-  setTimeout(() => {
-    if (video.readyState < 3) {
-      video.remove()
-    }
-  }, 10000)
-}
-
-const checkObj = (obj) => {
-  if (obj) {
-    return Object.keys(obj).length
-  }
-  return 0
-}
-
-const returnBaseInfo = (objProperty, key, propertyKey) => {
-  if (!objProperty) return ''
-  const result = JSON.parse(objProperty)
-  const vehicleData = result?.vehicle || {}
-
-  if (checkObj(vehicleData)) {
-    switch (propertyKey) {
-      case 'orientation':
-        return vehicleDictMap.value.vehicleorientation?.find(
-          (item) => item.value === vehicleData[propertyKey]
-        )?.label || ''
-      case 'vehicleColor':
-        return vehicleDictMap.value.vehiclecolor?.find(
-          (item) => item.value === vehicleData[propertyKey]
-        )?.label || ''
-      case 'vehicleClass':
-        return vehicleDictMap.value.vehicleclass?.find(
-          (item) => item.value === vehicleData[propertyKey]
-        )?.label || ''
-      case 'plateColor':
-        return vehicleDictMap.value.vehicleplatecolor?.find(
-          (item) => item.value === vehicleData[propertyKey]
-        )?.label || ''
-      case 'plate':
-        return vehicleData[propertyKey] || ''
-      default:
-        return ''
-    }
-  }
-  return ''
-}
-
-const returnTime = (objProperty, propertyKey) => {
-  if (!objProperty) return ''
-  const result = JSON.parse(objProperty)
-  const targetData = result?.target || {}
-  if (targetData[propertyKey] && targetData[propertyKey] != '0') {
-    return moment(Number(targetData[propertyKey])).format('YYYY-MM-DD HH:mm:ss')
-  }
-  return ''
-}
+const vehicleValue = (row, key) => vehicleField(eventProperty(row.property), key, vehicleDictMap.value)
 
 const handleImageClick = (row, type) => {
   if (!row[`${type}ImageError`]) {
@@ -465,7 +346,6 @@ const handleImgError = (e, row, type) => {
 
 onMounted(() => {
   getCarDict()
-  getChannelList()
   const startDate = moment().startOf('day').format('YYYY-MM-DD HH:mm:ss')
   const endDate = moment().endOf('day').format('YYYY-MM-DD HH:mm:ss')
   formData.times = [startDate, endDate]

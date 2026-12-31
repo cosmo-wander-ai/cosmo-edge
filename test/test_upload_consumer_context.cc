@@ -48,6 +48,8 @@ namespace {
     class PictureConsumer : public service::IPicTaskDetect {
     public:
         MsgPTaskDetectPicRecv received;
+        std::string created_task;
+        std::string cancelled_task;
         int calls{0};
         util::ErrorEnum DetectPic(const std::string&, MsgPTaskDetectPicRecv& data,
                                   MsgPTaskDetectPicSend& output) override {
@@ -56,10 +58,12 @@ namespace {
             output.resData.status = "completed";
             return util::ErrorEnum::Success;
         }
-        MsgPTaskCreateSend ProcessPTaskCreate(MsgPTaskCreateRecv&, std::error_condition&) override {
+        MsgPTaskCreateSend ProcessPTaskCreate(MsgPTaskCreateRecv& data, std::error_condition&) override {
+            created_task = data.taskId;
             return {};
         }
-        MsgPTaskCancleSend ProcessPTaskCancel(MsgPTaskCancleRecv&, std::error_condition&) override {
+        MsgPTaskCancleSend ProcessPTaskCancel(MsgPTaskCancleRecv& data, std::error_condition&) override {
+            cancelled_task = data.taskId;
             return {};
         }
         MsgDetectSend ProcessDetectGroup(MsgDetectRecv&, std::error_condition&) override {
@@ -487,6 +491,36 @@ TEST_CASE("Dual-image HTTP requests consume both owner-bound uploads together",
     request.uploadId                = a.upload_id;
     request.referenceImage.uploadId = b.upload_id;
     std::error_condition error;
+    SECTION("both picture route prefixes authenticate and forward the upload owner") {
+        const std::string prefix = GENERATE("/v1/cwai/aihost/", "/gtw/cwai/aihost/");
+        CAPTURE(prefix);
+        test::ApiRouterTestDependencies mocks;
+        ApiRouter router(MessageFromType::MessageFromHttp);
+        ALLOW_CALL(mocks.authSvc, IsValidToken("invalid")).RETURN(false);
+        ALLOW_CALL(mocks.authSvc, IsValidToken("owner")).RETURN(true);
+        std::string response;
+        for (const auto* route : {"PTaskCreate", "PTaskDetectPic", "PTaskCancle"}) {
+            CAPTURE(route);
+            REQUIRE_FALSE(router.DispatchRequest(prefix + route, "invalid", "{}", response));
+            CHECK(response.find("Auth Failed") != std::string::npos);
+        }
+
+        const std::string task = R"({"algorithmCode":"pair","algorithmUpdateTime":"1","taskId":"task"})";
+        REQUIRE(router.DispatchRequest(prefix + "PTaskCreate", "owner", task, response));
+        CHECK(consumer.created_task == "task");
+        request.taskId    = "task";
+        auto context      = HttpContext("owner");
+        context.principal = "untrusted";
+        context.uri       = prefix + "PTaskDetectPic";
+        REQUIRE(router.DispatchRequest(context, nlohmann::json(request).dump(), response));
+        CHECK(nlohmann::json::parse(response)["resCode"] == kServerRspSuccess);
+        REQUIRE(consumer.calls == 1);
+        CHECK(consumer.received.taskId == "task");
+        CHECK(consumer.received.imageData == bytes);
+        CHECK(consumer.received.referenceImage.imageData == bytes);
+        REQUIRE(router.DispatchRequest(prefix + "PTaskCancle", "owner", task, response));
+        CHECK(consumer.cancelled_task == "task");
+    }
     SECTION("both inputs reach a single detection call and cannot be replayed") {
         handler.Handle(MsgPTaskDetectPicRecv(request), HttpContext("owner"), error);
         REQUIRE(error == util::ErrorEnum::Success);

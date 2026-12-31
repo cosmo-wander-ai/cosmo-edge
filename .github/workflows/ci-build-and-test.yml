@@ -1,8 +1,7 @@
 name: Build and Test (x86)
 
 on:
-  pull_request:
-    branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -10,37 +9,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: x86-build-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
-  scope:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      required: ${{ steps.scope.outputs.x86 }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Test x86 workflow routing and required result
-        run: python3 -m unittest discover -s test -p 'test_x86_workflow.py'
-
-      - name: Determine whether x86 compilation is required
-        id: scope
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/pr-validation-scope.py
-
   x86-tests:
-    needs: scope
-    if: needs.scope.outputs.required == 'true'
     # Use the same builder image as Dockerfile.x86 — keeps CI and production builds consistent.
     runs-on: ubuntu-latest
     container:
@@ -65,6 +38,10 @@ jobs:
         run: git config --global --add safe.directory '*'
 
       - uses: actions/checkout@v7
+
+      - name: Test x86 workflow routing and required result
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 test/test_x86_workflow.py
 
       # ── Rust toolchain ───────────────────────────────────────────────
       # With RUSTUP_HOME/CARGO_HOME pinned above, the image's toolchain
@@ -117,35 +94,3 @@ jobs:
           name: Cosmo Tests (x86)
           path: test-results.xml
           reporter: java-junit
-
-  # Keep this required check present even when compilation is not applicable.
-  build-and-test:
-    needs: [scope, x86-tests]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Report required x86 result
-        id: result
-        shell: bash
-        env:
-          SCOPE_RESULT: ${{ needs.scope.result }}
-          BUILD_REQUIRED: ${{ needs.scope.outputs.required }}
-          BUILD_RESULT: ${{ needs.x86-tests.result }}
-        run: |
-          set -euo pipefail
-          if [[ "$SCOPE_RESULT" == success ]]; then
-            case "$BUILD_REQUIRED:$BUILD_RESULT" in
-              true:success)
-                echo "Required x86 build and tests passed."
-                exit 0
-                ;;
-              false:skipped)
-                echo "No x86 build inputs changed; compilation was not required."
-                exit 0
-                ;;
-            esac
-          fi
-          echo "x86 validation failed: scope=$SCOPE_RESULT required=$BUILD_REQUIRED build=$BUILD_RESULT" >&2
-          exit 1

@@ -23,6 +23,7 @@
 #include "app/app_init.h"
 #include "mem/DeviceContext.h"
 #include "mem/IDeviceContext.h"
+#include "platform/RockchipPerformance.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/network/IHttpLifecycle.h"
 #include "util/Log.h"
@@ -149,7 +150,7 @@ void LogInit(const std::string& name, const std::string& basedir, const std::str
 
     // Log initialization
     auto log_path = std::filesystem::path(basedir) / "logs";
-    cosmo::log::LogInit(name.c_str(), log_path.c_str(), version.c_str());
+    cosmo::log::LogInit(name.c_str(), log_path.c_str(), version.c_str(), kMaxLogTotalBytes);
     cosmo::log::SetLogCleanLogMode(0);
     cosmo::log::SetMaxLogFileCount(kMaxLogFileCount);
     cosmo::log::SetMaxLogFileKeepDays(kMaxLogFileKeepDays);
@@ -201,6 +202,9 @@ int Application::run(const char* base_dir, const runtime::RuntimeOptions& option
 
         if (options.isolated) {
             LOG_WARN("{}", "Isolated runtime: loopback HTTP/WS; host management disabled");
+        } else if (const auto* profile = platform::GetRockchipPerformance()) {
+            if (!platform::ApplyRockchipGovernors(*profile, "/sys"))
+                LOG_WARN("Some {} governors were not applied, continuing startup", profile->chip);
         }
 
         // Construct after LogInit so a bm_dev_request failure is logged to a configured glog.

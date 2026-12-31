@@ -12,6 +12,11 @@ if [ ! -f "${web_workspace}/package-lock.json" ]; then
     exit 1
 fi
 
+if ! command -v npm >/dev/null; then
+    echo "ERROR: npm is required to build the web frontend" >&2
+    exit 1
+fi
+
 cd "${web_workspace}"
 npm_ci_args=(ci --offline --include=dev --loglevel=error --no-audit --no-fund)
 

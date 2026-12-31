@@ -89,20 +89,6 @@ struct PUBLIC Size {
     int height = 0;
 };
 
-struct PUBLIC CropResizeParam {
-    // roi
-    int top_left_x = 0;
-    int top_left_y = 0;
-    int width      = 0;
-    int height     = 0;
-
-    // resize
-    int gravity    = 0;
-    int dst_width  = 0;
-    int dst_height = 0;
-    uint8_t val    = 114;
-};
-
 class PUBLIC NetUtils {
 public:
     static float Clamp(float x, float low, float high);
@@ -135,9 +121,6 @@ public:
     static ObjectInfo AdjustSize(const ObjectInfo& info, Size old_, Size new_, int gravity = 0);
 
     static ObjectInfoV1 AdjustSize(const ObjectInfoV1& info, Size old_, Size new_, int gravity = 0);
-
-    static Status GenerateCropResizeParam(CropResize* crop_resize, int left, int top, int right, int bottom,
-                                          Size size, CropResizeParam& param);
 
     static Status ParseDetectionOutput(const std::vector<std::shared_ptr<Blob>>& blobs,
                                        const std::vector<Size>& image_sizes, Size net_input_size,

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 
 #include "fmt/format.h"
@@ -23,8 +24,8 @@ typedef std::function<void(const char*, /* file */
                            )>
     LogCallback;
 
-// Initialize glog backend, set log destination and start cleanup thread.
-void LogInit(const char* szAppName, const char* szLogDir, const char* title);
+// A nonzero byte limit applies to live and archived logs together.
+void LogInit(const char* szAppName, const char* szLogDir, const char* title, uint64_t max_total_bytes = 0);
 
 // Shut down glog and join the cleanup thread.
 void LogShutDown();

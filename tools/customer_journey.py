@@ -19,11 +19,11 @@ import sys
 import shutil
 
 try:
-    from customer_journey_workbook import compile_workbook, workbook_cells, sha256, export_results
+    from customer_journey_workbook import compile_workbook, read_casebook, sha256, export_results
     import customer_journey_resources as resource_kit
     from customer_journey_quick import compile_quick
 except ModuleNotFoundError:
-    from tools.customer_journey_workbook import compile_workbook, workbook_cells, sha256, export_results
+    from tools.customer_journey_workbook import compile_workbook, read_casebook, sha256, export_results
     from tools import customer_journey_resources as resource_kit
     from tools.customer_journey_quick import compile_quick
 
@@ -43,10 +43,10 @@ def read(path):
 
 def load_suite(path):
     if Path(path).suffix.lower() == '.xlsx':
-        if '主要用例' in workbook_cells(path):
-            suite = compile_quick(path)
-        else:
-            suite = compile_workbook(path)
+        snapshot = read_casebook(path)
+        _, book = snapshot
+        compiler = compile_quick if '主要用例' in book else compile_workbook
+        suite = compiler(path, snapshot=snapshot)
     else:
         suite = read(path)
     validate_suite(suite)

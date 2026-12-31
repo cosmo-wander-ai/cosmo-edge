@@ -5,8 +5,8 @@ prev:
   text: 场景任务配置
   link: /tutorials/02-scenario-config/scenario-config
 next:
-  text: 算法编排
-  link: /tutorials/04-pipeline-orchestration/pipeline-orchestration
+  text: 在 BM1688 上部署 Laya-V
+  link: /tutorials/03-vlm-guide/laya-v-bm1688
 ---
 
 # VLM 与 DINO：提示词驱动的视觉任务
@@ -64,6 +64,8 @@ next:
 - 业务方自己也无法一致判断哪些样本应该触发。
 
 模板出现在页面上不代表模型文件已经安装。创建任务前先在 **模型仓库** 确认对应模型可用，确认设备内存、加速器内存和网络满足要求。不要沿用旧版文档中的固定“每帧几秒”“固定并发路数”等数值；这些结果取决于模型、分辨率、取帧频率、后端和设备，应在目标环境测量。
+
+使用 BM1688 做区域提问或告警复核，可直接按[部署指南](./laya-v-bm1688.md)导入 Laya-V 和四个场景，先用一张图检查分区结果。
 
 ## 2. VLM：创建状态判断任务
 

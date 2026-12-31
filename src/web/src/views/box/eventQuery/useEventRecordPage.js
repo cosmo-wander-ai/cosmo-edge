@@ -1,5 +1,82 @@
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
+import { formatEventTime } from './eventDisplay'
 import { currentLocale, t } from '@/i18n'
+
+export function useEventFilters(api, categories) {
+  const all = { labelI18nKey: 'common.all', value: '' }
+  const channelOptions = ref([all])
+  const algorithms = ref([])
+  const algorithmOptions = computed(() => [
+    all,
+    ...algorithms.value.map(item => ({ label: resolveResourceAlgorithmName(item), value: item.algorithmId }))
+  ])
+
+  onMounted(() => {
+    api.getChannelList({ pageNum: 1, pageSize: 1000 }).then(({ resData }) => {
+      channelOptions.value = [all, ...resData.rows.map(({ channelName }) => ({ label: channelName, value: channelName }))]
+    })
+    if (categories) {
+      api.algorithmInquire({ pageNum: 1, pageSize: 1000 }).then(({ resData }) => {
+        algorithms.value = (resData.rows || []).filter(item => categories.includes(String(item.algorithmCategory)))
+      })
+    }
+  })
+  return { channelOptions, algorithmOptions }
+}
+
+export function useEventDialogs(proxy) {
+  const detail = ref(null)
+  const playback = ref(null)
+  let pending = null
+
+  function cancelProbe() {
+    if (!pending) return
+    const { video, timeout } = pending
+    pending = null
+    clearTimeout(timeout)
+    video.oncanplaythrough = video.onerror = null
+    video.removeAttribute('src')
+    video.load()
+    video.remove()
+  }
+
+  function playVideo(row) {
+    cancelProbe()
+    const video = document.createElement('video')
+    pending = { id: row.id, video, timeout: setTimeout(cancelProbe, 10000) }
+    video.onerror = () => {
+      cancelProbe()
+      proxy.$message.error(t('event.fileExpired'))
+    }
+    video.oncanplaythrough = () => {
+      cancelProbe()
+      const time = formatEventTime(row.timestamp)
+      const suffix = Math.floor(1000 + Math.random() * 9000)
+      playback.value = {
+        id: row.id,
+        props: {
+          algorithmCode: row.algorithmCode || '',
+          url: row.video,
+          structureDataUrl: row.videostructured || '',
+          title: [row.channelName, time, suffix, row.algorithmName].join('_'),
+          closable: false,
+          showCustomTitle: false
+        }
+      }
+    }
+    video.src = row.video
+  }
+
+  function closeRemoved(ids) {
+    if (ids.includes(detail.value?.id)) detail.value = null
+    if (ids.includes(playback.value?.id)) playback.value = null
+    if (ids.includes(pending?.id)) cancelProbe()
+  }
+
+  onBeforeUnmount(cancelProbe)
+  return { detail, playback, playVideo, closeRemoved }
+}
 
 // Shared by the alarm, face/body, and vehicle record pages.
 export function useEventRecordPage({ proxy, pageData, tableData, buildQuery, isGrid = () => false, onRemoved }) {

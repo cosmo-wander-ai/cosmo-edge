@@ -5,6 +5,10 @@
 #include <vector>
 
 #include "nn/pipeline/pipeline_utils.h"
+#ifdef COSMO_NN_USE_SOPHON_BACKEND
+#include "nn/core/shared_resource.h"
+#include "util/InferConstants.h"
+#endif
 
 namespace cosmo::nn {
 
@@ -108,7 +112,15 @@ Status FeaturePipeline::Init(const PipelineConfig& config, const std::string& mo
 
     InitThresholdsAndLabels();
     InitNetInputSize();
-    return InitGraph(model_path, device_type, device_id, profiler, tokenizer_path);
+    RETURN_ON_FAIL(InitGraph(model_path, device_type, device_id, profiler, tokenizer_path));
+#ifdef COSMO_NN_USE_SOPHON_BACKEND
+    if (config.algorithm_code == kFaceRecognitionCode && config.chip_type == "BM1688") {
+        auto* resource = static_cast<SharedResource*>(GetSharedResource());
+        if (resource)
+            resource->AssignFaceCore();
+    }
+#endif
+    return Status{COSMO_NN_OK};
 }
 
 Status FeaturePipeline::Forward(std::initializer_list<std::vector<std::shared_ptr<Blob>>> inputs) {

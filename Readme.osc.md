@@ -55,7 +55,7 @@ CosmoEdge 不只是模型推理服务：它提供从模型导入、可视化编�
 **相对 v1.1.0 的主要变化**包括：
 
 - **视频接入**：[ONVIF 发现与认证接入](docs/guide/onvif-access.md)、[GB28181 设备管理及 TCP/UDP 信令与视频接入](docs/guide/gb28181-access.md)。
-- **模型与视觉流程**：YOLO26 与旋转框 OBB 处理；BM1688 原生 Laya-V 模型接入、告警复核及图片/视频的多 ROI 问题配置。实现与已完成验证见 [PR #219](https://github.com/cosmo-wander-ai/cosmo-edge/pull/219)。
+- **模型与视觉流程**：YOLO26 与旋转框 OBB 处理；[BM1688 原生 Laya-V 模型接入](docs/tutorials/03-vlm-guide/laya-v-bm1688.md)、告警复核及图片/视频的多 ROI 问题配置。实现与已完成验证见 [PR #219](https://github.com/cosmo-wander-ai/cosmo-edge/pull/219)。
 - **平台集成**：[平台管理接口](docs/reference/management.md)支持版本化资源下发、断点续传、任务启停与状态回读。
 - **告警与控制台**：告警记录删除、目标类别和实测置信度、实时叠加诊断，以及控制台布局与主题更新。
 - **部署与工程质量**：RK3576 受保护模型路径、模型包装校验、视频样本级事件测量与 VLM 评估工具，以及任务恢复、媒体处理、日志管理和 x86 Docker 启动修复。详见 [1.2.0 更新记录](CHANGELOG.md)。
@@ -334,6 +334,7 @@ v1.1 报告覆盖 BM1688、CV186X、RK3576 与 RV1126B。报告包含人员检�
 | [快速开始](https://www.cosmowander.ai/zh/docs/tutorials/01-quickstart/quickstart) | 首次启动和场景体验 |
 | [场景配置](https://www.cosmowander.ai/zh/docs/tutorials/02-scenario-config/scenario-config) | 构建场景级工作流 |
 | [VLM 指南](https://www.cosmowander.ai/zh/docs/tutorials/03-vlm-guide/vlm-guide) | 提示词视觉判断与事件 |
+| [Laya-V 部署指南](docs/tutorials/03-vlm-guide/laya-v-bm1688.md) | BM1688 模型下载、场景导入、区域提问和告警复核 · [魔搭下载](https://modelscope.cn/models/samuelseu/Laya-V-BM1688-CosmoEdge) · [Hugging Face](https://huggingface.co/SamuelHus/Laya-V-BM1688-CosmoEdge/tree/3f9dfc72d74ece2afb8452e6abd39608e3384f35) |
 | [模型适配指南](https://www.cosmowander.ai/zh/docs/tutorials/05-model-porting/model-porting) | 导入自有模型 |
 | [智能体辅助二次开发](docs/development/agent-assisted-development.md) | 委托二开任务并获得可核验结果 |
 | [配套工程](docs/guide/companion-projects.md) | Training Skill、Connect / MCP 的使用条件与独立版本 |
@@ -347,7 +348,7 @@ v1.1 报告覆盖 BM1688、CV186X、RK3576 与 RV1126B。报告包含人员检�
 
 中国大陆用户遇到代码访问、安装、使用、版本获取或设备适配问题，可提交到 [Gitee Issues](https://gitee.com/cosmo-wander-ai/cosmo-edge/issues)；[GitHub Discussions](https://github.com/cosmo-wander-ai/cosmo-edge/discussions) 是 v1.2 官方、可检索的英文问答与社区支持渠道，通用可复现缺陷可提交到 [GitHub Issues](https://github.com/cosmo-wander-ai/cosmo-edge/issues)。代码变更与 Pull Request 仍统一在 GitHub 处理；安全问题请按 [SECURITY.md](SECURITY.md) 私密报告。本次发布不运营 Discord。
 
-中文实时交流可扫描[本页底部的二维码](#微信开发者交流群)，加入 CosmoEdge 微信开发者交流 5 群；微信群用于开发者交流，群内形成的可复现问题和可复用结论请继续沉淀到 GitHub Discussions 或 Issues。
+中文实时交流可扫描[本页底部的二维码](#微信开发者交流群)，加入 CosmoEdge 微信开发者交流 6 群；微信群用于开发者交流，群内形成的可复现问题和可复用结论请继续沉淀到 GitHub Discussions 或 Issues。
 
 ## FAQ
 
@@ -398,7 +399,7 @@ Turn video AI models into deployable edge applications.
 ## 微信开发者交流群
 
 <p align="center">
-  <img src="docs/assets/community/wechat-group-5-20261217.png" width="430" alt="CosmoEdge 微信开发者交流 5 群二维码（2026 年 12 月 24 日前有效）">
+  <img src="docs/assets/community/wechat-group-6-20261230.png" width="430" alt="CosmoEdge 微信开发者交流 6 群二维码（2027 年 1 月 6 日前有效）">
 </p>
 
-二维码于 **2026 年 12 月 17 日**更新，**7 天内（2026 年 12 月 24 日前）有效**。如二维码失效，请到 [GitHub 讨论区](https://github.com/cosmo-wander-ai/cosmo-edge/discussions)反馈。
+二维码于 **2026 年 12 月 30 日**更新，**7 天内（2027 年 1 月 6 日前）有效**。如二维码失效，请到 [GitHub 讨论区](https://github.com/cosmo-wander-ai/cosmo-edge/discussions)反馈。
