@@ -273,8 +273,8 @@ def compare_results(manifest: dict[str, Any], verified: list[dict[str, Any]]) ->
             unmatched_candidate += extra
             if missing or extra:
                 nms_different_frames += 1
-            expected_post = expected.get("nms", {}).get("post_count", len(expected_detections))
-            actual_post = actual.get("nms", {}).get("post_count", len(actual_detections))
+            expected_post = (expected.get("nms") or {}).get("post_count", len(expected_detections))
+            actual_post = (actual.get("nms") or {}).get("post_count", len(actual_detections))
             if expected_post != actual_post and not (missing or extra):
                 nms_different_frames += 1
             for expected_detection, actual_detection, iou in matches:
